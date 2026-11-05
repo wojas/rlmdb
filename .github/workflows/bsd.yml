@@ -1,22 +1,19 @@
-# The tests in virtual machines of systems that the CI has no runners for.
+# The whole test suite in virtual machines of systems that the CI has no
+# runners for. It runs weekly and on demand.
 #
-# FreeBSD (EXPERIMENTAL):
-#
-# * The job runs the tests of rlmdb and rlmdb-capi. It is the way to run
-#   them on a BSD without a BSD machine. The interop suite is not run
-#   there.
-# * FreeBSD is marked untested in COMPATIBILITY.md until this has passed
-#   and someone has read the results. Until then a failure does not fail
-#   the workflow.
-# * The VM gets Rust from the FreeBSD packages. The tests build the C
-#   reference library with the cc of the base system, which is clang.
-#
-# illumos:
-#
-# * The job runs the whole workspace suite, the interop matrix included,
-#   in an OmniOS VM.
-# * The "-build" image of OmniOS has GCC, which builds the C reference
-#   libraries. Rust comes from rustup.
+# * Each job runs everything: RLMDB_TEST_SCOPE is unset, so the tools and
+#   the interop matrix with C 0.9 and 1.0 run too. The tests' environments
+#   are on the VM's disk.
+# * FreeBSD and OpenBSD get Rust from the system's packages. The cc of the
+#   base system, which is clang, builds the C reference libraries.
+# * The FreeBSD and OpenBSD VMs get 2 GiB of memory. That is the budget
+#   every test must fit in (AGENTS.md, section 8). They get all of the
+#   runner's cores.
+# * The commands run as root. Nothing in the suite depends on that. Its
+#   EACCES cases come from read-only environments, not from file
+#   permissions.
+# * illumos runs in an OmniOS VM. The "-build" image of OmniOS has GCC,
+#   which builds the C reference libraries. Rust comes from rustup.
 name: BSD and illumos VMs
 
 on:
@@ -29,17 +26,17 @@ permissions:
 
 jobs:
   freebsd:
-    name: FreeBSD tests (experimental)
+    name: FreeBSD tests
     runs-on: ubuntu-latest
-    # The usual run takes 5 to 6 minutes.
+    # A run took 11 minutes.
     timeout-minutes: 30
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - name: cargo test in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
-          usesh: true
+          release: "15.1"
+          mem: 2048
           copyback: false
           prepare: |
             pkg install -y rust
@@ -47,7 +44,34 @@ jobs:
             freebsd-version
             cc --version
             rustc --version
-            cargo test -p rlmdb -p rlmdb-capi --no-fail-fast
+            cargo test --workspace --no-fail-fast
+
+  openbsd:
+    name: OpenBSD tests
+    runs-on: ubuntu-latest
+    # A run took 34 minutes.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: cargo test in an OpenBSD VM
+        uses: vmactions/openbsd-vm@v1
+        with:
+          release: "7.9"
+          mem: 2048
+          copyback: false
+          prepare: |
+            pkg_add rust
+          # An environment with an LMDB 1.0 lock file takes a SysV
+          # semaphore set, and an open fails with ENOSPC when none is left.
+          # OpenBSD allows 10 sets by default. The suite passed with that on
+          # 2 cores by hand, but here the tests of all the runner's cores
+          # hold environments at once.
+          run: |
+            uname -srm
+            cc --version
+            rustc --version
+            sysctl kern.seminfo.semmni=128 kern.seminfo.semmns=512 kern.seminfo.semmnu=128
+            cargo test --workspace --no-fail-fast
 
   illumos:
     name: illumos tests (OmniOS)

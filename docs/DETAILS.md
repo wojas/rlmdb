@@ -106,7 +106,7 @@ the data file while it is open (`SIGBUS`).
 | Linux glibc, x86-64 and arm64; macOS arm64; Windows x86-64 (MSVC, MinGW-w64) | CI |
 | iOS, tvOS, watchOS, visionOS (64-bit) | compiles; not tested |
 | Linux glibc, s390x (big-endian) | nightly CI under QEMU |
-| FreeBSD, OpenBSD | tested by hand; FreeBSD weekly in CI |
+| FreeBSD, OpenBSD | weekly CI in a VM |
 | illumos | weekly CI in an OmniOS VM |
 | Android (bionic), x86-64 and arm64 | nightly CI in a Termux container, not on a device |
 | NetBSD, DragonFly, Solaris | not tested |
@@ -165,7 +165,8 @@ and Windows for pull requests and pushes to main. Nightly it runs the
 ignored tests, the s390x tests, the tests on Android in a Termux
 container and the C API's tests under AddressSanitizer and
 ThreadSanitizer (`scripts/sanitizer-test.sh` runs those in the
-container); weekly the FreeBSD and illumos tests.
+container); weekly the tests on FreeBSD, OpenBSD and
+illumos.
 
 ## Repository layout
 
