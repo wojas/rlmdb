@@ -831,7 +831,8 @@ fn a_dump_while_writing_is_a_snapshot() {
         for _ in 0..5 {
             dumps.push(dump(src, t0));
         }
-        stop_tx.send(()).unwrap();
+        // (The writer may have stopped by itself after its last commit.)
+        let _ = stop_tx.send(());
         writer.join().unwrap();
         dumps
     });

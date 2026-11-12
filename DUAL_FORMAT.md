@@ -640,4 +640,5 @@ Later decisions (owner, 2026-11-03), for the three C libraries:
    each dump's meta pages after its data pages, synced as a commit's
    (row 65: the base's meta pages survive an interrupted load), and
    needs no `MDB_WRITEMAP`, which `lmdb.h` asks for and C's code does not
-   use.
+   use (with the flag it writes through the descriptor too, after syncing
+   the map where the OS keeps the two apart).

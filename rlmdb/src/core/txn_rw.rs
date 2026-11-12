@@ -30,7 +30,7 @@
 //! by the locking thread, so the transaction must end on the thread that
 //! began it.
 
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 
 use crate::cmp::{CmpFn, Comparator};
 use crate::consts::*;
@@ -340,12 +340,25 @@ impl<'env> RwTxn<'env> {
             return Err(e);
         }
         core.dirty = spare.dirty;
+        // With MDB_WRITEMAP the dirty pages are the map's (C:
+        // `mdb_page_alloc` takes `me_map + pgno * psize`). C 1.0 keeps no
+        // dirty list then, so it never runs out of room and never spills.
+        let write_map = env.write_map();
+        if write_map {
+            core.dirty
+                .use_map(Some((Arc::clone(&core.map), env.page_size())));
+        }
+        let dirty_room = if write_map && !env.layout().spills_with_write_map() {
+            usize::MAX / 2
+        } else {
+            env.dirty_limit()
+        };
         let pg_oldest = lock.state.pg_oldest;
         let pbuf_pad = lock.state.pbuf_pad;
         Ok(RwTxn {
             core,
             w: WriteState {
-                dirty_room: env.dirty_limit(),
+                dirty_room,
                 pg_oldest,
                 pbuf_pad,
                 free_pgs: spare.free_pgs,

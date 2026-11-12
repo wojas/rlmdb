@@ -31,7 +31,7 @@
 use crate::consts::*;
 use crate::core::cursor::{corrupted, cursor_first, cursor_next, cursor_set, Cursor, CursorOp};
 use crate::core::cursor_put::PutData;
-use crate::core::dirty::PageSlot;
+use crate::core::dirty::{NewPage, PageSlot};
 use crate::core::txn_rw::{RwTxn, TXN_ERROR};
 use crate::core::wcursor::CRef;
 use crate::error::{MdbError, Result};
@@ -126,6 +126,13 @@ impl<'env> RwTxn<'env> {
                     PageInit::Data(data) => (self.layout().page_hdr, data),
                 };
                 let slot = self.core.dirty.find(pgno).ok_or_else(corrupted)?;
+                // With MDB_WRITEMAP the loose page is a page of the map: a
+                // damaged file could make it the page copied from.
+                let dst = self.core.dirty.at(slot, pgno).ok_or_else(corrupted)?;
+                let (d, s) = (dst.as_ptr_range(), src.as_ptr_range());
+                if d.start < s.end && s.start < d.end {
+                    return Err(corrupted());
+                }
                 self.core
                     .dirty
                     .at_mut(slot, pgno)
@@ -179,29 +186,27 @@ impl<'env> RwTxn<'env> {
             }
         };
         let len = self.psize() * num;
-        let mut buf = match init {
-            PageInit::Zeroed => self.core.dirty.alloc_zeroed(len),
+        let new = match init {
+            PageInit::Zeroed => NewPage::Zeroed,
             PageInit::Copy(src) => {
                 debug_assert_eq!(src.len(), len);
-                self.core.dirty.alloc_copy(src)
+                NewPage::Copy(src)
             }
-            PageInit::Data(data) => {
-                let hdr = self.layout().page_hdr;
-                match self.core.dirty.alloc_data(len, hdr, data) {
-                    Some(buf) => buf,
-                    None => {
-                        self.w.flags |= TXN_ERROR;
-                        return Err(corrupted());
-                    }
-                }
-            }
+            PageInit::Data(data) => NewPage::Data {
+                at: self.layout().page_hdr,
+                data,
+            },
         };
-        crate::core::page_ops::set_pgno(&mut buf, pgno);
-        // mdb_page_dirty
-        let Some(slot) = self.core.dirty.insert(pgno, buf) else {
+        // mdb_page_dirty (with MDB_WRITEMAP the page in the map, which
+        // must not be the one copied from: a damaged free list can name
+        // it, see `page_touch_slow`)
+        let Some(slot) = self.core.dirty.add(pgno, len, new) else {
             self.w.flags |= TXN_ERROR;
             return Err(MdbError::Corrupted.into());
         };
+        if let Some(page) = self.core.dirty.at_mut(slot, pgno) {
+            crate::core::page_ops::set_pgno(page, pgno);
+        }
         self.w.dirty_room -= 1;
         Ok((pgno, slot))
     }

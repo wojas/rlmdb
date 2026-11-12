@@ -375,11 +375,8 @@ impl Environment {
         if read_only {
             // Silently ignore WRITEMAP when we're only getting read access.
             flags &= !MDB_WRITEMAP;
-        } else if flags & MDB_WRITEMAP != 0 {
-            // Not C: refused where the OS keeps maps and descriptors apart
-            // (OpenBSD), before any file is touched.
-            os::check_write_map()?;
         }
+        let write_map = flags & MDB_WRITEMAP != 0;
         let no_sub_dir = flags & MDB_NOSUBDIR != 0;
         let no_lock = flags & MDB_NOLOCK != 0;
         let (data_path, lock_path) = file_names(path, no_sub_dir);
@@ -533,15 +530,29 @@ impl Environment {
         drop(setup);
 
         if !read_only {
-            extend_for_map(&data_file, map_size, layout.format, lock.as_ref(), || {
-                let newest =
-                    read_header(&data_file, layout, Pick::Newest)?.ok_or(MdbError::Invalid)?;
-                Ok(newest.0.txnid)
-            })?;
+            let format = layout.format;
+            extend_for_map(
+                &data_file,
+                map_size,
+                format,
+                write_map,
+                lock.as_ref(),
+                || {
+                    let newest =
+                        read_header(&data_file, layout, Pick::Newest)?.ok_or(MdbError::Invalid)?;
+                    Ok(newest.0.txnid)
+                },
+            )?;
         }
         let random = flags & MDB_NORDAHEAD != 0;
-        let map = os::map_data(data_file.try_clone()?, map_size, random, layout.format)?
-            .with_meta_pages(NUM_METAS * page_size);
+        let map = os::map_data(
+            data_file.try_clone()?,
+            map_size,
+            random,
+            layout.format,
+            write_map,
+        )?
+        .with_meta_pages(NUM_METAS * page_size);
 
         let meta_file = if read_only {
             None
@@ -765,6 +776,7 @@ impl Environment {
                 size,
                 random,
                 self.layout.format,
+                self.write_map(),
             )?
             .with_meta_pages(NUM_METAS * self.page_size);
             *current = Arc::new(map);
@@ -796,6 +808,13 @@ impl Environment {
 
     pub(crate) fn is_read_only(&self) -> bool {
         self.flags.load(Ordering::Relaxed) & MDB_RDONLY != 0
+    }
+
+    /// Whether the environment writes through a writable map
+    /// (`MDB_WRITEMAP`, which a read-only open drops).
+    #[inline]
+    pub(crate) fn write_map(&self) -> bool {
+        self.flags.load(Ordering::Relaxed) & MDB_WRITEMAP != 0
     }
 
     /// `me_flags & MDB_*` as raw bits (including `MDB_RDONLY`).
@@ -978,14 +997,48 @@ impl Environment {
     }
 
     /// `mdb_env_sync`: flush the data file to disk (`fdatasync`, or
-    /// `F_FULLFSYNC` on macOS). Skipped with `NO_SYNC` unless `force`.
-    /// `EACCES` for a read-only environment.
+    /// `F_FULLFSYNC` on macOS; with
+    /// [`WRITE_MAP`](EnvironmentFlags::WRITE_MAP) `msync` of the map up to
+    /// the newest snapshot's last page, asynchronous with
+    /// [`MAP_ASYNC`](EnvironmentFlags::MAP_ASYNC) unless `force`, as C
+    /// 1.0 does). Skipped with `NO_SYNC` unless `force`. `EACCES` for a
+    /// read-only environment.
     pub fn sync(&self, force: bool) -> Result<()> {
+        if self.is_read_only() {
+            return Err(Error::errno(libc::EACCES));
+        }
+        let pages = if self.write_map() {
+            self.newest_meta()?.last_pgno.saturating_add(1)
+        } else {
+            0
+        };
+        self.sync_pages(force, pages)
+    }
+
+    /// `mdb_env_sync0`: [`Environment::sync`] where the data file holds
+    /// `pages` pages that may need it (with `WRITE_MAP`: the map is synced
+    /// that far; a commit passes its `next_pgno`).
+    pub(crate) fn sync_pages(&self, force: bool, pages: u64) -> Result<()> {
         let flags = self.flags.load(Ordering::Relaxed);
         if flags & MDB_RDONLY != 0 {
             return Err(Error::errno(libc::EACCES));
         }
-        if force || flags & MDB_NOSYNC == 0 {
+        if !force && flags & MDB_NOSYNC != 0 {
+            return Ok(());
+        }
+        if flags & MDB_WRITEMAP == 0 {
+            os::fdatasync(&self.data_file)?;
+            return Ok(());
+        }
+        let asynchronous = flags & MDB_MAPASYNC != 0 && !force;
+        let len = usize::try_from(pages)
+            .ok()
+            .and_then(|n| n.checked_mul(self.page_size))
+            .unwrap_or(usize::MAX);
+        self.data_map().sync(0, len, asynchronous)?;
+        // C: `msync` does not flush the drive's cache on macOS (nor the
+        // file's metadata on Windows).
+        if !asynchronous && cfg!(any(target_os = "macos", target_os = "ios", windows)) {
             os::fdatasync(&self.data_file)?;
         }
         Ok(())
@@ -1127,6 +1180,7 @@ impl Environment {
                 &self.data_file,
                 size,
                 self.layout.format,
+                self.write_map(),
                 self.lock_region(),
                 || self.published_meta().map(|m| m.txnid),
             )?;
@@ -1137,6 +1191,7 @@ impl Environment {
             size,
             random,
             self.layout.format,
+            self.write_map(),
         )?
         .with_meta_pages(NUM_METAS * self.page_size);
         let mut current = self.map.write().unwrap_or_else(|e| e.into_inner());
@@ -1419,9 +1474,11 @@ pub(crate) fn pick_index(metas: &[Meta; 2], pick: Pick) -> usize {
     }
 }
 
-/// Makes the data file as long as a writable map of `len` bytes needs
-/// before it is mapped ([`os::map_needs_file_length`]: LMDB 0.9 on
-/// Windows, where `mdb_env_map` sets it with `SetEndOfFile`). The file is
+/// Makes the data file as long as a map of `len` bytes for writing needs
+/// before it is mapped ([`os::map_needs_file_length`]: with `write_map`
+/// (`MDB_WRITEMAP`), where `mdb_env_map` sets it with `ftruncate` or
+/// `SetEndOfFile`, and for LMDB 0.9 on Windows, where it sets it with
+/// `SetEndOfFile` either way). The file is
 /// only extended, never shortened, and with a lock file the size is read
 /// again and the file extended holding the writer mutex: pages are
 /// committed under it, so none can land past the end just read before the
@@ -1434,10 +1491,11 @@ fn extend_for_map(
     file: &File,
     len: usize,
     format: Format,
+    write_map: bool,
     lock: Option<&LockRegion>,
     newest_txnid: impl FnOnce() -> Result<u64>,
 ) -> Result<()> {
-    if !os::map_needs_file_length(format) {
+    if !os::map_needs_file_length(format, write_map) {
         return Ok(());
     }
     extend_under(file, len as u64, || {

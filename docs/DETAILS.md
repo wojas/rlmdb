@@ -177,8 +177,6 @@ scripts/          check-all.sh, linux-test.sh, install-libs.sh, ...
 * The rest of LMDB 1.0: encryption, checksums, crypto modules.
 * A copy that converts between 0.9 and 1.0 (planned).
 * The typed API modelled on `heed`, after the byte-level API.
-* A writable map for `MDB_WRITEMAP`: the flag is accepted, pages are
-  written with `pwrite`.
-* `MDB_FIXEDMAP`, `MDB_MAPASYNC`, `MDB_NOMEMINIT`: accepted and ignored,
-  since each is a choice of one process.
+* `MDB_FIXEDMAP`, `MDB_NOMEMINIT`: accepted and ignored, since each is a
+  choice of one process.
 * 32-bit targets and `MDB_VL32`.

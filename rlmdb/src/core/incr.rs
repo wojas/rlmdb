@@ -234,8 +234,10 @@ impl Environment {
     /// `lmdb.h` asks that no other task access the environment while the
     /// load runs, and that it be opened with `MDB_WRITEMAP`, which neither
     /// C's load nor this one needs: both write through the file, with the
-    /// flag or without (it does not change how rlmdb writes, see
-    /// [`WRITE_MAP`](crate::EnvironmentFlags::WRITE_MAP)). Here:
+    /// flag or without (with
+    /// [`WRITE_MAP`](crate::EnvironmentFlags::WRITE_MAP), after syncing the
+    /// map where the OS keeps a file's maps apart from its descriptors).
+    /// Here:
     ///
     /// * `&mut self`: no transaction of this handle can be open (they
     ///   borrow it), so this does not compile:
@@ -500,6 +502,14 @@ impl<'e> Exclusive<'e> {
             (None, Some(local)) => Some(local.readers.lock_if_unowned().ok_or_else(busy)?),
             (None, None) => None,
         };
+        // The load writes through the descriptor, as C's does. Where a
+        // map does not share the descriptor's pages (OpenBSD), what earlier
+        // commits wrote through a writable map (MDB_WRITEMAP) must reach
+        // the file first, or writing those pages back later would undo
+        // the load.
+        if os::MAP_NEEDS_INVALIDATE && env.write_map() {
+            map.sync(0, map.len(), false)?;
+        }
         Ok(Exclusive {
             _local_readers: local_readers,
             map,

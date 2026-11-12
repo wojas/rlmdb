@@ -155,6 +155,8 @@ pub struct Opts {
     pub nosync: bool,
     /// `--nometasync`: `MDB_NOMETASYNC`.
     pub nometasync: bool,
+    /// `--writemap`: `MDB_WRITEMAP`.
+    pub writemap: bool,
     /// `--prevsnapshot`: `MDB_PREVSNAPSHOT` (LMDB 1.0's flag; rlmdb takes
     /// it for 0.9 environments too).
     pub prevsnapshot: bool,
@@ -232,6 +234,7 @@ impl Opts {
                 "--notls" => o.notls = true,
                 "--nosync" => o.nosync = true,
                 "--nometasync" => o.nometasync = true,
+                "--writemap" => o.writemap = true,
                 "--prevsnapshot" => o.prevsnapshot = true,
                 "--mapsize" => o.mapsize = parse_u64(value(a)?, a)?,
                 "--maxdbs" => o.maxdbs = parse_u32(value(a)?, a)?,
@@ -313,6 +316,7 @@ impl Opts {
         flags.set(EnvironmentFlags::NO_TLS, self.notls);
         flags.set(EnvironmentFlags::NO_SYNC, self.nosync);
         flags.set(EnvironmentFlags::NO_META_SYNC, self.nometasync);
+        flags.set(EnvironmentFlags::WRITE_MAP, self.writemap);
         flags.set(EnvironmentFlags::PREV_SNAPSHOT, self.prevsnapshot);
 
         let mut builder = Environment::builder();

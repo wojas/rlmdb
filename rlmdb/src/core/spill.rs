@@ -24,6 +24,7 @@
 
 use crate::consts::*;
 use crate::core::dbi::DB_DIRTY;
+use crate::core::dirty::NewPage;
 use crate::core::page_ops;
 use crate::core::txn::PageSource;
 use crate::core::txn_rw::{RwTxn, TXN_ERROR, TXN_SPILLS};
@@ -42,6 +43,11 @@ impl<'env> RwTxn<'env> {
     }
 
     fn page_spill0(&mut self, m0: CRef, need: usize) -> Result<()> {
+        // C 1.0 never spills with MDB_WRITEMAP (and its room never runs
+        // out, see `RwTxn::begin`).
+        if self.core.dirty.is_mapped() && !self.core.layout.spills_with_write_map() {
+            return Ok(());
+        }
         // Preserve pages which may soon be dirtied again.
         let keep = self.pages_to_keep(m0)?;
 
@@ -50,8 +56,13 @@ impl<'env> RwTxn<'env> {
         let mut need = need.max(self.core.env.dirty_limit() / 8);
 
         // Flush from the tail forward, this saves a lot of shifting later
-        // on (in C).
-        let pgnos: Vec<u64> = self.core.dirty.pgnos().collect();
+        // on (in C). With MDB_WRITEMAP C 0.9's list is in the order the
+        // pages became dirty, not sorted.
+        let pgnos: Vec<u64> = if self.core.dirty.is_mapped() {
+            self.core.dirty.pgnos_by_age()
+        } else {
+            self.core.dirty.pgnos().collect()
+        };
         let mut chosen: Vec<u64> = Vec::new();
         for &pgno in pgnos.iter().rev() {
             if need == 0 {
@@ -74,9 +85,10 @@ impl<'env> RwTxn<'env> {
             chosen.push(pgno);
             need -= 1;
         }
-        chosen.reverse();
+        chosen.sort_unstable();
 
-        // Flush the spilled part of the dirty list.
+        // Flush the spilled part of the dirty list (with MDB_WRITEMAP:
+        // only mark it clean, it is in the map).
         self.write_pages(&chosen)?;
         self.core.spilled.extend(chosen);
         Ok(())
@@ -165,28 +177,34 @@ impl<'env> RwTxn<'env> {
         } else {
             1
         };
+        let len = num.checked_mul(ps).ok_or(MdbError::PageNotFound)?;
         let off = usize::try_from(pgno)
             .ok()
             .and_then(|p| p.checked_mul(ps))
             .ok_or(MdbError::PageNotFound)?;
-        let src = self
-            .core
-            .map
-            .slice(off, num * ps)
-            .ok_or(MdbError::PageNotFound)?;
-        let l = self.core.layout;
-        let mut buf = self.core.dirty.alloc_copy(src);
-        let flags = page_ops::flags(l, &buf);
-        page_ops::set_flags(l, &mut buf, flags | P_DIRTY);
+        // With MDB_WRITEMAP the spilled page in the map is the dirty page
+        // again (C: `np = mp`); otherwise a copy of it.
+        let map = std::sync::Arc::clone(&self.core.map);
+        let init = if self.core.dirty.is_mapped() {
+            NewPage::InPlace
+        } else {
+            NewPage::Copy(map.slice(off, len).ok_or(MdbError::PageNotFound)?)
+        };
         if level == 1 {
             // If in current txn, this page is no longer spilled.
             self.core.spilled.remove(&pgno);
         }
         // Otherwise, if belonging to a parent txn, the page remains spilled
         // until the child commits.
-        if self.core.dirty.insert(pgno, buf).is_none() {
-            return Err(MdbError::Corrupted.into());
-        }
+        let l = self.core.layout;
+        let page = self
+            .core
+            .dirty
+            .add(pgno, len, init)
+            .and_then(|slot| self.core.dirty.at_mut(slot, pgno))
+            .ok_or(MdbError::Corrupted)?;
+        let flags = page_ops::flags(l, page);
+        page_ops::set_flags(l, page, flags | P_DIRTY);
         self.w.dirty_room -= 1;
         Ok(true)
     }

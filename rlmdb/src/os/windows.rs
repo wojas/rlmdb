@@ -12,7 +12,11 @@
 //! # The data file map (`mdb_env_map`)
 //!
 //! [`map_data`] maps the data file as the C release of its format does on
-//! Windows; both views are read-only (`PAGE_READONLY`).
+//! Windows; both views are read-only (`PAGE_READONLY`), or readable and
+//! writable (`PAGE_READWRITE`, `FILE_MAP_WRITE`) for an environment opened
+//! for writing with `MDB_WRITEMAP`, whose write transactions write their
+//! pages through the view (as C does; `FlushViewOfFile` and
+//! `FlushFileBuffers` sync them, [`DataMap::sync`]).
 //!
 //! * **LMDB 0.9** (mdb.c line 4110): `CreateFileMappingW` and
 //!   `MapViewOfFile(FILE_MAP_READ)` of the whole map size; the mapping
@@ -24,7 +28,7 @@
 //!   sizes: a C 0.9 process with a read-only environment maps the file as
 //!   it is and reads pages past its view unchecked, so the file must
 //!   already have them. The environment extends a shorter file the same
-//!   way before [`DataMap::map_readonly`] maps it ([`extend_file`]), but
+//!   way before [`DataMap::map_view`] maps it ([`extend_file`]), but
 //!   never shortens a longer one, and it reads the size and extends the
 //!   file holding the writer mutex: C's `SetEndOfFile` also shortens a
 //!   longer file, by a size decided from a meta page read before, and so
@@ -193,7 +197,8 @@ use windows_sys::Win32::System::Memory::{
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READONLY, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Memory::{
-    VirtualAlloc, MEM_COMMIT, MEM_RESERVE, SECTION_EXTEND_SIZE, SECTION_MAP_READ, SEC_RESERVE,
+    FlushViewOfFile, VirtualAlloc, MEM_COMMIT, MEM_RESERVE, SECTION_EXTEND_SIZE, SECTION_MAP_READ,
+    SECTION_MAP_WRITE, SEC_RESERVE,
 };
 
 // `NtExtendSection` (ntdll), which windows-sys does not declare: grows a
@@ -604,7 +609,9 @@ fn unmap_view(ptr: *mut u8) {
     }
 }
 
-/// A read-only map of the data file (`me_map`).
+/// A map of the data file (`me_map`): read-only, or (`MDB_WRITEMAP`)
+/// readable and writable, as on Unix (see the documentation of `DataMap`
+/// in `unix.rs`, also for the pages written through it).
 ///
 /// Why handing out `&[u8]` into this map is sound is the same as for the
 /// Unix map (see the documentation of `DataMap` in `unix.rs`): LMDB's MVCC
@@ -620,6 +627,8 @@ fn unmap_view(ptr: *mut u8) {
 pub struct DataMap {
     ptr: *mut u8,
     len: usize,
+    /// A writable view (`MDB_WRITEMAP`).
+    writable: bool,
     /// End of the meta pages: `slice` refuses offsets below it.
     meta_end: usize,
     file: File,
@@ -631,31 +640,40 @@ pub struct DataMap {
     section: HANDLE,
 }
 
-// SAFETY: the map is read-only and its view never moves after creation
-// (extending a reserved view's section, which the kernel serialises, only
-// makes more of it readable); concurrent reads from several threads are
-// fine, and the section handle may be used from any thread.
+// SAFETY: the view never moves after creation (extending a reserved view's
+// section, which the kernel serialises, only makes more of it readable);
+// concurrent reads from several threads are fine, writes go only to pages
+// no other thread reads or are volatile (as on Unix), and the section
+// handle may be used from any thread.
 unsafe impl Send for DataMap {}
-// SAFETY: see above; all methods take `&self` and only read.
+// SAFETY: see above.
 unsafe impl Sync for DataMap {}
 
-/// Maps the data file of an environment of `format` read-only, as the C
-/// release of that format does on Windows (see the module documentation):
-/// 0.9 extends the file to the map size first
-/// ([`DataMap::map_readonly`]), 1.0 lets it grow with the writes
-/// ([`DataMap::map_reserved`]).
-pub fn map_data(file: File, len: usize, random: bool, format: Format) -> io::Result<DataMap> {
+/// Maps the data file of an environment of `format`, read-only or
+/// (`writable`, `MDB_WRITEMAP`) for writing too, as the C release of that
+/// format does on Windows (see the module documentation): 0.9 extends the
+/// file to the map size first ([`DataMap::map_view`]), 1.0 lets it grow
+/// with the writes ([`DataMap::map_reserved`]).
+pub fn map_data(
+    file: File,
+    len: usize,
+    random: bool,
+    format: Format,
+    writable: bool,
+) -> io::Result<DataMap> {
     match format {
-        Format::V09 => DataMap::map_readonly(file, len, random),
-        Format::V10 => DataMap::map_reserved(file, len),
+        Format::V09 => DataMap::map_view(file, len, random, writable),
+        Format::V10 => DataMap::map_reserved(file, len, writable),
     }
 }
 
-/// Whether a writable map of a `format` data file needs the file to be as
-/// long as the map before it is mapped: LMDB 0.9 (`mdb_env_map` sets it
-/// with `SetEndOfFile`, as Windows maps at most the length of the file).
-/// 1.0's reserved views follow the file as it grows.
-pub fn map_needs_file_length(format: Format) -> bool {
+/// Whether a map for writing of a `format` data file needs the file to be
+/// as long as the map before it is mapped: LMDB 0.9, with `MDB_WRITEMAP` or
+/// without (`mdb_env_map` sets it with `SetEndOfFile`, or a writable
+/// mapping of the map size extends it, as Windows maps at most the length
+/// of the file). 1.0's reserved views follow the file as it grows, its
+/// writable ones too (new pages are committed, [`DataMap::commit_pages`]).
+pub fn map_needs_file_length(format: Format, _writable: bool) -> bool {
     format == Format::V09
 }
 
@@ -693,7 +711,9 @@ impl DataMap {
     /// past the end of the file become visible in the view as the file
     /// grows, so the file is never extended to the map size. Through a
     /// read-only handle (C: `MDB_RDONLY`) the view covers the file as it is.
-    pub fn map_reserved(file: File, len: usize) -> io::Result<DataMap> {
+    /// With `writable` (`MDB_WRITEMAP`) the section can be mapped for
+    /// writing and the view is `PAGE_READWRITE`.
+    pub fn map_reserved(file: File, len: usize, writable_view: bool) -> io::Result<DataMap> {
         if len == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
@@ -722,15 +742,19 @@ impl DataMap {
         };
         // C asks for a writable section for a writable environment (the
         // view itself is read-only), a read-only one for MDB_RDONLY.
-        let (section, writable) =
-            match create(PAGE_READWRITE, SECTION_MAP_READ | SECTION_EXTEND_SIZE) {
-                Ok(s) => (s, true),
-                Err(STATUS_ACCESS_DENIED) => (
-                    create(PAGE_READONLY, SECTION_MAP_READ).map_err(nt_error)?,
-                    false,
-                ),
-                Err(st) => return Err(nt_error(st)),
-            };
+        let rw_access = if writable_view {
+            SECTION_MAP_READ | SECTION_MAP_WRITE | SECTION_EXTEND_SIZE
+        } else {
+            SECTION_MAP_READ | SECTION_EXTEND_SIZE
+        };
+        let (section, writable) = match create(PAGE_READWRITE, rw_access) {
+            Ok(s) => (s, true),
+            Err(STATUS_ACCESS_DENIED) if !writable_view => (
+                create(PAGE_READONLY, SECTION_MAP_READ).map_err(nt_error)?,
+                false,
+            ),
+            Err(st) => return Err(nt_error(st)),
+        };
         let map = |reserve: bool| -> Result<(*mut u8, usize), i32> {
             let mut base: *mut core::ffi::c_void = ptr::null_mut();
             let mut view = if reserve { len } else { 0 };
@@ -748,7 +772,11 @@ impl DataMap {
                     &mut view,
                     ViewUnmap,
                     if reserve { MEM_RESERVE } else { 0 },
-                    PAGE_READONLY,
+                    if writable_view {
+                        PAGE_READWRITE
+                    } else {
+                        PAGE_READONLY
+                    },
                 )
             };
             if st < 0 {
@@ -773,6 +801,7 @@ impl DataMap {
         Ok(DataMap {
             ptr,
             len,
+            writable: writable_view,
             meta_end: 0,
             file,
             known_file_size: AtomicU64::new(size),
@@ -785,7 +814,15 @@ impl DataMap {
     /// extended first ([`extend_file`]), a read-only one is mapped as it is.
     /// `random` (`MDB_NORDAHEAD`) has no effect on Windows. `file` is a
     /// duplicate of the data file handle, kept to refresh the file size.
+    #[cfg(test)]
     pub fn map_readonly(file: File, len: usize, random: bool) -> io::Result<DataMap> {
+        DataMap::map_view(file, len, random, false)
+    }
+
+    /// `map_readonly`, or with `writable` (`MDB_WRITEMAP`) a
+    /// view for writing too (`PAGE_READWRITE`, `FILE_MAP_WRITE`), as C 0.9
+    /// maps it.
+    pub fn map_view(file: File, len: usize, random: bool, writable: bool) -> io::Result<DataMap> {
         let _ = random;
         if len == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
@@ -798,10 +835,15 @@ impl DataMap {
                 windows_sys::Win32::Foundation::ERROR_FILE_INVALID as i32,
             ));
         }
-        let ptr = map_view(&file, map_len, PAGE_READONLY, FILE_MAP_READ)?;
+        let ptr = if writable {
+            map_view(&file, map_len, PAGE_READWRITE, FILE_MAP_WRITE)?
+        } else {
+            map_view(&file, map_len, PAGE_READONLY, FILE_MAP_READ)?
+        };
         Ok(DataMap {
             ptr,
             len: map_len,
+            writable,
             meta_end: 0,
             file,
             known_file_size: AtomicU64::new(size),
@@ -823,7 +865,7 @@ impl DataMap {
         self.len
     }
 
-    /// `true` if the mapping is empty (never: `map_readonly` rejects 0).
+    /// `true` if the mapping is empty (never: the maps reject 0).
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -850,6 +892,71 @@ impl DataMap {
         // bytes are not modified while the caller's snapshot is pinned
         // (type-level documentation).
         Some(unsafe { std::slice::from_raw_parts(self.ptr.add(offset), len) })
+    }
+
+    /// For [`MapPage::claim`](super::MapPage::claim): the address of `len`
+    /// bytes at `offset` of a writable map, if the range is not empty and
+    /// lies inside the view and the file, past the meta pages.
+    pub(super) fn writable_ptr(&self, offset: usize, len: usize) -> Option<*mut u8> {
+        let end = offset.checked_add(len)?;
+        if !self.writable || len == 0 || end > self.len || offset < self.meta_end {
+            return None;
+        }
+        if end as u64 > self.known_file_size.load(Ordering::Relaxed) && !self.refresh_size(end) {
+            return None;
+        }
+        // SAFETY: offset < end <= len, inside the view.
+        Some(unsafe { self.ptr.add(offset) })
+    }
+
+    /// Writes `bytes` at `offset` of the meta pages of a writable map with
+    /// volatile writes (see `DataMap::write_meta` in `unix.rs`). Returns
+    /// `false`, writing nothing, if the map is not writable or the range is
+    /// not inside the meta pages and the file.
+    pub fn write_meta(&self, offset: usize, bytes: &[u8]) -> bool {
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return false;
+        };
+        if !self.writable
+            || end > self.meta_end.min(self.len)
+            || (end as u64 > self.known_file_size.load(Ordering::Relaxed)
+                && !self.refresh_size(end))
+        {
+            return false;
+        }
+        for (i, b) in bytes.iter().enumerate() {
+            // SAFETY: offset + i < end <= len, inside the writable view and
+            // the file. The meta pages are never handed out as slices;
+            // everyone reads them with volatile reads, and only the
+            // writer, holding the writer lock, writes them.
+            unsafe { ptr::write_volatile(self.ptr.add(offset + i), *b) };
+        }
+        true
+    }
+
+    /// `MDB_MSYNC` (`FlushViewOfFile`) of `len` bytes at `offset` of the
+    /// view, cut at its end. It starts the writes and returns, like
+    /// `MS_ASYNC` (`asynchronous` makes no difference); the caller flushes
+    /// the file (`FlushFileBuffers`) for `MS_SYNC`, as C's `mdb_env_sync`
+    /// does.
+    pub fn sync(&self, offset: usize, len: usize, asynchronous: bool) -> io::Result<()> {
+        let _ = asynchronous;
+        let end = offset.saturating_add(len).min(self.len);
+        if offset >= end {
+            return Ok(());
+        }
+        // SAFETY: [offset, end) lies inside our view; flushing writes no
+        // bytes of the view, it only writes them back to the file.
+        let ok = unsafe {
+            FlushViewOfFile(
+                self.ptr.add(offset) as *const core::ffi::c_void,
+                end - offset,
+            )
+        };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(())
     }
 
     #[cold]
@@ -912,7 +1019,11 @@ impl DataMap {
                 self.ptr.add(offset) as *const core::ffi::c_void,
                 len,
                 MEM_COMMIT,
-                PAGE_READONLY,
+                if self.writable {
+                    PAGE_READWRITE
+                } else {
+                    PAGE_READONLY
+                },
             )
         };
         if p.is_null() {
@@ -942,6 +1053,16 @@ impl DataMap {
             *b = unsafe { ptr::read_volatile(self.ptr.add(offset + i)) };
         }
         true
+    }
+}
+
+impl std::fmt::Debug for DataMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataMap")
+            .field("ptr", &self.ptr)
+            .field("len", &self.len)
+            .field("writable", &self.writable)
+            .finish()
     }
 }
 
@@ -1474,7 +1595,7 @@ mod tests {
         };
         let f = rw();
         write_all_at(&f, &[7u8; 8192], 0).unwrap();
-        let m = map_data(f.try_clone().unwrap(), 1 << 20, false, Format::V10)
+        let m = map_data(f.try_clone().unwrap(), 1 << 20, false, Format::V10, false)
             .unwrap()
             .with_meta_pages(2048);
         assert_eq!(
@@ -1502,7 +1623,7 @@ mod tests {
         // A read-only handle reserves the map size too, and sees pages
         // another handle adds.
         let ro = File::open(&path).unwrap();
-        let m = map_data(ro, 1 << 20, false, Format::V10).unwrap();
+        let m = map_data(ro, 1 << 20, false, Format::V10, false).unwrap();
         eprintln!("read-only reserved view: {} bytes", m.len());
         assert_eq!(m.slice(64 << 10, 1).unwrap()[0], 5);
         write_all_at(&other, &[3u8; 4096], 256 << 10).unwrap();
@@ -1528,7 +1649,7 @@ mod tests {
             .open(&path)
             .unwrap();
         write_all_at(&f, &vec![1u8; 128 << 10], 0).unwrap();
-        let m = map_data(f.try_clone().unwrap(), 256 << 20, false, Format::V10).unwrap();
+        let m = map_data(f.try_clone().unwrap(), 256 << 20, false, Format::V10, false).unwrap();
         for i in 2..40u64 {
             let page = vec![i as u8; 64 << 10];
             write_all_at(&f, &page, i << 16).unwrap();
@@ -1564,8 +1685,8 @@ mod tests {
             .open(&path)
             .unwrap();
         write_all_at(&f, &[1u8; 8192], 0).unwrap();
-        let writer = map_data(f.try_clone().unwrap(), 64 << 20, false, Format::V10).unwrap();
-        let other = map_data(f.try_clone().unwrap(), 64 << 20, false, Format::V10).unwrap();
+        let writer = map_data(f.try_clone().unwrap(), 64 << 20, false, Format::V10, false).unwrap();
+        let other = map_data(f.try_clone().unwrap(), 64 << 20, false, Format::V10, false).unwrap();
         for (i, off) in [(2u8, 3usize << 20), (3, 5 << 20), (4, (5 << 20) + 4096)] {
             writer.commit_pages(off, 4096).unwrap();
             assert!(f.metadata().unwrap().len() >= off as u64 + 4096);
@@ -1580,7 +1701,7 @@ mod tests {
             "past the view"
         );
         // Not a reserved view: nothing to commit.
-        let v09 = map_data(f.try_clone().unwrap(), 8 << 20, false, Format::V09).unwrap();
+        let v09 = map_data(f.try_clone().unwrap(), 8 << 20, false, Format::V09, false).unwrap();
         v09.commit_pages(4096, 4096).unwrap();
     }
 

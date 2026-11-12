@@ -33,6 +33,8 @@ struct C10 {
     dirty_limit: Option<usize>,
     /// The C side: [`bins::writeops10`], or [`bins::writeops10_ndebug`].
     writeops: &'static Path,
+    /// Environment flags of both sides ([`Oracle::env_flags`]).
+    env_flags: u32,
 }
 
 impl C10 {
@@ -41,6 +43,7 @@ impl C10 {
             page_size,
             dirty_limit: None,
             writeops: bins::writeops10(),
+            env_flags: 0,
         }
     }
 
@@ -91,6 +94,10 @@ impl Oracle for C10 {
         self.dirty_limit
     }
 
+    fn env_flags(&self) -> u32 {
+        self.env_flags
+    }
+
     // C 1.0 refuses rlmdb's version 1 lock file while rlmdb holds the
     // environment open (DUAL_FORMAT.md stage 3).
     fn shares_open_environments(&self) -> bool {
@@ -121,6 +128,15 @@ impl Oracle for C10 {
     }
 
     fn after_round(&self, c_env: &Path, rust_env: &Path, tag: &str) {
+        if self.env_flags & MDB_WRITEMAP != 0 {
+            // Both extended the data file to the map size.
+            let len = |env: &Path| std::fs::metadata(env.join("data.mdb")).unwrap().len();
+            assert_eq!(len(c_env), len(rust_env), "{tag}: data file lengths");
+            assert!(
+                len(c_env) >= 64 << 20,
+                "{tag}: data file shorter than the map"
+            );
+        }
         if let Err(e) = interop::pagecmp::compare_data_files(
             &c_env.join("data.mdb"),
             &rust_env.join("data.mdb"),
@@ -770,4 +786,84 @@ fn diff10_two_phase_commit() {
             );
         }
     }
+}
+
+/// `MDB_WRITEMAP` on both sides: C 1.0 writing through its map (no dirty
+/// list, no spilling) against rlmdb writing through its own, in lock step
+/// at every page size, over plain, duplicate and drop-heavy profiles
+/// (nested transactions excluded: both refuse them); the files agree page
+/// for page after every round (`pagecmp`), and both are as long as the
+/// map. Also with a dirty limit on the Rust side, which does not apply
+/// with the flag (1.0 never spills then). C 1.0 is the `-DNDEBUG` build:
+/// the upstream one asserts at the first commit with loose pages before
+/// any page came from the free DB (`KNOWN_C_BUGS.md` row 77).
+#[test]
+fn diff10_write_map() {
+    for ps in interop::scope::page_sizes("diff10_write_map", PAGE_SIZES) {
+        for (p, seed, dirty_limit) in [
+            (
+                Profile {
+                    big: true,
+                    drops: true,
+                    ..Profile::new(0, 300)
+                },
+                0x2a1,
+                None,
+            ),
+            (
+                Profile {
+                    drops: true,
+                    ..Profile::new(MDB_DUPSORT, 40)
+                },
+                0x2a2,
+                Some(16),
+            ),
+            (
+                Profile {
+                    dupfixed_size: Some(16),
+                    ..Profile::new(MDB_DUPSORT | MDB_DUPFIXED, 60)
+                },
+                0x2a3,
+                None,
+            ),
+        ] {
+            // C 1.0's asserting build stops at a commit with loose pages
+            // and no pages read from the free DB (KNOWN_C_BUGS.md row 77).
+            let o = C10 {
+                env_flags: MDB_WRITEMAP,
+                dirty_limit,
+                ..C10::new(ps).ndebug()
+            };
+            differential::run_profile(&o, for_page_size(p, ps), seed + ps as u64, 3, 800);
+        }
+    }
+}
+
+/// A transaction that dirties more pages than a dirty list holds
+/// (`MDB_IDL_UM_MAX`) with `MDB_WRITEMAP` on both sides, in lock step with
+/// C 1.0: neither spills nor runs out of room (C 1.0 keeps no dirty list
+/// with the flag), and the files agree page for page.
+#[test]
+#[ignore]
+fn diff10_write_map_full_size() {
+    let ps: usize = 1024;
+    let len = ps - 100; // one overflow page per value
+    let n = MDB_IDL_UM_MAX + 20_000;
+    let ops: Vec<String> = vec![
+        format!("b:{n}:1:{len}"),
+        "g:0:0".into(),
+        "g:1:6".into(),
+        format!("b:20000:3:{len}"),
+        "g:0:8".into(),
+    ];
+    let p = Profile::new(0, 0);
+    let map = (n + 30_000) * ps * 3 / 2;
+    let o = C10 {
+        env_flags: MDB_WRITEMAP,
+        ..C10::new(ps).ndebug()
+    };
+    assert_eq!(
+        differential::run_round_sized(&o, &p, 2, Ops::List(ops), "write-map-full", map),
+        Round::Same
+    );
 }

@@ -207,7 +207,6 @@ Most programs will not notice any. The ones you might notice:
   read-only too, unless `MDB_NOLOCK` is used. C allows it, but it is
   unsafe there.
 * Mistakes that crash C, like passing NULL handles, return `EINVAL`.
-* `MDB_WRITEMAP` is accepted, but rlmdb does not write through the map.
 * Most known C LMDB bugs are fixed rather than copied
   ([KNOWN_C_BUGS.md](../KNOWN_C_BUGS.md)); the files stay the same.
 

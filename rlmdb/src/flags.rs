@@ -26,30 +26,38 @@ bitflags::bitflags! {
         const READ_ONLY = MDB_RDONLY;
         /// `MDB_NOMETASYNC`: flush data but not the meta page on commit.
         const NO_META_SYNC = MDB_NOMETASYNC;
-        /// `MDB_WRITEMAP`. The writable map is not used: pages are written
-        /// with `pwrite`, as without the flag, and the files are byte for
-        /// byte those written without it (C with the flag also extends the
-        /// data file to the map size; rlmdb leaves it as long as a writer
-        /// without the flag does). What the flag changes through the API
-        /// is C's: nested transactions are refused
+        /// `MDB_WRITEMAP`: map the data file for writing too, and write
+        /// through the map, as C does. A write transaction's dirty pages
+        /// are the pages of the map itself instead of buffers written to
+        /// the file at commit, so a commit writes nothing but the meta page
+        /// (through the map) and syncs with `msync`; the data file is
+        /// extended to the map size when the environment is opened and
+        /// when the map grows. As in C, the pages a transaction writes
+        /// reach the file even if it aborts (they are free pages, which
+        /// no snapshot uses), and the files are what C writes with the
+        /// flag: in LMDB 1.0 environments a transaction never spills, in
+        /// 0.9 ones it spills the pages that became dirty last
+        /// (`mdb_page_spill`), which then only stop being dirty.
+        ///
+        /// What the flag changes through the API is C's: nested
+        /// transactions are refused
         /// ([`RwTxn::begin_nested_txn`](crate::RwTxn::begin_nested_txn)
         /// returns `MdbError::BadTxn`, C 0.9's code; C 1.0 returns
         /// `EINVAL`), [`Environment::set_flags`](crate::Environment::set_flags)
         /// cannot change it (`EINVAL`), and a read-only open drops it
         /// ([`Environment::flags`](crate::Environment::flags) does not
-        /// report it).
+        /// report it). Unlike C, the data file is never shortened when the
+        /// map is smaller than it (`KNOWN_C_BUGS.md` row 57).
         ///
-        /// On OpenBSD an open for writing with it fails with `ENOTSUP`:
-        /// that OS keeps a file's maps apart from what `pwrite` writes, so
-        /// a process that took the flag but writes with `pwrite` must not
-        /// share an environment with C processes that write through the
-        /// map (`lmdb.h` forbids mixing processes with and without the
-        /// flag). A read-only open drops it there too.
+        /// `lmdb.h` forbids mixing processes with and without the flag on
+        /// one environment. Where a file's maps and its descriptors share
+        /// one page cache (Linux, macOS, the BSDs but OpenBSD, Windows)
+        /// that works all the same; on OpenBSD it does not.
         const WRITE_MAP = MDB_WRITEMAP;
-        /// `MDB_MAPASYNC`. Accepted and ignored: it only changes how C
-        /// flushes a writable map (`MDB_WRITEMAP`); commits and
-        /// [`Environment::sync`](crate::Environment::sync) sync as without
-        /// it.
+        /// `MDB_MAPASYNC`: with [`WRITE_MAP`](Self::WRITE_MAP), commits
+        /// flush the map asynchronously (`msync(MS_ASYNC)`), as do
+        /// [`Environment::sync`](crate::Environment::sync) calls that do
+        /// not force; without it no effect.
         const MAP_ASYNC = MDB_MAPASYNC;
         /// `MDB_NOTLS`. Accepted; this implementation always behaves this
         /// way (a reader slot belongs to a transaction, not a thread).

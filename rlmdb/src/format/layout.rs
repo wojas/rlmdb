@@ -375,6 +375,17 @@ impl Layout {
         }
     }
 
+    /// Whether a write transaction with `MDB_WRITEMAP` spills dirty pages
+    /// when its dirty list runs out of room (0.9: `mdb_page_spill` takes
+    /// them from the end of the list, which then holds the pages in the
+    /// order they became dirty), or keeps no dirty list and never spills
+    /// (1.0, mdb.c 1.0 `mdb_page_spill` line 2560, `mdb_page_dirty` line
+    /// 2675). Which pages a later free makes loose depends on it.
+    #[inline(always)]
+    pub const fn spills_with_write_map(&self) -> bool {
+        matches!(self.format, Format::V09)
+    }
+
     /// Whether `mdb_rebalance` hands an emptied or collapsed root page to
     /// `mdb_page_loose`, so the same transaction can reuse it if it was
     /// dirty (1.0, mdb.c 1.0 lines 10385, 10413), instead of putting it on

@@ -64,11 +64,10 @@ pub unsafe fn env_create(profile: Profile, env: *mut *mut MDB_env) -> c_int {
 /// environments of either format, as in C 1.0 (`MDB_ENV_BUSY` for a
 /// writer while another process has the environment open), with the
 /// differences of [`rlmdb::EnvironmentFlags::PREV_SNAPSHOT`] (C 1.0's bugs
-/// not ported: `KNOWN_C_BUGS.md` rows 67 to 71). `MDB_FIXEDMAP`,
-/// `MDB_MAPASYNC` and `MDB_NOMEMINIT` are accepted and ignored;
-/// `MDB_WRITEMAP` is accepted without a writable map but with C's limits
-/// (no nested transactions), and on OpenBSD refused with `ENOTSUP` unless
-/// `MDB_RDONLY` drops it; `MDB_NOTLS` is accepted and is how this
+/// not ported: `KNOWN_C_BUGS.md` rows 67 to 71). `MDB_FIXEDMAP` and
+/// `MDB_NOMEMINIT` are accepted and ignored; `MDB_WRITEMAP` writes through
+/// a writable map, with C's limits (no nested transactions), and
+/// `MDB_MAPASYNC` makes its syncs asynchronous; `MDB_NOTLS` is accepted and is how this
 /// implementation always behaves. Opening an environment that this
 /// process already has open fails with `EBUSY`, except that any number of
 /// `MDB_NOLOCK` handles may open one environment: they share one

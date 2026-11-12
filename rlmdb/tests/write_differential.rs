@@ -31,6 +31,8 @@ struct C09 {
     file_page_size: Option<usize>,
     /// Rust side's dirty-page limit ([`Oracle::dirty_limit`]).
     dirty_limit: Option<usize>,
+    /// Environment flags of both sides ([`Oracle::env_flags`]).
+    env_flags: u32,
 }
 
 impl C09 {
@@ -40,6 +42,7 @@ impl C09 {
             writeops: tools.bin("writeops"),
             file_page_size: None,
             dirty_limit: None,
+            env_flags: 0,
         }
     }
 
@@ -176,6 +179,10 @@ impl Oracle for C09 {
         self.dirty_limit
     }
 
+    fn env_flags(&self) -> u32 {
+        self.env_flags
+    }
+
     fn dump(&self, env: &Path, db: &str) -> String {
         format!("{:?}", self.tools.dump(env, Some(db)))
     }
@@ -195,6 +202,15 @@ impl Oracle for C09 {
     }
 
     fn after_round(&self, c_env: &Path, rust_env: &Path, tag: &str) {
+        if self.env_flags & MDB_WRITEMAP != 0 {
+            // Both extended the data file to the map size.
+            let len = |env: &Path| std::fs::metadata(env.join("data.mdb")).unwrap().len();
+            assert_eq!(len(c_env), len(rust_env), "{tag}: data file lengths");
+            assert!(
+                len(c_env) >= 64 << 20,
+                "{tag}: data file shorter than the map"
+            );
+        }
         if self.file_page_size.is_some() {
             self.same_pages(c_env, rust_env, tag);
         }
@@ -765,4 +781,122 @@ fn diff_two_phase_commit() {
             Round::Same
         );
     }
+}
+
+/// `MDB_WRITEMAP` on both sides: C 0.9 writing through its map against
+/// rlmdb writing through its own, in lock step, over the profiles of the
+/// tests above (nested transactions excluded: both refuse them). After
+/// every round the files must hold the same pages (`same_pages`, which
+/// with the flag leaves out the free pages and the bytes of overflow pages
+/// past their header: both hold what the map held before, which differs
+/// where neither side reads).
+#[test]
+fn diff_write_map() {
+    let c = require_c!();
+    let ps = common::os_page_size();
+    let o = C09 {
+        env_flags: MDB_WRITEMAP,
+        ..C09::with_page_size(c, ps)
+    };
+    let profiles = [
+        (
+            Profile {
+                big: true,
+                drops: true,
+                ..Profile::new(0, 300)
+            },
+            0x31,
+        ),
+        (
+            Profile {
+                drops: true,
+                ..Profile::new(MDB_DUPSORT, 30)
+            },
+            0x32,
+        ),
+        (
+            Profile {
+                dupfixed_size: Some(16),
+                ..Profile::new(MDB_DUPSORT | MDB_DUPFIXED, 60)
+            },
+            0x33,
+        ),
+        (
+            Profile {
+                big: true,
+                long_keys: true,
+                ..Profile::new(0, 2000)
+            },
+            0x34,
+        ),
+    ];
+    for (p, seed) in profiles {
+        differential::run_profile(&o, p, seed, 4, 600);
+    }
+}
+
+/// A transaction that dirties more pages than a dirty list holds, with
+/// `MDB_WRITEMAP` on both sides, in lock step with C 0.9: C's dirty list is
+/// then in the order the pages became dirty, and `mdb_page_spill` takes
+/// the pages from its end, the ones dirtied last, not those with the
+/// highest numbers. A bulk load of values of a quarter page into random
+/// keys makes the dirty pages leaves; its puts keep landing on spilled
+/// leaves, which become dirty again (young, with low page numbers), so
+/// later spills pick other pages than the highest (up to two thirds of
+/// them); deleting four keys in five then frees leaves, and a second bulk
+/// load reuses the loose ones. Both files must agree page for page, free
+/// pages included. (Spilling the highest page numbers instead leaves the
+/// same files here: a spilled page is touched again before almost
+/// anything frees it, so the choice shows only through
+/// `mdb_rebalance`'s merge of an untouched left neighbour. The order is
+/// C's by its code, `mdb_mid2l_append` in `mdb_page_dirty`.) Spilled pages
+/// only stop being dirty: they are in the map. Ignored by default, as
+/// [`diff_spill_full_size`].
+#[test]
+#[ignore]
+fn diff_write_map_spill_full_size() {
+    let c = require_c!();
+    let ps = common::os_page_size();
+    let len = ps / 4;
+    let n = 2 * (MDB_IDL_UM_MAX + 30_000);
+    let words_per_item = 1 + len.div_ceil(8);
+    // The keys bulk_put draws for seed 1: one word per key, then
+    // ceil(len / 8) words per value.
+    let keys: Vec<String> = {
+        let mut st = 1u64;
+        (0..n)
+            .map(|_| {
+                let k = hex(&splitmix64(&mut st).to_le_bytes());
+                for _ in 1..words_per_item {
+                    splitmix64(&mut st);
+                }
+                k
+            })
+            .collect()
+    };
+    let mut ops: Vec<String> = vec![format!("b:{n}:1:{len}"), "g:0:0".into()];
+    for (i, k) in keys.iter().enumerate() {
+        if i % 5 != 0 {
+            ops.push(format!("d:{k}"));
+        }
+    }
+    ops.push(format!("b:20000:3:{len}"));
+    ops.push("g:0:8".into());
+    let p = Profile::new(0, 0);
+    let map = n * len * 4;
+    // Compared page by page, free pages included: the flags of a page
+    // freed while dirty (loose) and while spilled differ in the map.
+    let o = C09 {
+        env_flags: MDB_WRITEMAP,
+        ..C09::with_page_size(c, ps)
+    };
+    let started = std::time::Instant::now();
+    assert_eq!(
+        differential::run_round_sized(&o, &p, 1, Ops::List(ops), "spill-write-map", map),
+        Round::Same
+    );
+    eprintln!(
+        "spill differential with MDB_WRITEMAP took {:?}",
+        started.elapsed()
+    );
 }

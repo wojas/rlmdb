@@ -23,7 +23,8 @@
 //!   library, the tools, the `mtest*` programs, `layout_dump`, `cpeer` and
 //!   `writeops` are built once more, with the same flags, under names ending
 //!   in `10` (`mdb_stat10`, `mtest2_10`, see [`name10`]), and `writeops`
-//!   also against a 1.0 library built with `-DNDEBUG` (`writeops10_ndebug`).
+//!   also against a 1.0 library built with `-DNDEBUG` (`writeops10_ndebug`),
+//!   as is the 1.0 C peer (`cpeer10_ndebug`, for writes with `MDB_WRITEMAP`).
 //!
 //! Executables go to `$OUT_DIR/bin/` and their paths are exported to the crate
 //! as `INTEROP_<NAME>` compile-time environment variables (see `src/bins.rs`).
@@ -316,9 +317,9 @@ fn build_lmdb10(
     }
 
     // The C peer against the 1.0 API (a superset of 0.9's).
-    let objs = compile(out_dir, "lmdb10_cpeer", lmdb10_dir, peer_srcs);
+    let peer_objs = compile(out_dir, "lmdb10_cpeer", lmdb10_dir, peer_srcs);
     let name = name10("cpeer");
-    let exe = link_with(bin_dir, &name, &objs, &lib_objs, dl_libs());
+    let exe = link_with(bin_dir, &name, &peer_objs, &lib_objs, dl_libs());
     exported.push((name, exe));
 
     // writeops against 1.0 (it sets the page size with 1.0's
@@ -354,6 +355,12 @@ fn build_lmdb10(
         .collect();
     let name = "writeops10_ndebug".to_string();
     let exe = link_with(bin_dir, &name, &objs, &ndebug_lib_objs, dl_libs());
+    exported.push((name, exe));
+    // The C peer on that library, for writes with MDB_WRITEMAP: the
+    // upstream build asserts at a commit with loose pages before any page
+    // came from the free DB (KNOWN_C_BUGS.md row 77).
+    let name = "cpeer10_ndebug".to_string();
+    let exe = link_with(bin_dir, &name, &peer_objs, &ndebug_lib_objs, dl_libs());
     exported.push((name, exe));
 
     // layout_dump includes 1.0's mdb.c, so it only needs midl.o.
