@@ -40,7 +40,8 @@ const TXN_BEGIN_FLAGS: c_uint = MDB_RDONLY;
 /// when it aborts. While it is active the parent cannot be used
 /// (`MDB_BAD_TXN`), so a parent has at most one child. `EINVAL` for a
 /// read-only parent; `MDB_BAD_TXN` with `MDB_RDONLY` or a blocked parent,
-/// as in C. Cursors of the parent (and further ancestors) work through the
+/// as in C. `EINVAL` for a parent of another environment (C makes a child
+/// that mixes the two). Cursors of the parent (and further ancestors) work through the
 /// child while it is active, as in C: `mdb_cursor_txn` returns the child,
 /// they keep the position the child leaves them at when it commits and get
 /// their old one back when it aborts, and `mdb_cursor_close` ignores them.
@@ -69,6 +70,9 @@ pub unsafe extern "C" fn mdb_txn_begin(
     }
     // SAFETY: parent is NULL or a live handle (lmdb.h).
     if let Some(p) = unsafe { MDB_txn::from_ptr(parent) } {
+        if !ptr::eq(p.env(), e) {
+            return EINVAL;
+        }
         // Nested transactions: write parents only, one child at a time.
         return match p.begin_child(flags & MDB_RDONLY != 0) {
             Ok(child) => {

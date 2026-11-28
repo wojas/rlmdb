@@ -184,7 +184,8 @@ const CASES: &[Case] = cases! {
     write_txn_commit_on_other_thread_nolock: Undefined("a write transaction ended on another thread"), c: C::None;
     write_txn_twice_on_one_thread: Undefined("a second write transaction on one thread waits for ever"), c: C::None;
     write_txn_twice_on_one_thread_nolock: Undefined("a second write transaction on one thread waits for ever, under MDB_NOLOCK too"), c: C::None;
-    parent_of_other_env: Undefined("a parent transaction of another environment is not checked"), c: C::None;
+    // A parent of another environment (C mixes the two environments).
+    parent_of_other_env: prints("mdb_txn_begin(env2, parent of env): EINVAL"), c: C::None;
     // Processes: not in the program.
     fork_child_closes_env: Omitted(FORK), c: C::None;
     fork_child_aborts_txn: Omitted(FORK), c: C::None;

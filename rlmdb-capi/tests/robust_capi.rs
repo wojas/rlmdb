@@ -4,6 +4,8 @@
 //! * A read cursor outlives its transaction safely: after commit/abort it
 //!   is detached (`EINVAL`, `mdb_cursor_txn` NULL) until renewed or
 //!   closed; after `mdb_txn_reset` it reports `MDB_BAD_TXN`.
+//! * `mdb_txn_begin` with a parent of another environment returns
+//!   `EINVAL`.
 //! * A comparison function that calls back into the library with the
 //!   transaction being written gets `EINVAL`, and the operation completes.
 //! * A comparison function that frees a handle the running operation uses
@@ -211,6 +213,37 @@ fn robust_read_cursor_outlives_its_transaction() {
             libc::EINVAL
         );
         mdb_cursor_close(c);
+    }
+}
+
+#[test]
+fn robust_parent_of_another_environment_is_refused() {
+    let (f1, f2) = (
+        Fixture::new("parent1", &[b"a"]),
+        Fixture::new("parent2", &[b"b"]),
+    );
+    // SAFETY: lmdb.h contract, apart from the parent of another
+    // environment, which is refused.
+    unsafe {
+        let parent = f1.begin(0);
+        for flags in [0, MDB_RDONLY] {
+            let mut child = ptr::null_mut();
+            assert_eq!(
+                mdb_txn_begin(f2.env, parent, flags, &mut child),
+                libc::EINVAL
+            );
+            assert!(child.is_null());
+        }
+        // The parent is still usable and has no child; the other
+        // environment's writer lock is free.
+        let (mut k, mut d) = (val(b"k"), val(b"v"));
+        assert_eq!(mdb_put(parent, f1.dbi, &mut k, &mut d, 0), 0);
+        let mut child = ptr::null_mut();
+        assert_eq!(mdb_txn_begin(f1.env, parent, 0, &mut child), 0);
+        assert_eq!(mdb_txn_commit(child), 0);
+        assert_eq!(mdb_txn_commit(parent), 0);
+        let other = f2.begin(0);
+        mdb_txn_abort(other);
     }
 }
 
