@@ -977,6 +977,35 @@ pub(crate) fn next_in_page<'t, const N: usize>(mc: &mut Cursor<'t, N>) -> Option
     per_format!(mc.format, |l| step_in_leaf(mc, true, l))
 }
 
+/// [`next_in_page`] (`forward`) or [`prev_in_page`] for a cursor that is
+/// known only by its top page `mp`, its index `ki` there, its flags and
+/// its tree's record `db` (key order `cmp`): the step a write cursor takes
+/// on its leaf without building a read cursor for its whole stack (see
+/// `RwTxn::step_in_place`). The step reads nothing but the top page, so a
+/// one-level cursor over that page gives the same answer as the full
+/// one. Returns the item and the new index, or `None` (then the general
+/// path does the step).
+#[inline]
+pub(crate) fn step_on_page<'t>(
+    mp: PageRef<'t>,
+    ki: u16,
+    flags: u8,
+    db: Db,
+    cmp: Comparator,
+    forward: bool,
+) -> Option<(Kv<'t>, u16)> {
+    let mut mc = Cursor::<'t, 1>::unpositioned(db, cmp, flags, mp.layout());
+    mc.pg[0] = mc.stack_bytes(mp);
+    mc.ki[0] = ki;
+    mc.snum = 1;
+    let kv = if forward {
+        next_in_page(&mut mc)
+    } else {
+        prev_in_page(&mut mc)
+    }?;
+    Some((kv, mc.ki[0]))
+}
+
 /// `mdb_cursor_next` for `op` in `Next`, `NextDup`, `NextNoDup`. Inlined
 /// for the step within a page ([`next_in_page`]); everything else is
 /// [`cursor_next_any`].

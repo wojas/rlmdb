@@ -46,7 +46,7 @@ use crate::core::nested::{End, Nested};
 use crate::core::reader::LockRegion;
 use crate::core::ro_cursor::{CursorOp, Entry, RoCursor};
 use crate::core::txn::{Transaction, TxnCore};
-use crate::core::wcursor::{read_cursors, write_back, Arena, CRef};
+use crate::core::wcursor::{read_cursors, step_in_place, write_back, Arena, CRef};
 use crate::core::Stat;
 use crate::error::{Error, MdbError, Result};
 use crate::flags::{DatabaseFlags, WriteFlags};
@@ -1033,7 +1033,7 @@ impl<'env> RwTxn<'env> {
     /// transaction began) when it aborts. `EINVAL` for a handle of another
     /// transaction (another arena), a closed cursor (another generation),
     /// or one of a nested transaction of this one that ended.
-    fn cursor_slot(&self, id: CursorId) -> Result<usize> {
+    pub(crate) fn cursor_slot(&self, id: CursorId) -> Result<usize> {
         if id.arena != self.w.cursors.id() {
             return Err(Error::einval());
         }
@@ -1054,22 +1054,55 @@ impl<'env> RwTxn<'env> {
     ) -> Result<Option<Entry<'_>>> {
         let slot = self.cursor_slot(id)?;
         self.check_usable()?;
+        let forward = match op {
+            CursorOp::Next | CursorOp::NextDup | CursorOp::NextNoDup => Some(true),
+            CursorOp::Prev | CursorOp::PrevDup | CursorOp::PrevNoDup => Some(false),
+            _ => None,
+        };
+        if let Some(forward) = forward {
+            // A step within the leaf, the common case of a scan, without
+            // building read cursors for the whole stack. The checks of
+            // `check_cursor_db`, on the view it reads, which the step then
+            // uses (copying it out of the table costs as much as the step).
+            let dbi = self.cur(CRef::main(slot)).dbi;
+            let dbs = self.core.dbs.borrow();
+            let e = &dbs[dbi];
+            if e.state & DB_STALE != 0 && e.seq != self.core.env.dbis.seq_of(dbi) {
+                return Err(MdbError::BadDbi.into());
+            }
+            if let Some(kv) = step_in_place(&self.core, &mut self.w.cursors, slot, e, forward) {
+                #[cfg(test)]
+                FAST_STEPS.with(|n| n.set(n.get() + 1));
+                return Ok(Some(kv));
+            }
+        } else if !matches!(
+            op,
+            CursorOp::GetCurrent | CursorOp::FirstDup | CursorOp::LastDup | CursorOp::GetMultiple
+        ) {
+            self.check_cursor_db(slot)?;
+        }
+        cursor_get_general(&self.core, &mut self.w.cursors, slot, key, data, op)
+    }
+
+    /// [`RwTxn::cursor_get`] without its step in place, for the tests to
+    /// compare with: the same checks, then always the general path.
+    #[cfg(test)]
+    pub(crate) fn cursor_get_reference(
+        &mut self,
+        id: CursorId,
+        key: Option<&[u8]>,
+        data: Option<&[u8]>,
+        op: CursorOp,
+    ) -> Result<Option<Entry<'_>>> {
+        let slot = self.cursor_slot(id)?;
+        self.check_usable()?;
         if !matches!(
             op,
             CursorOp::GetCurrent | CursorOp::FirstDup | CursorOp::LastDup | CursorOp::GetMultiple
         ) {
             self.check_cursor_db(slot)?;
         }
-        let c = CRef::main(slot);
-        let dbi = self.cur(c).dbi;
-        let dcmp = self.core.dbs.borrow()[dbi].dup_cmp;
-        let core = &self.core;
-        let (mc, mx) = read_cursors(core, &self.w.cursors, c)?;
-        let mut ro = RoCursor::from_parts(core, Dbi(dbi as u32), mc, mx, dcmp);
-        let res = ro.get(key, data, op);
-        let (mc, mx) = ro.parts();
-        write_back(&mut self.w.cursors, c, mc, mx);
-        res
+        cursor_get_general(&self.core, &mut self.w.cursors, slot, key, data, op)
     }
 
     /// `mdb_cursor_is_db` (LMDB 1.0) on a handle: `true` if the cursor is
@@ -1290,6 +1323,43 @@ impl Transaction for RwTxn<'_> {
         self.check_usable()?;
         self.core.db_stat(db)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Steps [`RwTxn::cursor_get`] took in place on this thread (for the
+    /// tests to see that they exercise them).
+    static FAST_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// See `FAST_STEPS`.
+#[cfg(test)]
+pub(crate) fn fast_steps() -> u64 {
+    FAST_STEPS.with(|n| n.get())
+}
+
+/// The general path of [`RwTxn::cursor_get`], after its checks: run `op`
+/// on read cursors built from the state of the cursor in `slot` of `arena`
+/// (and its sub-cursor), then store their state back. A function of the
+/// transaction's parts, as `step_in_place`, so that the caller can try that
+/// first.
+fn cursor_get_general<'t>(
+    core: &'t TxnCore<'_>,
+    arena: &mut Arena,
+    slot: usize,
+    key: Option<&[u8]>,
+    data: Option<&[u8]>,
+    op: CursorOp,
+) -> Result<Option<Entry<'t>>> {
+    let c = CRef::main(slot);
+    let dbi = arena.cur(c).dbi;
+    let dcmp = core.dbs.borrow()[dbi].dup_cmp;
+    let (mc, mx) = read_cursors(core, arena, c)?;
+    let mut ro = RoCursor::from_parts(core, Dbi(dbi as u32), mc, mx, dcmp);
+    let res = ro.get(key, data, op);
+    let (mc, mx) = ro.parts();
+    write_back(arena, c, mc, mx);
+    res
 }
 
 /// A cursor of a write transaction (`MDB_cursor` opened in a write txn).
