@@ -942,6 +942,21 @@ environments.
   three times and reruns the threads. The same binary runs with the C and
   the Rust shared library; the traces must be identical, and the Rust
   library must stay loaded after `dlclose`.
+* `tests/capi_misuse.rs`: `tests/c/capi_misuse.c`, programs that misuse
+  the API, one case per process, against `librlmdb` on 0.9 and 1.0
+  environments: NULL handles and arguments, an environment used before
+  `mdb_env_open`, read cursors after their transaction ended or was reset,
+  a second `mdb_env_open` of an open environment (`EBUSY`, also on the
+  same handle and after a failed open), `mdb_env_set_mapsize` with an
+  active transaction, closed and reused database handles, `MDB_INTEGERKEY`
+  keys of the wrong size, transactions moved between threads, threads
+  opening databases at once, and comparison functions that call back
+  into the library (`EINVAL`, or the abort with its message). The table
+  in the test pins rlmdb's result of each case, and C 0.9's where C does
+  not crash (the C build runs those). Cases whose result is undefined
+  today ("Undefined behaviour that remains") and cases that show a known
+  defect are in the program and the table with the reason, but not run;
+  the test's documentation says how to run one by hand.
 * `tests/mtest.rs`: the acceptance tests above.
 * `tests/concurrency.rs`: `tests/c/capi_snapshot.c` holds read transactions
   while writers (the fixed-seed `mtest`, `tests/c/fixture.c`) commit to the
