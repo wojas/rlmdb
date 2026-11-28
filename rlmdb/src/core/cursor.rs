@@ -1006,6 +1006,37 @@ pub(crate) fn step_on_page<'t>(
     Some((kv, mc.ki[0]))
 }
 
+/// The move of [`step_on_page`] for the main cursor of a `MDB_DUPSORT`
+/// tree, which [`step_in_leaf`] leaves to the general path: the neighbour
+/// of item `ki` on leaf `mp` (`forward`: the next item, else the previous
+/// one) and its index, if it is an item with a single data item in the
+/// page; `None` otherwise (an item with duplicates, whose sub-cursor the
+/// general path sets up, data on overflow pages, the end of the page).
+/// The caller has checked what [`step_in_leaf`] checks of the cursor's
+/// flags. What `cursor_next` / `cursor_prev` then read at the new position
+/// ([`read_position`]) is what this returns.
+#[inline]
+pub(crate) fn single_neighbour_on_page<'t>(
+    mp: PageRef<'t>,
+    ki: u16,
+    flags: u8,
+    db: Db,
+    cmp: Comparator,
+    forward: bool,
+) -> Option<(Kv<'t>, u16)> {
+    let mut mc = Cursor::<'t, 1>::unpositioned(db, cmp, flags, mp.layout());
+    mc.pg[0] = mc.stack_bytes(mp);
+    mc.snum = 1;
+    let ki = if forward {
+        usize::from(ki) + 1
+    } else {
+        usize::from(ki).checked_sub(1)?
+    };
+    let kv = per_format!(mc.format, |l| item_in_leaf(&mc, mc.top_page_as(l), ki))?;
+    // `ki < NUMKEYS`, so it fits an `indx_t`.
+    Some((kv, ki as u16))
+}
+
 /// `mdb_cursor_next` for `op` in `Next`, `NextDup`, `NextNoDup`. Inlined
 /// for the step within a page ([`next_in_page`]); everything else is
 /// [`cursor_next_any`].

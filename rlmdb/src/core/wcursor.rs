@@ -65,12 +65,13 @@
 //! borrow the transaction, so write code copies what it keeps.
 //!
 //! The most common read operation, a step to the next or previous item
-//! on the same leaf (`MDB_NEXT`, `MDB_PREV` & co. in a scan), runs on the
+//! on the same page (`MDB_NEXT`, `MDB_PREV` & co. in a scan), runs on the
 //! write cursor's state directly instead ([`step_in_place`]): it reads only
-//! the leaf and changes only the leaf's index, so building read cursors
-//! for the whole stack and storing them back would be most of its cost.
-//! It uses the read path's own step within a page, on a one-level cursor
-//! over the leaf, and leaves every other case to the general path.
+//! the leaf (and, to the next duplicate of a key, the sub-cursor's page)
+//! and changes only the index that moves, so building read cursors for
+//! the whole stacks and storing them back would be most of its cost. It
+//! uses the read path's own step within a page, on a one-level cursor
+//! over that page, and leaves every other case to the general path.
 //!
 //! The positioning of every `mdb_put` and `mdb_del` (`MDB_SET`, and
 //! `mdb_cursor_last` for `MDB_APPEND`, on the fresh cursor) runs on the
@@ -86,13 +87,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::cmp::Comparator;
 use crate::consts::*;
 use crate::core::cursor::{
-    corrupted, cursor_first, cursor_last, empty_page, node_read, search_page, step_on_page, Cursor,
-    Walk, C_DEL, C_EOF, C_INITIALIZED, C_SUB,
+    corrupted, cursor_first, cursor_last, empty_page, node_read, search_page,
+    single_neighbour_on_page, step_on_page, Cursor, Walk, C_DEL, C_EOF, C_INITIALIZED, C_SUB,
 };
 use crate::core::dbi::{TxnDb, DB_DIRTY, DB_DUPDATA, DB_USRVALID, DB_VALID};
 use crate::core::dirty::PageSlot;
 use crate::core::page_ops;
-use crate::core::ro_cursor::Entry;
+use crate::core::ro_cursor::{CursorOp, Entry};
 use crate::core::txn::TxnCore;
 use crate::core::txn_rw::{RwTxn, TXN_ERROR, TXN_SPILLS};
 use crate::error::{MdbError, Result};
@@ -754,27 +755,41 @@ fn read_item<'t>(
     leaf.key().ok_or_else(corrupted).map(Some)
 }
 
-/// `MDB_NEXT` (`forward`) or `MDB_PREV`, and their `_DUP` / `_NODUP`
-/// forms, on the main cursor of `slot` when the step stays on its leaf:
-/// what [`RwTxn::read_op`] with `cursor_next` / `cursor_prev` does when
-/// their in-page step (`next_in_page` / `prev_in_page`) succeeds, but
-/// without building and storing back a read cursor for the whole
-/// stack. Only the leaf is looked up (through its slot, which is kept
-/// for the next step), and only its index changes, as through the read
-/// path, which stores the flags, the other levels and the walk back
-/// unchanged after such a step.
-/// `None`, with nothing changed, wherever the in-page step would not
-/// apply (a cursor not on an item, after a delete or past an end, a
-/// tree with duplicates, the end of the leaf, an item on overflow
-/// pages, …) or the leaf cannot be read: the caller then takes the
-/// general path from the same state.
+/// `MDB_NEXT`, `MDB_PREV` and their `_DUP` / `_NODUP` forms (`op`) on the
+/// main cursor of `slot` when the step stays on its leaf (or, in a tree
+/// with duplicates, on the sub-cursor's page): what [`RwTxn::read_op`]
+/// with `cursor_next` / `cursor_prev` does in these cases, but without
+/// building and storing back read cursors for the whole stacks. Only the
+/// leaf is looked up (through its slot, which is kept for the next step)
+/// and only the index that moves changes: the read path stores the flags,
+/// the other levels and the walks back unchanged after such a step.
+/// `None`, with nothing changed, in every other case (a cursor not on an
+/// item, after a delete or past an end, the end of a page, an item on
+/// overflow pages, entering a key's duplicates, …) or if a page cannot be
+/// read: the caller then takes the general path from the same state.
 ///
-/// The general path also re-reads the page number of every level from
-/// the page's header. For the leaf the step is only taken if the two
-/// agree; the upper levels it does not read at all. They can differ
-/// only in a damaged file (a page whose header names another page);
-/// there this keeps the cursor's page numbers as they are, where the
-/// general path would replace them with what the headers say.
+/// In a tree without duplicates the step is the read path's in-page step
+/// (`next_in_page` / `prev_in_page`, see [`step_on_page`]). In a tree with
+/// duplicates (see `cursor_next` / `cursor_prev`, whose steps these are):
+///
+/// * on an item with duplicates, `MDB_NEXT` / `MDB_PREV` and the `_DUP`
+///   forms take the sub-cursor's in-page step to the next or previous
+///   duplicate (on the sub-page in the leaf node, or on the sub-cursor's
+///   leaf of a sub-DB), and the `_NODUP` forms move the main cursor to its
+///   neighbour if that has a single data item, leaving the sub-cursor;
+/// * on an item with a single data item, `MDB_NEXT` / `MDB_PREV` and the
+///   `_NODUP` forms move to the neighbour if that has a single data item
+///   too, and mark the sub-cursor unpositioned, as the read path does
+///   (`reset_sub`); the `_DUP` forms take the general path.
+///
+/// The general path also re-reads the page number of every level of both
+/// stacks from the page headers, and fails if one of those pages cannot
+/// be read. For the pages it steps on this checks the same; the other
+/// levels (and a sub-cursor it only marks unpositioned) it does not read
+/// at all. That can make a difference only in a damaged file: a page
+/// whose header names another page, or a sub-cursor's page that cannot be
+/// read. There this keeps the cursor's page numbers as they are, where
+/// the general path would replace them with what the headers say or fail.
 ///
 /// `e` is the transaction's view of the cursor's database (`mc_db` and
 /// `mc_dbx` of a main cursor, as `db_and_cmp` reads them). A function of
@@ -787,9 +802,11 @@ pub(crate) fn step_in_place<'t>(
     arena: &mut Arena,
     slot: usize,
     e: &TxnDb,
-    forward: bool,
+    op: CursorOp,
 ) -> Option<Entry<'t>> {
-    let w = &mut arena.slots.get_mut(slot)?.main;
+    let forward = matches!(op, CursorOp::Next | CursorOp::NextDup | CursorOp::NextNoDup);
+    let s = arena.slots.get_mut(slot)?;
+    let w = &mut s.main;
     let top = w.top;
     if w.flags & (C_INITIALIZED | C_EOF | C_DEL) != C_INITIALIZED
         || w.subp
@@ -803,9 +820,61 @@ pub(crate) fn step_in_place<'t>(
     if leaf.pgno() != pgno {
         return None;
     }
-    let (kv, ki) = step_on_page(leaf, w.ki[top], w.flags, e.db, e.key_cmp, forward)?;
+    if u32::from(e.db.flags) & MDB_DUPSORT == 0 {
+        let (kv, ki) = step_on_page(leaf, w.ki[top], w.flags, e.db, e.key_cmp, forward)?;
+        w.ki[top] = ki;
+        // The next step finds a dirty leaf through its slot.
+        w.pg_slot[top] = found;
+        return Some((kv.key, kv.data));
+    }
+    let x = s.x.as_mut()?;
+    let w = &mut s.main;
+    if !leaf.is_leaf() || leaf.is_leaf2() {
+        return None;
+    }
+    let node = leaf.node(usize::from(w.ki[top]))?;
+    let dups_op = matches!(op, CursorOp::NextDup | CursorOp::PrevDup);
+    let nodup_op = matches!(op, CursorOp::NextNoDup | CursorOp::PrevNoDup);
+    if node.is_dupdata() && !nodup_op {
+        // The next or previous duplicate, on the sub-cursor's page.
+        let key = node.key()?;
+        let xc = &mut x.c;
+        let xtop = xc.top;
+        if xc.flags & C_INITIALIZED == 0 || xc.db != DbRef::Sub(slot) || xtop >= xc.snum {
+            return None;
+        }
+        let (xpage, xfound) = if xc.subp {
+            if xtop != 0 || node.flags() & (F_DUPDATA | F_SUBDATA) != F_DUPDATA {
+                return None;
+            }
+            let sub = PageRef::with_layout(node.inline_data()?, node.layout())?;
+            (sub, PageSlot::NONE)
+        } else {
+            let xpgno = *xc.pg.get(xtop)?;
+            let (p, f) = core.page_and_slot(xpgno, xc.pg_slot[xtop]).ok()?;
+            if p.pgno() != xpgno {
+                return None;
+            }
+            (p, f)
+        };
+        let (dup, xki) = step_on_page(xpage, xc.ki[xtop], xc.flags, x.db, x.cmp, forward)?;
+        xc.ki[xtop] = xki;
+        if !xc.subp {
+            xc.pg_slot[xtop] = xfound;
+        }
+        w.pg_slot[top] = found;
+        return Some((key, dup.key));
+    }
+    if !node.is_dupdata() && dups_op {
+        return None;
+    }
+    // The main cursor to its neighbour, an item with a single data item.
+    let (kv, ki) = single_neighbour_on_page(leaf, w.ki[top], w.flags, e.db, e.key_cmp, forward)?;
+    if !node.is_dupdata() {
+        // `reset_sub`: the sub-cursor is no longer on an item.
+        x.c.flags &= !(C_INITIALIZED | C_EOF);
+    }
     w.ki[top] = ki;
-    // The next step finds a dirty leaf through its slot.
     w.pg_slot[top] = found;
     Some((kv.key, kv.data))
 }
@@ -2310,11 +2379,8 @@ mod tests {
             }
             txn.commit().unwrap();
         }
-        // The steps in place were taken (in trees without duplicates; the
-        // others take the general path).
-        if kind == Kind::Plain {
-            assert!(fast > 1000, "{format:?} {kind:?}: {fast} steps in place");
-        }
+        // The steps in place were taken.
+        assert!(fast > 1000, "{format:?} {kind:?}: {fast} steps in place");
     }
 
     /// A directory for a test environment, in `$RLMDB_TEST_SCRATCH` if

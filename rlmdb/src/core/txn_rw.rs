@@ -1054,12 +1054,15 @@ impl<'env> RwTxn<'env> {
     ) -> Result<Option<Entry<'_>>> {
         let slot = self.cursor_slot(id)?;
         self.check_usable()?;
-        let forward = match op {
-            CursorOp::Next | CursorOp::NextDup | CursorOp::NextNoDup => Some(true),
-            CursorOp::Prev | CursorOp::PrevDup | CursorOp::PrevNoDup => Some(false),
-            _ => None,
-        };
-        if let Some(forward) = forward {
+        if matches!(
+            op,
+            CursorOp::Next
+                | CursorOp::NextDup
+                | CursorOp::NextNoDup
+                | CursorOp::Prev
+                | CursorOp::PrevDup
+                | CursorOp::PrevNoDup
+        ) {
             // A step within the leaf, the common case of a scan, without
             // building read cursors for the whole stack. The checks of
             // `check_cursor_db`, on the view it reads, which the step then
@@ -1070,7 +1073,7 @@ impl<'env> RwTxn<'env> {
             if e.state & DB_STALE != 0 && e.seq != self.core.env.dbis.seq_of(dbi) {
                 return Err(MdbError::BadDbi.into());
             }
-            if let Some(kv) = step_in_place(&self.core, &mut self.w.cursors, slot, e, forward) {
+            if let Some(kv) = step_in_place(&self.core, &mut self.w.cursors, slot, e, op) {
                 #[cfg(test)]
                 FAST_STEPS.with(|n| n.set(n.get() + 1));
                 return Ok(Some(kv));
