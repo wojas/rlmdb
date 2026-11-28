@@ -9,21 +9,46 @@
 //! committed or aborted on the thread that began it, because it holds the
 //! environment's writer lock, which on Linux is a process-shared pthread
 //! mutex owned by the locking thread (on macOS a POSIX semaphore, which
-//! would tolerate another thread, but programs must not rely on that). Only
+//! tolerates another thread, but programs must not rely on that). Only
 //! one write transaction exists per environment at a time, across all
-//! processes: `mdb_txn_begin` waits for the lock. Beginning a second write
-//! transaction on a thread that already has one deadlocks, as in C.
+//! processes: `mdb_txn_begin` waits for the lock.
+//!
+//! Two thread mistakes that make C wait for ever are refused (see
+//! "Threads of write transactions" in `crate::handles`): a second write
+//! transaction on a thread that has one open in the same handle
+//! ([`WRITE_TXN_OPEN_ON_THIS_THREAD`]), and, where the writer lock belongs
+//! to a thread, `mdb_txn_commit` or `mdb_txn_prepare` of a top-level write
+//! transaction on another thread ([`WRITE_TXN_OF_OTHER_THREAD`];
+//! `mdb_txn_abort` aborts the process). Both are checked only when a
+//! write transaction begins or ends.
 
 use std::os::raw::{c_int, c_uint};
 use std::ptr::{self, NonNull};
 
-use rlmdb::consts::MDB_RDONLY;
+use rlmdb::consts::{MDB_NOLOCK, MDB_RDONLY};
 
 use crate::erased::{ErasedRoTxn, ErasedRwTxn};
 use crate::handles::{MDB_env, MDB_txn};
 use crate::SUCCESS;
 
 const EINVAL: c_int = libc::EINVAL;
+
+/// What `mdb_txn_begin` of a write transaction (no parent) returns on a
+/// thread that has a write transaction of the same handle open: the wait
+/// for the writer lock, which that thread holds, would never end (C waits
+/// for ever, and with `MDB_NOLOCK` returns the open transaction's handle
+/// again). `EDEADLK`, "Resource deadlock avoided".
+pub const WRITE_TXN_OPEN_ON_THIS_THREAD: c_int = libc::EDEADLK;
+
+/// What `mdb_txn_commit` and `mdb_txn_prepare` of a top-level write
+/// transaction return on another thread than the one that began it, where
+/// the writer lock belongs to that thread
+/// ([`crate::handles::WRITER_LOCK_BELONGS_TO_THREAD`], with a lock file):
+/// the transaction stays open for its own thread (C commits, but the lock
+/// stays held and the next writer, in any process, waits for ever).
+/// `EPERM`, "Operation not permitted", which `pthread_mutex_unlock`
+/// itself returns to a thread that does not own the mutex.
+pub const WRITE_TXN_OF_OTHER_THREAD: c_int = libc::EPERM;
 
 /// `MDB_TXN_BEGIN_FLAGS` in 0.9.37: the only flag `mdb_txn_begin` uses.
 const TXN_BEGIN_FLAGS: c_uint = MDB_RDONLY;
@@ -34,6 +59,8 @@ const TXN_BEGIN_FLAGS: c_uint = MDB_RDONLY;
 /// transaction (waiting for the writer lock; `EACCES` in a read-only
 /// environment). Other flags are ignored, as in C. A write transaction must
 /// end on the thread that began it (see the module documentation).
+/// [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`) for a write transaction on
+/// a thread that has one of this handle open, where C waits for ever.
 ///
 /// With a `parent`, a nested write transaction: it sees the parent's
 /// changes, its own become the parent's when it commits and are discarded
@@ -86,10 +113,14 @@ pub unsafe extern "C" fn mdb_txn_begin(
         };
     }
     let begun = if flags & MDB_RDONLY == 0 {
+        if e.writer_is_this_thread() {
+            // The writer lock is this thread's: waiting would never end.
+            return WRITE_TXN_OPEN_ON_THIS_THREAD;
+        }
+        let lock_file = open.flags().bits() & MDB_NOLOCK == 0;
         // SAFETY: the environment lives in `e` until mdb_env_close, which
         // lmdb.h forbids while transactions are alive.
-        unsafe { ErasedRwTxn::begin(open) }
-            .map(|rw| MDB_txn::new_write(env_ptr, rw, ptr::null_mut()))
+        unsafe { ErasedRwTxn::begin(open) }.map(|rw| MDB_txn::new_top_write(env_ptr, rw, lock_file))
     } else {
         // SAFETY: as above.
         unsafe { ErasedRoTxn::begin(open) }.map(|ro| MDB_txn::new_read(env_ptr, ro))
@@ -128,7 +159,9 @@ pub unsafe extern "C" fn mdb_txn_id(txn: *mut MDB_txn) -> usize {
 /// hit an error that left it unusable (`MDB_MAP_FULL`, `MDB_TXN_FULL`,
 /// `MDB_PAGE_FULL`, I/O errors, ...) returns `MDB_BAD_TXN`. For a read-only
 /// transaction (active or reset) this ends it; database handles opened in
-/// it stay valid.
+/// it stay valid. [`WRITE_TXN_OF_OTHER_THREAD`] (`EPERM`) for a top-level
+/// write transaction on another thread than its own where its writer lock
+/// belongs to that thread: nothing changes, the transaction stays open.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_commit(txn: *mut MDB_txn) -> c_int {
     if txn.is_null() {
@@ -141,7 +174,10 @@ pub unsafe extern "C" fn mdb_txn_commit(txn: *mut MDB_txn) -> c_int {
 /// `mdb_txn_abort`: abandon all the operations of the transaction and free
 /// the handle. NULL is ignored. Cursors of a write transaction are closed
 /// (freed) with it; cursors of a read-only transaction stay allocated until
-/// `mdb_cursor_close` (or can be renewed), as in C.
+/// `mdb_cursor_close` (or can be renewed), as in C. On another thread than
+/// the one that began a top-level write transaction whose writer lock
+/// belongs to that thread, the process aborts with a message: the lock
+/// would stay held.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_abort(txn: *mut MDB_txn) {
     if !txn.is_null() {

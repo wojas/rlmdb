@@ -69,6 +69,8 @@ static const char *rc_name(int rc)
 	case EINVAL: return "EINVAL";
 	case EBUSY: return "EBUSY";
 	case EACCES: return "EACCES";
+	case EPERM: return "EPERM";
+	case EDEADLK: return "EDEADLK";
 	case ENOMEM: return "ENOMEM";
 	case MDB_NOTFOUND: return "MDB_NOTFOUND";
 	case MDB_BAD_TXN: return "MDB_BAD_TXN";
@@ -781,6 +783,125 @@ static void dbi_open_concurrent(void)
 	followup(g_env, 0);
 }
 
+/* Write transactions on the wrong thread. rlmdb checks the thread only
+ * where a top-level write transaction begins and ends; where its writer
+ * lock belongs to the thread that took it (a pthread mutex on Linux and
+ * FreeBSD, a mutex on Windows), only that thread can commit or abort it. */
+
+static MDB_txn *g_child;
+static int g_rc;
+
+static void *commit_txn(void *arg)
+{
+	(void)arg;
+	g_rc = rc_line("thread 2: mdb_txn_commit", mdb_txn_commit(g_txn));
+	return NULL;
+}
+
+static void *abort_write_txn(void *arg)
+{
+	(void)arg;
+	mdb_txn_abort(g_txn);
+	say("thread 2: mdb_txn_abort: returned");
+	return NULL;
+}
+
+/* Whether the key "extra" is in env (1) or not (0). */
+static int has_extra(MDB_env *env)
+{
+	MDB_txn *txn;
+	MDB_val k = val("extra", 5), d;
+	int rc;
+	MUST(mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
+	rc = mdb_get(txn, MAIN_DBI, &k, &d);
+	ENSURE(rc == 0 || rc == MDB_NOTFOUND);
+	mdb_txn_abort(txn);
+	return rc == 0;
+}
+
+/* A write transaction committed on another thread than its own. Where
+ * that is refused, the transaction is still open for its own thread,
+ * which commits it. */
+static void write_txn_commit_other_thread(unsigned flags)
+{
+	MDB_val k = val("extra", 5), d = val("x", 1);
+	g_env = setup(flags);
+	MUST(mdb_txn_begin(g_env, NULL, 0, &g_txn));
+	MUST(mdb_put(g_txn, MAIN_DBI, &k, &d, 0));
+	run_thread(commit_txn, NULL);
+	if (g_rc)
+		rc_line("main: mdb_txn_commit", mdb_txn_commit(g_txn));
+	say("extra committed: %d", has_extra(g_env));
+	followup(g_env, 0);
+}
+static void write_txn_commit_on_other_thread(void) { write_txn_commit_other_thread(0); }
+static void write_txn_commit_on_other_thread_nolock(void) { write_txn_commit_other_thread(MDB_NOLOCK); }
+
+/* A write transaction aborted on another thread than its own. */
+static void write_txn_abort_other_thread(unsigned flags)
+{
+	MDB_val k = val("extra", 5), d = val("x", 1);
+	g_env = setup(flags);
+	MUST(mdb_txn_begin(g_env, NULL, 0, &g_txn));
+	MUST(mdb_put(g_txn, MAIN_DBI, &k, &d, 0));
+	run_thread(abort_write_txn, NULL);
+	say("extra committed: %d", has_extra(g_env));
+	followup(g_env, 0);
+}
+static void write_txn_abort_on_other_thread(void) { write_txn_abort_other_thread(0); }
+static void write_txn_abort_on_other_thread_nolock(void) { write_txn_abort_other_thread(MDB_NOLOCK); }
+
+static void *commit_child(void *arg)
+{
+	(void)arg;
+	rc_line("thread 2: mdb_txn_commit(child)", mdb_txn_commit(g_child));
+	return NULL;
+}
+
+static void *abort_child(void *arg)
+{
+	(void)arg;
+	mdb_txn_abort(g_child);
+	say("thread 2: mdb_txn_abort(child): returned");
+	return NULL;
+}
+
+/* Nested transactions ended on another thread than their parent's: they
+ * hold no lock of their own. The first child's put is kept, the second's
+ * ("extra" deleted) undone. */
+static void nested_txn_ended_on_other_thread(void)
+{
+	MDB_val k = val("extra", 5), d = val("x", 1);
+	g_env = setup(0);
+	MUST(mdb_txn_begin(g_env, NULL, 0, &g_txn));
+	MUST(mdb_txn_begin(g_env, g_txn, 0, &g_child));
+	MUST(mdb_put(g_child, MAIN_DBI, &k, &d, 0));
+	run_thread(commit_child, NULL);
+	MUST(mdb_txn_begin(g_env, g_txn, 0, &g_child));
+	MUST(mdb_del(g_child, MAIN_DBI, &k, NULL));
+	run_thread(abort_child, NULL);
+	rc_line("main: mdb_txn_commit", mdb_txn_commit(g_txn));
+	say("extra committed: %d", has_extra(g_env));
+	followup(g_env, 0);
+}
+
+/* A second write transaction on the thread that has one; a read-only one
+ * is fine. (C with MDB_NOLOCK hands out the open transaction again.) */
+static void write_txn_twice(unsigned flags)
+{
+	MDB_env *env = setup(flags);
+	MDB_txn *t1, *t2 = NULL, *r;
+	MUST(mdb_txn_begin(env, NULL, 0, &t1));
+	if (!rc_line("second mdb_txn_begin", mdb_txn_begin(env, NULL, 0, &t2)))
+		say("second handle is the first: %d", t2 == t1);
+	if (!rc_line("mdb_txn_begin(MDB_RDONLY)", mdb_txn_begin(env, NULL, MDB_RDONLY, &r)))
+		mdb_txn_abort(r);
+	mdb_txn_abort(t1);
+	followup(env, 0);
+}
+static void write_txn_twice_on_one_thread(void) { write_txn_twice(0); }
+static void write_txn_twice_on_one_thread_nolock(void) { write_txn_twice(MDB_NOLOCK); }
+
 /* ------------------------------------------------------------------ */
 /* Comparison functions that call back into the library               */
 /* ------------------------------------------------------------------ */
@@ -1307,38 +1428,9 @@ static void read_txn_shared(void *(*fn)(void *))
 static void read_txn_shared_gets(void) { read_txn_shared(gets_in_shared_txn); }
 static void read_txn_shared_cursors(void) { read_txn_shared(cursors_in_shared_txn); }
 
-static void *commit_txn(void *arg)
-{
-	(void)arg;
-	rc_line("thread 2: mdb_txn_commit", mdb_txn_commit(g_txn));
-	return NULL;
-}
-
-/* A write transaction committed on another thread than its own. */
-static void write_txn_commit_other_thread(unsigned flags)
-{
-	MDB_val k = val("extra", 5), d = val("x", 1);
-	g_env = setup(flags);
-	MUST(mdb_txn_begin(g_env, NULL, 0, &g_txn));
-	MUST(mdb_put(g_txn, MAIN_DBI, &k, &d, 0));
-	run_thread(commit_txn, NULL);
-	followup(g_env, 0);
-}
-static void write_txn_commit_on_other_thread(void) { write_txn_commit_other_thread(0); }
-static void write_txn_commit_on_other_thread_nolock(void) { write_txn_commit_other_thread(MDB_NOLOCK); }
-
-/* A second write transaction on the thread that has one. */
-static void write_txn_twice(unsigned flags)
-{
-	MDB_env *env = setup(flags);
-	MDB_txn *t1, *t2;
-	MUST(mdb_txn_begin(env, NULL, 0, &t1));
-	rc_line("second mdb_txn_begin", mdb_txn_begin(env, NULL, 0, &t2));
-	mdb_txn_abort(t1);
-	followup(env, 0);
-}
-static void write_txn_twice_on_one_thread(void) { write_txn_twice(0); }
-static void write_txn_twice_on_one_thread_nolock(void) { write_txn_twice(MDB_NOLOCK); }
+/* ------------------------------------------------------------------ */
+/* A parent of another environment                                     */
+/* ------------------------------------------------------------------ */
 
 /* A nested transaction whose parent belongs to another environment. */
 static void parent_of_other_env(void)
@@ -1391,6 +1483,13 @@ static const struct {
 	{"read_txn_across_threads", read_txn_across_threads},
 	{"write_txn_used_on_other_thread", write_txn_used_on_other_thread},
 	{"dbi_open_concurrent", dbi_open_concurrent},
+	{"write_txn_commit_on_other_thread", write_txn_commit_on_other_thread},
+	{"write_txn_commit_on_other_thread_nolock", write_txn_commit_on_other_thread_nolock},
+	{"write_txn_abort_on_other_thread", write_txn_abort_on_other_thread},
+	{"write_txn_abort_on_other_thread_nolock", write_txn_abort_on_other_thread_nolock},
+	{"nested_txn_ended_on_other_thread", nested_txn_ended_on_other_thread},
+	{"write_txn_twice_on_one_thread", write_txn_twice_on_one_thread},
+	{"write_txn_twice_on_one_thread_nolock", write_txn_twice_on_one_thread_nolock},
 	{"cmp_reads_txn_during_put", cmp_reads_txn_during_put},
 	{"cmp_aborts_txn_during_get", cmp_aborts_txn_during_get},
 	{"cmp_closes_cursor_during_get", cmp_closes_cursor_during_get},
@@ -1429,10 +1528,6 @@ static const struct {
 	{"write_through_val_writemap", write_through_val_writemap},
 	{"read_txn_shared_gets", read_txn_shared_gets},
 	{"read_txn_shared_cursors", read_txn_shared_cursors},
-	{"write_txn_commit_on_other_thread", write_txn_commit_on_other_thread},
-	{"write_txn_commit_on_other_thread_nolock", write_txn_commit_on_other_thread_nolock},
-	{"write_txn_twice_on_one_thread", write_txn_twice_on_one_thread},
-	{"write_txn_twice_on_one_thread_nolock", write_txn_twice_on_one_thread_nolock},
 	{"parent_of_other_env", parent_of_other_env},
 };
 

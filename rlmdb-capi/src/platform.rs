@@ -7,10 +7,14 @@
 //! invalid sequences become U+FFFD), `mdb_filehandle_t` is a `HANDLE`, and
 //! `mdb_strerror` gives the C runtime's text for the `errno` values LMDB
 //! uses and the system's message for every other code (a `GetLastError`
-//! value), except `ENOTSUP`, which only rlmdb returns (LMDB 1.0's
-//! functions it does not implement): "Operation not supported", as on
-//! Unix, where the system's message for its value, 129, is an unrelated
-//! one ("The %1 application cannot be run in Win32 mode").
+//! value), except for the codes only rlmdb returns, which get the text
+//! they have on Unix: `ENOTSUP` (LMDB 1.0's functions it does not
+//! implement), "Operation not supported", where the system's message for
+//! its value, 129, is an unrelated one ("The %1 application cannot be run
+//! in Win32 mode"); `EPERM` and `EDEADLK` (a write transaction on the
+//! wrong thread, `crate::txn`), "Operation not permitted" and "Resource
+//! deadlock avoided", where the system's messages for 1 and 36 are
+//! "Incorrect function." and one about sharing buffers.
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -140,11 +144,15 @@ pub(crate) fn system_strerror(err: i32) -> *mut std::os::raw::c_char {
 /// C formats the message into a buffer on its stack; here each code's text
 /// is made once and kept for the life of the process. `ENOTSUP`, which C
 /// never returns, is "Operation not supported" (see the module
-/// documentation; the C runtimes say "not supported" or "Unknown error").
+/// documentation; the C runtimes say "not supported" or "Unknown error"),
+/// `EPERM` and `EDEADLK` have the texts of the C runtimes and of Unix.
 #[cfg(windows)]
 pub(crate) fn system_strerror(err: i32) -> *mut std::os::raw::c_char {
-    if err == libc::ENOTSUP {
-        return c"Operation not supported".as_ptr().cast_mut();
+    match err {
+        libc::ENOTSUP => return c"Operation not supported".as_ptr().cast_mut(),
+        libc::EPERM => return c"Operation not permitted".as_ptr().cast_mut(),
+        libc::EDEADLK => return c"Resource deadlock avoided".as_ptr().cast_mut(),
+        _ => {}
     }
     use std::collections::BTreeMap;
     use std::ffi::CString;

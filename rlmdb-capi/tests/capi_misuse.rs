@@ -97,6 +97,27 @@ const IN_USE_ABORT: &str = "lmdb: mdb_txn_abort called on a handle that is in us
                             thread, or by the operation whose callback made this call); aborting";
 const IN_USE_CLOSE: &str = "lmdb: mdb_cursor_close called on a handle that is in use (by another \
                             thread, or by the operation whose callback made this call); aborting";
+/// Where the writer lock of an environment with a lock file belongs to
+/// the thread that took it, so that only that thread can end its write
+/// transaction (rlmdb-capi's `handles::WRITER_LOCK_BELONGS_TO_THREAD`,
+/// stated here again): the robust pthread mutex everywhere but on the
+/// platforms that use semaphores, and Windows' named mutex.
+const LOCK_OF_THREAD: bool = cfg!(any(
+    windows,
+    all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))
+    )
+));
+const OTHER_THREAD_ABORT: &str = "lmdb: mdb_txn_abort called on another thread than the one that \
+                                  began the write transaction (only that thread can release its \
+                                  writer lock); aborting";
 const FREED: &str = "a handle used after it was freed (the library frees an ended handle at once)";
 const THREADS: &str = "two threads in one transaction at the same time";
 const DBI_OPEN: &str = "mdb_dbi_open waits for ever when the main database's comparison function \
@@ -137,6 +158,24 @@ const CASES: &[Case] = cases! {
     read_txn_across_threads: prints("thread B: mdb_get: 0; thread B: value ok: 1; thread C: mdb_txn_abort: returned"), c: C::Same;
     write_txn_used_on_other_thread: prints("thread 2: 0 put errors; main: mdb_txn_commit: 0; main: 200 of 200 values are thread 2's"), c: C::Same;
     dbi_open_concurrent: prints("errors 0, wrong values 0"), c: C::None;
+    // Write transactions on the wrong thread. C waits for ever at a second
+    // write transaction on one thread, and, where the writer lock belongs
+    // to a thread, at the next one after an end on another thread.
+    write_txn_commit_on_other_thread: if LOCK_OF_THREAD {
+        prints("thread 2: mdb_txn_commit: EPERM; main: mdb_txn_commit: 0; extra committed: 1")
+    } else {
+        prints("thread 2: mdb_txn_commit: 0; extra committed: 1")
+    }, c: if LOCK_OF_THREAD { C::None } else { C::Same };
+    write_txn_commit_on_other_thread_nolock: prints("thread 2: mdb_txn_commit: 0; extra committed: 1"), c: C::Same;
+    write_txn_abort_on_other_thread: if LOCK_OF_THREAD {
+        Aborts(OTHER_THREAD_ABORT)
+    } else {
+        prints("thread 2: mdb_txn_abort: returned; extra committed: 0")
+    }, c: if LOCK_OF_THREAD { C::None } else { C::Same };
+    write_txn_abort_on_other_thread_nolock: prints("thread 2: mdb_txn_abort: returned; extra committed: 0"), c: C::Same;
+    nested_txn_ended_on_other_thread: prints("thread 2: mdb_txn_commit(child): 0; thread 2: mdb_txn_abort(child): returned; main: mdb_txn_commit: 0; extra committed: 1"), c: C::Same;
+    write_txn_twice_on_one_thread: prints("second mdb_txn_begin: EDEADLK; mdb_txn_begin(MDB_RDONLY): 0"), c: C::None;
+    write_txn_twice_on_one_thread_nolock: prints("second mdb_txn_begin: EDEADLK; mdb_txn_begin(MDB_RDONLY): 0"), c: C::Prints("second mdb_txn_begin: 0; second handle is the first: 1; mdb_txn_begin(MDB_RDONLY): 0");
     // Comparison functions that call back into the library.
     cmp_reads_txn_during_put: prints("cmp: mdb_get: EINVAL; mdb_put: 0; mdb_txn_commit: 0"), c: C::None;
     cmp_aborts_txn_during_get: Aborts(IN_USE_ABORT), c: C::None;
@@ -179,10 +218,6 @@ const CASES: &[Case] = cases! {
     // Undefined today: threads.
     read_txn_shared_gets: Undefined(THREADS), c: C::None;
     read_txn_shared_cursors: Undefined(THREADS), c: C::None;
-    write_txn_commit_on_other_thread: Undefined("a write transaction ended on another thread: Linux waits for ever at the next write transaction"), c: C::None;
-    write_txn_commit_on_other_thread_nolock: Undefined("a write transaction ended on another thread"), c: C::None;
-    write_txn_twice_on_one_thread: Undefined("a second write transaction on one thread waits for ever"), c: C::None;
-    write_txn_twice_on_one_thread_nolock: Undefined("a second write transaction on one thread waits for ever, under MDB_NOLOCK too"), c: C::None;
     // A parent of another environment (C mixes the two environments).
     parent_of_other_env: prints("mdb_txn_begin(env2, parent of env): EINVAL"), c: C::None;
     // Processes: not in the program.
