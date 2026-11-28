@@ -121,7 +121,7 @@ const OTHER_THREAD_ABORT: &str = "lmdb: mdb_txn_abort called on another thread t
 const FREED: &str = "a handle used after it was freed (the library frees an ended handle at once)";
 const THREADS: &str = "two threads in one transaction at the same time";
 const DBI_OPEN: &str = "mdb_dbi_open waits for ever when the main database's comparison function \
-                        calls back into the library: to become a documented limit";
+                        calls back into the library: a documented limit (DETAILS.md)";
 const FORK: &str = "a forked child that closes the inherited environment clears the parent's \
                     reader slots: being fixed";
 
@@ -181,7 +181,7 @@ const CASES: &[Case] = cases! {
     cmp_aborts_txn_during_get: Aborts(IN_USE_ABORT), c: C::None;
     cmp_closes_cursor_during_get: Aborts(IN_USE_CLOSE), c: C::None;
     cmp_resets_txn_during_get: prints("cmp: mdb_txn_reset: returned; cmp: mdb_txn_renew: EINVAL; mdb_get: 0"), c: C::None;
-    cmp_renews_cursor_during_get: Defect("panics (RefCell already borrowed, handles.rs) instead of the documented abort message: will not be fixed"), c: C::None;
+    cmp_renews_cursor_during_get: Defect("panics (RefCell already borrowed, handles.rs) and aborts, without the \"handle in use\" message: a documented limit (DETAILS.md)"), c: C::None;
     cmp_aborts_txn_during_commit: Aborts(IN_USE_ABORT), c: C::None;
     cmp_stats_txn_during_commit: prints("cmp: mdb_stat: EINVAL; mdb_txn_commit: 0"), c: C::None;
     cmp_begins_child_during_commit: prints("cmp: mdb_txn_begin(child): EINVAL; mdb_txn_commit: 0"), c: C::None;
