@@ -313,6 +313,14 @@ impl LockRegion {
         *self.exclusive.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// `true` in the process that opened the lock file, `false` in a child
+    /// that inherited it through `fork()` (record locks are not inherited,
+    /// so a child holds none of the ones [`LockRegion::is_exclusive`]
+    /// speaks of).
+    pub(crate) fn opened_here(&self) -> bool {
+        os::getpid() == self.pid
+    }
+
     /// `mdb_env_share_locks`: publish `txnid` as the last committed txn and
     /// downgrade our exclusive lock on byte 0 to a shared one, letting other
     /// openers in.
@@ -667,10 +675,17 @@ impl Drop for LockRegion {
     /// still owns, close the shared locks (removing semaphores if we are the
     /// last user), then unmap and close the file. Closing the file releases
     /// our `fcntl` locks.
+    ///
+    /// The slots cleared are those of the process that closes, as C's
+    /// `getpid()` there selects them, not those of the process that opened
+    /// (`self.pid`, `me_pid`): a child that inherited the environment
+    /// through `fork()` and closes it must not free its parent's slots,
+    /// which would unpin the parent's snapshots.
     fn drop(&mut self) {
+        let pid = os::getpid();
         let n = (self.close_readers.load(Ordering::SeqCst)).min(self.max_readers) as usize;
         for i in (0..n).rev() {
-            if self.slot_pid(i) == self.pid {
+            if self.slot_pid(i) == pid {
                 self.set_slot_pid(i, 0);
             }
         }
