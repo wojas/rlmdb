@@ -93,8 +93,10 @@ const fn prints(lines: &'static str) -> Rlmdb {
     Rlmdb::Prints(lines)
 }
 
-const IN_USE_ABORT: &str = "lmdb: mdb_txn_abort called on a handle that is in use";
-const IN_USE_CLOSE: &str = "lmdb: mdb_cursor_close called on a handle that is in use";
+const IN_USE_ABORT: &str = "lmdb: mdb_txn_abort called on a handle that is in use (by another \
+                            thread, or by the operation whose callback made this call); aborting";
+const IN_USE_CLOSE: &str = "lmdb: mdb_cursor_close called on a handle that is in use (by another \
+                            thread, or by the operation whose callback made this call); aborting";
 const FREED: &str = "a handle used after it was freed (the library frees an ended handle at once)";
 const THREADS: &str = "two threads in one transaction at the same time";
 const DBI_OPEN: &str = "mdb_dbi_open waits for ever when the main database's comparison function \

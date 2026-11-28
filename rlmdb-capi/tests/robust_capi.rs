@@ -488,7 +488,10 @@ fn robust_callback_freeing_its_handle_aborts() {
         let child = run_child(name);
         assert_eq!(child.signal, Some(libc::SIGABRT), "{child}");
         assert!(
-            child.stderr.contains("called on a handle that is in use"),
+            child.stderr.contains(
+                "called on a handle that is in use (by another thread, \
+                 or by the operation whose callback made this call); aborting"
+            ),
             "{child}"
         );
     }

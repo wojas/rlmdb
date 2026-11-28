@@ -165,12 +165,16 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Aborts the process because `what` would free a handle that an operation
-/// further up the stack is using: a callback of that operation (a
+/// is using: one on another thread (the program broke `lmdb.h`'s rule of
+/// one thread at a time), or one further up the stack whose callback (a
 /// comparison function) called back into the library. See "Re-entrancy"
 /// in the module documentation.
 #[cold]
 fn abort_in_use(what: &str) -> ! {
-    eprintln!("lmdb: {what} called on a handle that is in use (from a callback?); aborting");
+    eprintln!(
+        "lmdb: {what} called on a handle that is in use (by another thread, \
+         or by the operation whose callback made this call); aborting"
+    );
     std::process::abort()
 }
 

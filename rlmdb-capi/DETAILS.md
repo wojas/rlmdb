@@ -558,7 +558,7 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | `MDB_MULTIPLE` that fails after storing some items | `data[1].mv_size` = items stored, `data[0].mv_data` advanced to the failing one. | `data[1].mv_size` = 0, `data[0].mv_data` unchanged. Failures there leave the transaction unusable anyway. |
 | Keys and data that point into the transaction's own dirty pages | Read while the page is being changed (works in common cases, garbage or use-after-free in others). | Keys (up to the environment's maximum key size) and data up to 16 KiB, and `MDB_MULTIPLE` arrays up to 32 KiB (what `MDB_GET_MULTIPLE` returns), are copied before the write, so they are always read intact; in an LMDB 1.0 environment with 64 KiB pages the data limits are 32 and 64 KiB (half a page, a page). Names given to `mdb_dbi_open` in a write transaction are copied too (a 1.0 key of the main DB ends with the name's NUL). Larger data must not point into the transaction's pages (see "Undefined behaviour" below). |
 | A C comparison function that calls back into the library with the transaction being written (also the main database's, which `mdb_txn_commit` calls for the records of named databases) | Reads inconsistent state. | `EINVAL`. |
-| A C comparison function that frees a handle the running operation uses (`mdb_txn_abort`/`mdb_txn_commit` of its transaction or an ancestor, `mdb_cursor_close` of the cursor) | Use after free. | The process aborts with a message (`lmdb: ... called on a handle that is in use`). `mdb_txn_reset` there does nothing, `mdb_txn_renew` returns `EINVAL`. |
+| A C comparison function that frees a handle the running operation uses (`mdb_txn_abort`/`mdb_txn_commit` of its transaction or an ancestor, `mdb_cursor_close` of the cursor) | Use after free. | The process aborts with a message (`lmdb: <function> called on a handle that is in use (by another thread, or by the operation whose callback made this call); aborting`). `mdb_txn_reset` there does nothing, `mdb_txn_renew` returns `EINVAL`. |
 | A callback that throws a C++ exception (comparison functions, the `mdb_reader_list` message function) | Unwinds through the library's C frames, leaving locks held and state half-changed. | The process aborts where the library called the callback, before any frame is unwound (the callback types are `extern "C-unwind"`, every call of one is wrapped in `catch_unwind`, `src/callback.rs`): after a Rust panic with `rlmdb: <callback> unwound into the library; aborting`, for a C++ exception with std's `Rust cannot catch foreign exceptions`. |
 | `mdb_set_compare` / `mdb_set_dupsort` with NULL | Stores NULL, crashes on the next comparison. | Restores the default order. At most 64 distinct comparison functions per process (`ENOMEM` beyond). |
 | `mdb_dbi_open(txn, NULL, flags)` in a read transaction | ORs `flags` into the transaction's copy of the main DB record and resets a custom comparator of the main DB. | Ignores `flags`; keeps the comparator. |
@@ -598,7 +598,9 @@ the safe Rust core cannot be used to break them:
   it), using a transaction after `mdb_txn_commit`/`mdb_txn_abort`.
 * Using one transaction (or its cursors) from two threads at the same
   time; ending a write transaction on another thread than the one that
-  began it.
+  began it. Ending a transaction or closing a cursor while another thread
+  uses it may abort the process with the message `lmdb: <function>
+  called on a handle that is in use (by another thread, …); aborting`.
 * A callback that leaves the library with `longjmp` (it skips Rust
   frames).
 * Data larger than 16 KiB (half of 1.0's 64 KiB page in such an
