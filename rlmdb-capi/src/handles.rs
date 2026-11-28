@@ -522,12 +522,13 @@ impl MDB_txn {
             }
         }
         txn.release_cursors(true);
-        // SAFETY: p came from Box::into_raw in mdb_txn_begin; no reference
-        // derived from it outlives this call (cursors are freed or
-        // detached, the child has ended).
-        let handle = unsafe { Box::from_raw(p) };
-        let parent = handle.parent;
-        let rc = match handle.state.into_inner() {
+        // The state stays borrowed while the transaction commits, as during
+        // any other operation: the commit calls the main database's
+        // comparison function (for the records of named databases), and a
+        // call back with this transaction from there gets EINVAL, or the
+        // abort of `assert_not_in_use` if it would free the handle.
+        let mut state = txn.state.borrow_mut();
+        let rc = match std::mem::replace(&mut *state, TxnState::Finished) {
             TxnState::Write(w) => crate::rc(w.commit()),
             TxnState::Prepared(p) => crate::rc(p.commit()),
             // An empty commit at the prepare: done (C: MDB_BAD_TXN, row 61).
@@ -536,6 +537,14 @@ impl MDB_txn {
             TxnState::WriteEnded(false) => bad_txn(),
             TxnState::Read(_) | TxnState::Reset(_) | TxnState::Finished => crate::SUCCESS,
         };
+        drop(state);
+        // SAFETY: p came from Box::into_raw in mdb_txn_begin; no reference
+        // derived from it outlives this call (cursors are freed or
+        // detached, the child has ended, the transaction has ended and
+        // nothing borrows its state).
+        let handle = unsafe { Box::from_raw(p) };
+        let parent = handle.parent;
+        drop(handle);
         // SAFETY: a parent outlives its child; the child's borrow of it
         // ended with the commit above.
         if let Some(parent) = unsafe { MDB_txn::from_ptr(parent) } {
