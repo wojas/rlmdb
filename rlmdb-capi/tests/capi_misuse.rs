@@ -119,7 +119,7 @@ const CASES: &[Case] = cases! {
     // Read cursors after their transaction.
     read_cursor_after_abort: prints("mdb_cursor_get(MDB_FIRST): EINVAL; mdb_cursor_get(MDB_NEXT): EINVAL; mdb_cursor_txn: NULL; mdb_cursor_close: returned"), c: C::None;
     read_cursor_after_commit: prints("mdb_cursor_get(MDB_FIRST): EINVAL; mdb_cursor_get(MDB_NEXT): EINVAL; mdb_cursor_txn: NULL; mdb_cursor_close: returned"), c: C::None;
-    read_cursor_after_reset: prints("reset: mdb_cursor_get(MDB_GET_CURRENT): MDB_BAD_TXN; renewed: mdb_cursor_get(MDB_GET_CURRENT): EINVAL; renewed: mdb_cursor_get(MDB_NEXT): 0; renewed: key k000"), c: C::None;
+    read_cursor_after_reset: prints("reset: mdb_cursor_get(MDB_GET_CURRENT): EINVAL; renewed: mdb_cursor_get(MDB_GET_CURRENT): EINVAL; renewed: mdb_cursor_get(MDB_NEXT): EINVAL"), c: C::None;
     // Opening environments.
     env_open_twice_same_path: prints("second mdb_env_open: EBUSY"), c: C::None;
     env_open_twice_nolock: prints("second mdb_env_open: 0; second handle: mdb_get: 0"), c: C::Same;
@@ -149,8 +149,8 @@ const CASES: &[Case] = cases! {
     cmp_calls_mdb_cmp_during_dbi_open: Defect(DBI_OPEN), c: C::None;
     cmp_begins_txn_during_dbi_open: Defect(DBI_OPEN), c: C::None;
     cmp_reads_txn_during_dbi_create: Defect(DBI_OPEN), c: C::None;
-    // Known defects without a comparison function.
-    cursor_renew_race: Defect("data race between mdb_cursor_renew onto another transaction and a reset of the old one: probably a documented limit"), c: C::None;
+    // Cursors renewed across threads, sizes no buffer has.
+    cursor_renew_race: prints(""), c: C::Same;
     huge_val_size: prints("mdb_put(key size SIZE_MAX): MDB_BAD_VALSIZE; mdb_put(data size SIZE_MAX): MDB_BAD_VALSIZE"), c: C::Same;
     // Undefined today: handles used after they ended.
     read_txn_double_abort: Undefined(FREED), c: C::None;

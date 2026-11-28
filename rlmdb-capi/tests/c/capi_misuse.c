@@ -959,7 +959,7 @@ static void cmp_begins_txn_during_dbi_open(void) { cmp_during_dbi_open(CMP_BEGIN
 static void cmp_reads_txn_during_dbi_create(void) { cmp_during_dbi_open(CMP_GET, 1); }
 
 /* ------------------------------------------------------------------ */
-/* Known defects without a comparison function                         */
+/* Cursors renewed across threads, sizes no buffer has                 */
 /* ------------------------------------------------------------------ */
 
 static MDB_dbi g_dbi;

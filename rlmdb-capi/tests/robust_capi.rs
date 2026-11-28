@@ -1,9 +1,9 @@
 //! Robustness of the C API's handle rules, called from Rust through the
 //! `rlmdb_capi` rlib (the same functions C programs link against).
 //!
-//! * A read cursor outlives its transaction safely: after commit/abort it
-//!   is detached (`EINVAL`, `mdb_cursor_txn` NULL) until renewed or
-//!   closed; after `mdb_txn_reset` it reports `MDB_BAD_TXN`.
+//! * A read cursor outlives its transaction safely: after reset, commit or
+//!   abort it is detached (`EINVAL`, `mdb_cursor_txn` NULL) until renewed
+//!   or closed, also after `mdb_txn_renew` of a reset transaction.
 //! * `mdb_txn_begin` with a parent of another environment returns
 //!   `EINVAL`.
 //! * A comparison function that calls back into the library with the
@@ -234,11 +234,17 @@ fn robust_read_cursor_outlives_its_transaction() {
         let mut c = ptr::null_mut();
         assert_eq!(mdb_cursor_open(txn, f.dbi, &mut c), 0);
         assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_FIRST), 0);
-        // Reset: the cursor reports MDB_BAD_TXN.
+        // Reset: the cursor is detached (C: MDB_BAD_TXN).
         mdb_txn_reset(txn);
-        assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_NEXT), MDB_BAD_TXN);
-        // Renewed: the cursor starts over.
+        assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_NEXT), libc::EINVAL);
+        assert!(mdb_cursor_txn(c).is_null());
+        assert_eq!(mdb_cursor_dbi(c), f.dbi);
+        // Renewed: the cursor stays detached until mdb_cursor_renew.
         assert_eq!(mdb_txn_renew(txn), 0);
+        assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_FIRST), libc::EINVAL);
+        assert!(mdb_cursor_txn(c).is_null());
+        assert_eq!(mdb_cursor_renew(txn, c), 0);
+        assert_eq!(mdb_cursor_txn(c), txn);
         assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_FIRST), 0);
         // Ended: detached, EINVAL everywhere, no transaction.
         assert_eq!(mdb_txn_commit(txn), 0);

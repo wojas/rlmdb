@@ -17,11 +17,17 @@
 //! `mdb_cursor_renew`. Here every cursor is registered with the
 //! transaction it is bound to; when a read-only transaction is reset,
 //! committed or aborted it first drops the Rust cursors (they borrow it, see
-//! `crate::erased`), leaving the C handles alive but detached. A detached
-//! cursor's operations return `EINVAL` (C: undefined behaviour); a cursor of
-//! a reset transaction returns `MDB_BAD_TXN` as in C, and after
-//! `mdb_txn_renew` it is re-created unpositioned on first use. Cursors of a
-//! write transaction are tracked cursors of the core
+//! `crate::erased`) and forgets them, leaving the C handles alive but
+//! detached: they no longer point to the transaction. A detached cursor's
+//! operations return `EINVAL`, and `mdb_cursor_txn` returns NULL;
+//! `mdb_cursor_renew` and `mdb_cursor_close` work. `lmdb.h` allows nothing
+//! else for the cursors of a reset transaction; C returns `MDB_BAD_TXN`
+//! until `mdb_txn_renew` and then searches from a page of the old snapshot
+//! (after a commit or abort: use after free). Detaching them at the reset
+//! leaves no state shared between a cursor and a transaction it is not
+//! bound to: a thread may renew such a cursor onto another transaction
+//! while another thread renews, uses or resets the old one, as with C.
+//! Cursors of a write transaction are tracked cursors of the core
 //! ([`rlmdb::CursorId`]); the transaction frees their handles when it
 //! ends, as C does. `mdb_txn_prepare` closes them in C (frees them); here
 //! they are detached then (their operations return `EINVAL`,
@@ -450,9 +456,9 @@ impl MDB_txn {
         !self.write
     }
 
-    /// `mdb_txn_reset`: drop the cursors' Rust state (they stay bound to
-    /// this transaction) and release the snapshot. Write transactions are
-    /// left alone, as in C.
+    /// `mdb_txn_reset`: detach the cursors (see the module documentation)
+    /// and release the snapshot. Write transactions are left alone, as in
+    /// C.
     pub(crate) fn reset(&self) {
         if self.write {
             return;
@@ -461,7 +467,7 @@ impl MDB_txn {
             return;
         };
         if let TxnState::Read(_) = &*state {
-            self.release_cursors(false);
+            self.release_cursors(true);
             if let TxnState::Read(txn) = std::mem::replace(&mut *state, TxnState::Finished) {
                 *state = TxnState::Reset(txn.reset());
             }
@@ -667,9 +673,10 @@ impl MDB_txn {
     }
 
     /// Drops the Rust state of every bound cursor (of a write transaction:
-    /// at `mdb_txn_prepare`, which closes them in C); with `end` (the
-    /// transaction is about to be freed), also unbinds them, and frees the
-    /// handles of write cursors, which C closes with their transaction.
+    /// at `mdb_txn_prepare`, which closes them in C); with `end` (a read
+    /// transaction is reset, or the transaction is about to be freed), also
+    /// unbinds them, and frees the handles of write cursors, which C closes
+    /// with their transaction.
     fn release_cursors(&self, end: bool) {
         let mut cursors = self.cursors.borrow_mut();
         for c in cursors.iter() {
@@ -796,10 +803,8 @@ impl MDB_cursor {
         }
     }
 
-    /// Runs `f` on the cursor. A read cursor is (re)created if its
-    /// transaction was renewed since. `EINVAL` for a detached cursor,
-    /// `MDB_BAD_TXN` if the read transaction is reset or finished (C
-    /// checks `MDB_TXN_BLOCKED`).
+    /// Runs `f` on the cursor. `EINVAL` for a detached cursor (also one
+    /// of a reset transaction) and for one that `mdb_txn_prepare` closed.
     pub(crate) fn with_cursor<T>(
         &self,
         f: impl FnOnce(CursorAccess<'_>) -> Result<T, c_int>,
@@ -813,15 +818,8 @@ impl MDB_cursor {
             let active = unsafe { MDB_txn::from_ptr(txn.innermost_child()) }.unwrap_or(txn);
             return active.with_write(|w| f(CursorAccess::Write(w, id)));
         }
-        txn.with_read(bad_txn(), |rt| {
+        txn.with_read(bad_txn(), |_| {
             let mut inner = self.inner.try_borrow_mut().map_err(|_| libc::EINVAL)?;
-            if inner.is_none() {
-                // SAFETY: this cursor is registered with `txn`, which drops
-                // `inner` before it resets or ends the read transaction.
-                let cursor =
-                    unsafe { rt.cursor(Dbi::from_raw(self.dbi)) }.map_err(|e| e.to_err_code())?;
-                *inner = Some(CursorInner::Read(cursor));
-            }
             match inner.as_mut() {
                 Some(CursorInner::Read(cursor)) => f(CursorAccess::Read(cursor)),
                 _ => Err(libc::EINVAL),

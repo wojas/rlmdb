@@ -563,7 +563,7 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | `mdb_set_compare` / `mdb_set_dupsort` with NULL | Stores NULL, crashes on the next comparison. | Restores the default order. At most 64 distinct comparison functions per process (`ENOMEM` beyond). |
 | `mdb_dbi_open(txn, NULL, flags)` in a read transaction | ORs `flags` into the transaction's copy of the main DB record and resets a custom comparator of the main DB. | Ignores `flags`; keeps the comparator. |
 | `mdb_cmp` / `mdb_dcmp` | Return the comparator's raw value. | Built-in orders return exactly -1, 0 or 1 (C functions installed by the program are called directly). Return 0 for invalid arguments. |
-| Cursor of a reset transaction after `mdb_txn_renew` without `mdb_cursor_renew` | Keeps stale page pointers (undefined). | Starts over unpositioned. |
+| Using a cursor of a reset read transaction (other than `mdb_cursor_renew`/`mdb_cursor_close`, the only uses `lmdb.h` allows) | `MDB_BAD_TXN` (`mdb_cursor_put`: `EACCES`); after `mdb_txn_renew` no error, the cursor searches from a page of the old snapshot (undefined). `mdb_cursor_txn` returns the transaction. | The reset detaches the cursor: `EINVAL`, also after `mdb_txn_renew`, until `mdb_cursor_renew`; `mdb_cursor_txn` returns NULL, `mdb_cursor_dbi` the database handle. No state is shared between the cursor and the transaction afterwards, so one thread may renew it onto another transaction while another thread renews or resets the old one. |
 | Using a cursor after its read transaction was committed or aborted (other than `mdb_cursor_renew`/`mdb_cursor_close`) | Use after free. | `EINVAL`; `mdb_cursor_txn` returns NULL. |
 | `mdb_txn_commit` or `mdb_txn_abort` after an `mdb_txn_prepare` that ended the transaction (it had nothing to write, or the prepare failed) | Frees the environment's preallocated write transaction: the next `mdb_txn_begin` uses freed memory, `mdb_env_close` frees it twice; `mdb_txn_commit` returns `MDB_BAD_TXN` (`../KNOWN_C_BUGS.md` row 61). | Frees the handle. `mdb_txn_commit` returns 0 after an empty prepare (nothing was to be written), `MDB_BAD_TXN` after a failed one (as C). A second `mdb_txn_prepare` returns `MDB_BAD_TXN`, as C's. |
 | Cursors of a transaction after `mdb_txn_prepare` | Freed (use after free). | `EINVAL` (`mdb_cursor_renew` too); `mdb_cursor_close` frees them; the transaction's end frees those still open. |
@@ -728,9 +728,9 @@ C library and against the Rust `librlmdb.a`:
   rules (environment outlives transactions, cursors are dropped before
   their read transaction ends, a parent is not used while its child lives).
 * C read-only transactions do not own their cursors; here each transaction
-  keeps a list of the cursors bound to it and drops their Rust state before
-  it resets or ends, leaving the C handles valid for `mdb_cursor_renew` and
-  `mdb_cursor_close`. Cursors of write transactions are the core's tracked
+  keeps a list of the cursors bound to it and detaches them (drops their
+  Rust state and forgets them) before it resets or ends, leaving the C
+  handles valid for `mdb_cursor_renew` and `mdb_cursor_close`. Cursors of write transactions are the core's tracked
   cursor handles (`CursorId`), adjusted by every change in the
   transaction as C adjusts `mt_cursors`; the transaction frees their C
   handles when it ends.
