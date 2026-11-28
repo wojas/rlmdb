@@ -745,6 +745,7 @@ C library and against the Rust `librlmdb.a`:
 ```sh
 cargo test -p rlmdb-capi                         # macOS / host
 scripts/linux-test.sh test -p rlmdb-capi         # Linux in Docker
+scripts/sanitizer-test.sh                        # Linux in Docker, under ASan and TSan
 WINDOWS_HOST=<ssh host> scripts/windows-test.sh cargo test -p rlmdb-capi
 ```
 
@@ -759,6 +760,14 @@ written for LMDB 0.9, which run against C 0.9 too, are built for
 the 1.0 programs on the 1.0 stub, with `include` alone (`Lib::RustApi`,
 `Lib::Rust10`). `capi_dlopen` and
 `capi_artifacts` load the shared builds instead.
+`scripts/sanitizer-test.sh` runs these tests with the Rust code built
+with AddressSanitizer and then ThreadSanitizer (a pinned nightly
+toolchain, `-Zbuild-std`) in the Linux container, as the nightly CI does:
+the C programs built against the Rust library link the sanitizer's
+runtime (`RLMDB_TEST_SANITIZER`, `tests/common/mod.rs`), and a report
+from any process fails the run. The C code is not instrumented. The
+header of `scripts/linux-test.sh` (`LINUX_TEST_SANITIZER`) says more.
+
 Each test process works in its own directory under `target/tmp/capi/`
 (see `tests/common/mod.rs`): several test runs may share a target directory
 at once (`scripts/linux-test.sh` mounts one Docker volume as `target/` for

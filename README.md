@@ -106,6 +106,7 @@ A new 1.0 environment: `Environment::builder().format(rlmdb::Format::V10).open("
 cargo test --workspace
 scripts/linux-test.sh    # the same tests in a Linux (glibc) container
 scripts/check-all.sh     # fmt, clippy, docs, host and Linux tests
+scripts/sanitizer-test.sh   # the C API's tests under ASan and TSan, in the container
 ```
 
 The tests build C LMDB 0.9.37 and 1.0 from `tests/lmdb-c/` and check Rust against them.

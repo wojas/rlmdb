@@ -448,6 +448,85 @@ pub fn rust_native_libs() -> &'static [&'static str] {
     }
 }
 
+/// The sanitizer the Rust code of this test run is instrumented with:
+/// `$RLMDB_TEST_SANITIZER` (`address` or `thread`), which
+/// `scripts/linux-test.sh` sets for the runs it builds with `-Zsanitizer`
+/// (`scripts/sanitizer-test.sh`); `None` in a plain run. Linux and macOS.
+pub fn sanitizer() -> Option<&'static str> {
+    static S: OnceLock<Option<&'static str>> = OnceLock::new();
+    *S.get_or_init(|| {
+        let name = std::env::var("RLMDB_TEST_SANITIZER").ok()?;
+        let name = match name.as_str() {
+            "" => return None,
+            "address" => "address",
+            "thread" => "thread",
+            other => panic!("RLMDB_TEST_SANITIZER is {other:?}, not address or thread"),
+        };
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            panic!("RLMDB_TEST_SANITIZER: sanitizer runs are for Linux and macOS");
+        }
+        Some(name)
+    })
+}
+
+/// The arguments that link the sanitizer runtime of [`sanitizer`] into a C
+/// program that links an instrumented Rust library (empty in a plain
+/// run). The instrumented `librlmdb.a` calls the runtime, which rustc links
+/// only into the Rust executables it builds: the C programs take it from
+/// the toolchain, `librustc-nightly_rt.<asan|tsan>` in the sysroot of
+/// `rustc` (the nightly the build used: cargo and rustup pass it on in
+/// `$RUSTUP_TOOLCHAIN`). On Linux the static runtime is linked whole, so
+/// that its interceptors (`malloc`, `pthread_mutex_lock`, ...) replace the
+/// C library's, `-rdynamic` exports it to the shared libraries a program
+/// loads (an instrumented `librlmdb.so` calls it too), and the system
+/// libraries it needs follow it; macOS has a shared runtime only. The C
+/// code itself is not instrumented: these runs check the Rust code (the
+/// unsafe code of `rlmdb-capi` above all), and the runtime still sees
+/// every allocation and lock of the C code.
+pub fn sanitizer_link_args() -> &'static [String] {
+    static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+    ARGS.get_or_init(|| {
+        let Some(name) = sanitizer() else {
+            return Vec::new();
+        };
+        let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+        let out = run_ok(Command::new(&rustc).args(["--print", "sysroot"]));
+        let sysroot = String::from_utf8(out.stdout).unwrap();
+        let short = if name == "address" { "asan" } else { "tsan" };
+        let ext = if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "a"
+        };
+        let dir = Path::new(sysroot.trim())
+            .join("lib/rustlib")
+            .join(target_triple())
+            .join("lib");
+        let runtime = dir.join(format!("librustc-nightly_rt.{short}.{ext}"));
+        assert!(
+            runtime.is_file(),
+            "the {name} sanitizer runtime {} is missing: run with the nightly \
+             toolchain the build used ($RUSTUP_TOOLCHAIN)",
+            runtime.display()
+        );
+        let runtime = runtime.display().to_string();
+        if cfg!(target_os = "macos") {
+            vec![runtime, format!("-Wl,-rpath,{}", dir.display())]
+        } else {
+            vec![
+                "-Wl,--whole-archive".to_owned(),
+                runtime,
+                "-Wl,--no-whole-archive".to_owned(),
+                "-rdynamic".to_owned(),
+                "-lpthread".to_owned(),
+                "-lm".to_owned(),
+                "-ldl".to_owned(),
+                "-lrt".to_owned(),
+            ]
+        }
+    })
+}
+
 /// The library of `dlopen` that C LMDB 1.0's `module.c` needs, where it is
 /// one of its own (`-ldl` on Linux and FreeBSD).
 pub fn dl_libs() -> &'static [&'static str] {
@@ -768,7 +847,7 @@ impl Builder {
             .args([&archive])
             .pthread();
         if lib.is_rust() {
-            c.args(rust_native_libs());
+            c.args(sanitizer_link_args()).args(rust_native_libs());
         } else {
             c.lmdb_system_libs();
         }
@@ -863,6 +942,7 @@ impl Builder {
             .test_program()
             .output(&exe)
             .args([test_c_dir().join(format!("{name}.c"))])
+            .args(sanitizer_link_args())
             .pthread();
         if cfg!(target_os = "linux") {
             c.args(["-ldl"]);

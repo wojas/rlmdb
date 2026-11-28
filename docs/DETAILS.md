@@ -157,7 +157,9 @@ runs cargo in a Linux container limited to 2 GiB of memory;
 
 CI runs fmt, clippy, docs and the tests on Linux (x86-64, arm64), macOS
 and Windows for pull requests and pushes to main. Nightly it runs the
-ignored tests and the s390x tests; weekly the FreeBSD tests.
+ignored tests, the s390x tests and the C API's tests under
+AddressSanitizer and ThreadSanitizer (`scripts/sanitizer-test.sh` runs
+those in the container); weekly the FreeBSD tests.
 
 ## Repository layout
 
