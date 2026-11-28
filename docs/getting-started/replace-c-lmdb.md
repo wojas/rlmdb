@@ -180,7 +180,8 @@ Most programs run unchanged. A few things to know:
 - Opening the same environment twice in one process fails with `EBUSY`.
   C LMDB allows it, but it is unsafe there.
 - Mistakes that crash C LMDB, such as passing a NULL handle, return
-  `EINVAL`.
+  `EINVAL`. A few mistakes that C LMDB lets pass return an error. See
+  [What happens when a program misuses the API](../c-api/mistakes.md).
 - Encrypted or checksummed LMDB 1.0 files do not open. rlmdb does not
   implement those two features.
 - Load only one rlmdb library into a process: one stub, or `librlmdb`.
