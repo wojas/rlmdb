@@ -1,39 +1,48 @@
-# What happens when a program misuses the API
+# What happens when a program misuses the C API
 
-This page is for programs that use the C API, directly or through a
-binding. For each common mistake, it shows what C LMDB does and what
-rlmdb does. Use it when a program behaves differently on rlmdb, or when
-you look up an error code or an abort message.
+This page is about rlmdb's C API: the functions of `lmdb.h`, as
+`librlmdb` and the stubs provide them. It is for programs that call
+these functions, directly or through a binding. For each common mistake,
+it shows what C LMDB does and what rlmdb's C API does. Use it when a
+program behaves differently on rlmdb, or when you look up an error code
+or an abort message.
+
+The page does not describe the Rust API. A Rust program that uses the
+`rlmdb` crate cannot make most of these mistakes, because the compiler
+refuses them. See [Use rlmdb in Rust](../getting-started/rust.md).
 
 ## The rule
 
-A program that uses the API as `lmdb.h` describes behaves the same with
-both libraries. The rules are in the comments of `lmdb.h` and in the
-[LMDB reference](http://www.lmdb.tech/doc/). This page is about programs
-that break them.
+A program that uses the C API as `lmdb.h` describes behaves the same
+with C LMDB and with rlmdb. The rules are in the comments of `lmdb.h`
+and in the [LMDB reference](http://www.lmdb.tech/doc/). This page is
+about programs that break them.
 
 When a program breaks a rule, one of three things happens:
 
-- **rlmdb returns an error where C LMDB crashes** or reads freed memory.
-  Most rows on this page are of this kind.
-- **rlmdb returns an error where C LMDB runs the program.** Some
-  programs break a rule without noticing, because C LMDB runs them
-  anyway. With rlmdb they get an error.
+- **rlmdb's C API returns an error where C LMDB crashes** or reads
+  freed memory. Most rows on this page are of this kind.
+- **rlmdb's C API returns an error where C LMDB runs the program.**
+  Some programs break a rule without noticing, because C LMDB runs them
+  anyway. With rlmdb's C API they get an error.
   [The next section](#where-a-program-that-runs-with-c-lmdb-gets-an-error)
   lists these cases.
 - **The result is undefined with both libraries.** Undefined means that
   anything can happen: a crash, wrong data, or a call that seems to
-  work. rlmdb does not catch every mistake.
+  work. rlmdb's C API does not catch every mistake.
   [What stays undefined](#what-stays-undefined) lists the ones it does
   not catch.
 
-The column "C LMDB" says what C LMDB does at the time of writing, with
-LMDB 0.9.37.
+The tables have two columns to compare:
+
+- **C LMDB** is what C LMDB does at the time of writing, with LMDB
+  0.9.37.
+- **rlmdb's C API** is what `librlmdb` and both stubs do.
 
 ## Where a program that runs with C LMDB gets an error
 
 These mistakes break a rule of `lmdb.h`, but C LMDB runs the program
-anyway. With rlmdb, the program gets an error or stops:
+anyway. With rlmdb's C API, the program gets an error or stops:
 
 - A read cursor is used after `mdb_txn_reset` and `mdb_txn_renew`,
   without `mdb_cursor_renew`: `EINVAL`. See
@@ -55,9 +64,10 @@ anyway. With rlmdb, the program gets an error or stops:
 
 ## NULL arguments
 
-C LMDB checks some arguments and not others. rlmdb checks them all.
+C LMDB checks some arguments and not others. rlmdb's C API checks them
+all.
 
-| Mistake | C LMDB | rlmdb |
+| Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
 | A NULL `MDB_env`, `MDB_txn` or `MDB_cursor` | `EINVAL` from some functions, a crash in others | `EINVAL` |
 | A NULL result pointer, such as the last argument of `mdb_dbi_open` | `EINVAL` from some functions, a crash in others | `EINVAL` |
@@ -66,7 +76,7 @@ C LMDB checks some arguments and not others. rlmdb checks them all.
 | An environment used before `mdb_env_open`, as in `mdb_env_stat` | Crash | `EINVAL` |
 
 Functions without an error code return 0 or NULL for a NULL handle in
-rlmdb, for example `mdb_cursor_dbi` and `mdb_cursor_txn`.
+rlmdb's C API, for example `mdb_cursor_dbi` and `mdb_cursor_txn`.
 `mdb_txn_abort(NULL)` and `mdb_cursor_close(NULL)` do nothing, with both
 libraries.
 
@@ -76,7 +86,7 @@ A cursor of a read transaction stays allocated when the transaction
 ends. `lmdb.h` allows two things with it: `mdb_cursor_renew` and
 `mdb_cursor_close`. Anything else is a mistake.
 
-| Mistake | C LMDB | rlmdb |
+| Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
 | A read cursor used after its transaction was committed or aborted | Undefined: reads freed memory | `EINVAL` |
 | A read cursor used after `mdb_txn_reset` | `MDB_BAD_TXN` | `EINVAL` |
@@ -84,8 +94,9 @@ ends. `lmdb.h` allows two things with it: `mdb_cursor_renew` and
 | A cursor of a write transaction used or closed after the transaction ended | Undefined | Undefined |
 | A transaction used after `mdb_txn_commit` or `mdb_txn_abort` | Undefined | Undefined |
 
-In the first three rows, `mdb_cursor_txn` returns NULL with rlmdb.
-`mdb_cursor_renew` and `mdb_cursor_close` work as `lmdb.h` describes.
+In the first three rows, `mdb_cursor_txn` returns NULL with rlmdb's C
+API. `mdb_cursor_renew` and `mdb_cursor_close` work as `lmdb.h`
+describes.
 
 A program that keeps a read transaction and its cursors between uses
 renews both:
@@ -104,11 +115,11 @@ to the end.
 
 ## Read transactions and threads
 
-rlmdb behaves as if `MDB_NOTLS` were always set. A thread can have
-several read transactions, and a read transaction can move from one
-thread to another.
+rlmdb's C API behaves as if `MDB_NOTLS` were always set. A thread can
+have several read transactions, and a read transaction can move from
+one thread to another.
 
-| Mistake | C LMDB | rlmdb |
+| Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
 | A second read transaction on one thread, without `MDB_NOTLS` | `MDB_BAD_RSLOT` | Works |
 | A read transaction handed from thread to thread, one call at a time | Works | Works |
@@ -116,7 +127,7 @@ thread to another.
 | Threads that call `mdb_dbi_open` at the same time, each in its own transaction | Undefined; `lmdb.h` forbids it | Works |
 
 When a thread ends a transaction or closes a cursor while another thread
-uses it, rlmdb may abort the process with this message:
+uses it, rlmdb's C API may abort the process with this message:
 
 ```text
 lmdb: mdb_txn_abort called on a handle that is in use (by another thread, or by the operation whose callback made this call); aborting
@@ -134,7 +145,7 @@ that lock belongs to the thread that took it. Between begin and end,
 other threads may use the transaction one call at a time, with both
 libraries.
 
-| Mistake | C LMDB | rlmdb |
+| Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
 | A write transaction committed on another thread | Commits, but the writer lock stays held: the next writer waits forever | `EPERM`; the transaction stays open for its own thread |
 | A write transaction aborted on another thread | Aborts, but the writer lock stays held: the next writer waits forever | The process aborts with a message |
@@ -159,9 +170,9 @@ deadlock avoided" for `EDEADLK`, on Windows too.
 ## fork()
 
 `lmdb.h` says: "Use an MDB_env* in the process which opened it, not
-after fork()." This holds for rlmdb too. A child process must not use
-the environment, the transactions or the cursors it inherited. What
-happens when it does is undefined with both libraries.
+after fork()." This holds for rlmdb's C API too. A child process must
+not use the environment, the transactions or the cursors it inherited.
+What happens when it does is undefined with both libraries.
 
 One case shows why. A child that ends or resets an inherited read
 transaction releases the parent's reader slot. The parent's snapshot is
@@ -170,7 +181,7 @@ reads them.
 
 ## Opening an environment
 
-| Mistake | C LMDB | rlmdb |
+| Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
 | The same environment opened twice in one process | Opens it; the two handles break each other's locks | `EBUSY`, also under another path such as a symlink |
 | The same with `MDB_NOLOCK` in both handles | Opens it | Opens it; the handles share one reader table and writer lock |
@@ -187,7 +198,7 @@ threads.
 handle, as [Use rlmdb in a C program](../getting-started/c-program.md)
 shows.
 
-| Mistake | C LMDB | rlmdb |
+| Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
 | A closed handle used in a new transaction | `EINVAL` | `EINVAL` |
 | A handle closed while a transaction that uses it is open | The transaction still reads the database | `MDB_BAD_DBI` in that transaction |
@@ -198,7 +209,7 @@ number, with both libraries.
 
 ## Sizes of keys and values
 
-| Mistake | C LMDB | rlmdb |
+| Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
 | An empty key, a key longer than `mdb_env_get_maxkeysize`, a value of 4 GiB or more | `MDB_BAD_VALSIZE` | `MDB_BAD_VALSIZE` |
 | An `MDB_INTEGERKEY` key that is not 4 or 8 bytes long | Accepted; may read past the end of the key | Accepted; reads only the key's bytes |
@@ -213,7 +224,7 @@ gives the same `MDB_BAD_VALSIZE` with both.
 A comparison function set with `mdb_set_compare` or `mdb_set_dupsort`
 must not call the library, and must return normally.
 
-| Mistake | C LMDB | rlmdb |
+| Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
 | It reads with the transaction that is being changed, for example with `mdb_get` | Reads inconsistent state | Usually `EINVAL` |
 | It ends the transaction or closes the cursor in use | Undefined: uses freed memory | The process aborts with a message |
@@ -226,15 +237,15 @@ panic the message is `rlmdb: a comparison function unwound into the
 library; aborting`. After a C++ exception it is `Rust cannot catch
 foreign exceptions`.
 
-rlmdb does not catch every call from a comparison function. For
-example, `mdb_dbi_open` can wait forever when the comparison function
-of the main database calls the library. `mdb_cursor_renew` from a
+rlmdb's C API does not catch every call from a comparison function.
+For example, `mdb_dbi_open` can wait forever when the comparison
+function of the main database calls the library. `mdb_cursor_renew` from a
 comparison function aborts the process without the message.
 
 ## What stays undefined
 
-rlmdb does not catch these mistakes, and neither does C LMDB. Avoid them
-with both libraries:
+rlmdb's C API does not catch these mistakes, and neither does C LMDB.
+Avoid them with both libraries:
 
 - A handle used after it ended: a transaction after `mdb_txn_commit` or
   `mdb_txn_abort`, a cursor of a write transaction after its
@@ -251,7 +262,7 @@ with both libraries:
   after the next change.
 - A write into the memory of a value that a get returned. The map is
   read-only, so the program crashes with `SIGSEGV` or `SIGBUS`. With
-  rlmdb this holds with `MDB_WRITEMAP` too.
+  rlmdb's C API this holds with `MDB_WRITEMAP` too.
 - A value larger than 16 KiB, read earlier in the same write
   transaction, passed to `mdb_put` or `mdb_cursor_put`. In a 1.0
   environment with 64 KiB pages, the limit is 32 KiB.
@@ -263,10 +274,11 @@ with both libraries:
   open.
 - With `MDB_NOLOCK`, another process that writes the environment.
 
-rlmdb frees a transaction's handle as soon as the transaction ends. C
-LMDB keeps the memory of a write transaction and uses it for the next
-one. So a program that uses a write transaction after `mdb_txn_commit`
-can seem to work with C LMDB and crash with rlmdb.
+rlmdb's C API frees a transaction's handle as soon as the transaction
+ends. C LMDB keeps the memory of a write transaction and uses it for the
+next one. So a program that uses a write transaction after
+`mdb_txn_commit` can seem to work with C LMDB and crash with rlmdb's C
+API.
 
 ## The details
 
