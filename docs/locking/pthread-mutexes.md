@@ -1,6 +1,8 @@
 # Robust pthread mutexes
 
-Used on Linux, Android and FreeBSD, for both formats.
+Used on Linux, FreeBSD, illumos and Solaris, for both formats. Android
+uses the same mutexes, but they are not robust there: see
+[On Android](#on-android).
 
 This is the most forgiving of the lock implementations. When a process
 dies while it holds a lock, the next one to take the lock is told so and
@@ -70,6 +72,19 @@ abort. Restart the process to get out of it.
 In Rust this cannot happen by accident: a write transaction cannot move
 to another thread, and dropping it aborts it.
 
+## On Android
+
+Android's C library, bionic, has no robust mutexes. C LMDB uses plain
+process-shared mutexes there, and so does rlmdb. Everything on this
+page holds except the recovery: a process that dies while it holds the
+writer lock leaves it taken, and every other writer waits.
+
+This is the weakness of [POSIX named semaphores](posix-semaphores.md),
+and the way out is the same: close the environment in every process.
+The first process to open it again sets up new mutexes in the lock
+file. See
+[Getting writers going again](posix-semaphores.md#getting-writers-going-again).
+
 ## Limits
 
 - **One thread per write transaction.** A pthread mutex belongs to the
@@ -77,7 +92,7 @@ to another thread, and dropping it aborts it.
   began it.
 - **The same C library in every process.** The size and the content of a
   mutex are private to the C library: 40 bytes with glibc on x86-64, 48
-  on arm64, 8 on FreeBSD. glibc and musl do not agree on it. A mismatch
+  on arm64, 8 on FreeBSD, 24 on illumos. glibc and musl do not agree on it. A mismatch
   is not always reported. With format 1.0 some are caught when the
   environment is opened (`MDB_VERSION_MISMATCH`). With format 0.9 none
   are. The open then succeeds and the locks do not work: writers hang,

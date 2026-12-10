@@ -223,21 +223,61 @@ pub fn static_lib_name(name: &str) -> String {
     }
 }
 
-/// The file `name` that cargo built for a dev-dependency of this crate:
-/// next to the test executable (`deps/`), else one level up.
+/// The file `name` that cargo built for a dev-dependency of this crate
+/// ([`find_built_file`]).
 fn built_file(name: &str) -> PathBuf {
     let exe = std::env::current_exe().expect("test executable path");
-    let deps = exe.parent().expect("deps dir");
-    for dir in [deps, deps.parent().unwrap_or(deps)] {
-        let lib = dir.join(name);
-        if lib.exists() {
-            return lib;
+    find_built_file(&exe, name).unwrap_or_else(|| {
+        panic!(
+            "{name} not found among cargo's outputs for {}; build with `cargo test -p rlmdb-capi`",
+            exe.display()
+        )
+    })
+}
+
+/// The directory of cargo's outputs for this build profile
+/// (`target/<profile>`), found from the path of the running test
+/// executable. Cargo before 1.100 puts that in `target/<profile>/deps`;
+/// cargo 1.100's build directory keeps it in
+/// `target/<profile>/build/<package>/<hash>/out`.
+fn profile_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    if dir.file_name()? == "deps" {
+        return dir.parent().map(Path::to_path_buf);
+    }
+    let build = exe.ancestors().nth(4)?;
+    if build.file_name()? == "build" {
+        return build.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+/// The file `name` that cargo built for this profile: in
+/// `target/<profile>` (where cargo copies the outputs of the packages it
+/// was asked to build), in `deps` (cargo before 1.100) or in
+/// `build/<package>/<hash>/out` (cargo 1.100, also for dependencies). The
+/// newest if there are several: a target directory may hold the outputs of
+/// older builds.
+fn find_built_file(exe: &Path, name: &str) -> Option<PathBuf> {
+    let profile = profile_dir(exe)?;
+    let mut candidates = vec![profile.join(name), profile.join("deps").join(name)];
+    if let Ok(packages) = std::fs::read_dir(profile.join("build")) {
+        for package in packages.flatten() {
+            if let Ok(units) = std::fs::read_dir(package.path()) {
+                for unit in units.flatten() {
+                    candidates.push(unit.path().join("out").join(name));
+                }
+            }
         }
     }
-    panic!(
-        "{name} not found next to {}; build with `cargo test -p rlmdb-capi`",
-        exe.display()
-    );
+    candidates
+        .into_iter()
+        .filter_map(|p| {
+            let modified = std::fs::metadata(&p).ok()?.modified().ok()?;
+            Some((modified, p))
+        })
+        .max()
+        .map(|(_, p)| p)
 }
 
 /// The static library of `artifact` (`librlmdb.a`, `liblmdb09.a`, ...;
@@ -391,6 +431,8 @@ pub fn rust_native_libs() -> &'static [&'static str] {
             "-lm",
             "-lcompiler_rt",
         ]
+    } else if cfg!(target_os = "android") {
+        &["-ldl", "-llog", "-lunwind", "-lm", "-lc"]
     } else if cfg!(target_os = "dragonfly") {
         &[
             "-lrt",
@@ -401,6 +443,34 @@ pub fn rust_native_libs() -> &'static [&'static str] {
             "-lgcc_pic",
             "-lc",
             "-lm",
+        ]
+    } else if cfg!(target_os = "illumos") {
+        &[
+            "-lsendfile",
+            "-llgrp",
+            "-lsocket",
+            "-lposix4",
+            "-lpthread",
+            "-lresolv",
+            "-lnsl",
+            "-lumem",
+            "-lgcc_s",
+            "-lc",
+            "-lm",
+            "-lrt",
+        ]
+    } else if cfg!(target_os = "solaris") {
+        &[
+            "-lsendfile",
+            "-llgrp",
+            "-lsocket",
+            "-lposix4",
+            "-lpthread",
+            "-lresolv",
+            "-lgcc_s",
+            "-lc",
+            "-lm",
+            "-lrt",
         ]
     } else {
         // macOS: -lSystem -lc -lm, all implied by the compiler driver.
@@ -428,6 +498,9 @@ pub fn target_triple() -> String {
     match std::env::consts::OS {
         "macos" => format!("{arch}-apple-darwin"),
         "linux" => format!("{arch}-unknown-linux-gnu"),
+        "android" => format!("{arch}-linux-android"),
+        "solaris" if arch == "sparc64" => "sparcv9-sun-solaris".to_string(),
+        "solaris" => format!("{arch}-pc-solaris"),
         "windows" if cfg!(target_env = "msvc") => format!("{arch}-pc-windows-msvc"),
         "windows" => format!("{arch}-pc-windows-gnu"),
         os => format!("{arch}-unknown-{os}"),
@@ -447,6 +520,12 @@ fn cc_build(out_dir: &Path) -> cc::Build {
     // C LMDB uses no pthreads on Windows.
     if !cfg!(windows) {
         b.flag_if_supported("-pthread");
+    }
+    // On Android, define `ANDROID`, as Android's build systems do: C 0.9
+    // tests it to build without robust mutexes (bionic has none; mdb.c line
+    // 297).
+    if cfg!(target_os = "android") {
+        b.define("ANDROID", None);
     }
     b
 }

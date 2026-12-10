@@ -5,13 +5,19 @@
 //! They must be the very objects a C process on the same platform uses, so
 //! the implementation follows the C build:
 //!
-//! * **Linux/FreeBSD** (`MDB_USE_POSIX_MUTEX`, `MDB_USE_ROBUST`): two
+//! * **Linux, FreeBSD, illumos, Solaris** (`MDB_USE_POSIX_MUTEX`,
+//!   `MDB_USE_ROBUST`): two
 //!   process-shared, robust `pthread_mutex_t`s stored *inside* the lock file
 //!   at `mti_rmutex` / `mti_wmutex`. Only the exclusive opener initialises
 //!   them (`mdb_env_setup_locks`, mdb.c line 4882). If a holder dies,
 //!   `pthread_mutex_lock` returns `EOWNERDEAD` and the caller must repair
 //!   state and call [`SharedMutex::mark_consistent`] (`mdb_mutex_failed`,
 //!   line 10463).
+//! * **Android**: the same mutexes, but not robust. Bionic has no robust
+//!   mutexes, and C turns `MDB_USE_ROBUST` off there (mdb.c line 297,
+//!   which tests the macro `ANDROID` that Android's build systems define;
+//!   mdb10.c line 365 tests `__ANDROID__`). A writer that dies holding the
+//!   mutex leaves it locked, as a macOS semaphore does.
 //! * **macOS** (`MDB_USE_POSIX_SEM`): two POSIX named semaphores,
 //!   `"/MDBr<hash>"` and `"/MDBw<hash>"`, where `<hash>` encodes an FNV-1a
 //!   hash of `(st_dev, st_ino)` of the lock file. The exclusive opener
@@ -67,7 +73,7 @@ pub enum LockStatus {
     /// [`SharedMutex::mark_consistent`] is called. Never reported by POSIX
     /// named semaphores (they are not robust), only by robust mutexes and
     /// SysV semaphores.
-    #[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(dead_code))]
+    #[cfg_attr(target_vendor = "apple", allow(dead_code))]
     OwnerDied,
 }
 
@@ -80,12 +86,12 @@ pub struct SharedLocks {
 }
 
 // ===========================================================================
-// Linux / FreeBSD: robust process-shared pthread mutexes in the lock file.
+// Linux, FreeBSD, illumos, Solaris: robust process-shared pthread mutexes in
+// the lock file; on Android the same mutexes, not robust.
 // ===========================================================================
 
 #[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
+    target_vendor = "apple",
     target_os = "openbsd",
     target_os = "netbsd",
     target_os = "dragonfly"
@@ -112,6 +118,72 @@ mod imp {
             std::mem::size_of::<libc::pthread_mutex_t>(),
             std::mem::align_of::<libc::pthread_mutex_t>(),
         ) as *mut libc::pthread_mutex_t
+    }
+
+    /// The process-shared and robust mutex calls, from `libc` where it has
+    /// them.
+    #[cfg(not(any(target_os = "android", target_os = "illumos", target_os = "solaris")))]
+    mod sys {
+        pub use libc::{
+            pthread_mutex_consistent, pthread_mutexattr_setpshared, pthread_mutexattr_setrobust,
+            PTHREAD_MUTEX_ROBUST, PTHREAD_PROCESS_SHARED,
+        };
+    }
+
+    /// Android: `PTHREAD_PROCESS_SHARED`, which the `libc` crate does not
+    /// define there (bionic's `<pthread.h>`: 1). Bionic has no robust
+    /// mutexes.
+    #[cfg(target_os = "android")]
+    mod sys {
+        pub use libc::pthread_mutexattr_setpshared;
+        pub const PTHREAD_PROCESS_SHARED: libc::c_int = 1;
+    }
+
+    /// illumos and Solaris: the calls the `libc` crate does not bind there,
+    /// with the prototypes of their `<pthread.h>`, and
+    /// `PTHREAD_MUTEX_ROBUST` (`LOCK_ROBUST`, 0x40, `<sys/synch.h>`).
+    #[cfg(any(target_os = "illumos", target_os = "solaris"))]
+    mod sys {
+        use libc::{c_int, pthread_mutex_t, pthread_mutexattr_t};
+
+        pub use libc::PTHREAD_PROCESS_SHARED;
+        pub const PTHREAD_MUTEX_ROBUST: c_int = 0x40;
+
+        extern "C" {
+            pub fn pthread_mutexattr_setpshared(
+                attr: *mut pthread_mutexattr_t,
+                pshared: c_int,
+            ) -> c_int;
+            pub fn pthread_mutexattr_setrobust(
+                attr: *mut pthread_mutexattr_t,
+                robust: c_int,
+            ) -> c_int;
+            pub fn pthread_mutex_consistent(mutex: *mut pthread_mutex_t) -> c_int;
+        }
+    }
+
+    /// Makes the mutexes `attr` initialises robust, where C does
+    /// (`MDB_ROBUST_SUPPORTED`, mdb.c line 5038): everywhere but Android.
+    ///
+    /// # Safety
+    ///
+    /// `attr` must be an initialised mutex attribute object.
+    #[cfg(not(target_os = "android"))]
+    unsafe fn set_robust(attr: &mut libc::pthread_mutexattr_t) -> libc::c_int {
+        // SAFETY: attr is initialised (the caller's contract).
+        unsafe { sys::pthread_mutexattr_setrobust(attr, sys::PTHREAD_MUTEX_ROBUST) }
+    }
+
+    /// Android: nothing to do, the mutexes stay plain process-shared ones
+    /// (bionic has no robust mutexes; C builds without
+    /// `MDB_ROBUST_SUPPORTED` there).
+    ///
+    /// # Safety
+    ///
+    /// None needed; `unsafe` only to match the other platforms.
+    #[cfg(target_os = "android")]
+    unsafe fn set_robust(_attr: &mut libc::pthread_mutexattr_t) -> libc::c_int {
+        0
     }
 
     fn check(rc: libc::c_int) -> io::Result<()> {
@@ -160,9 +232,19 @@ mod imp {
 
         /// `pthread_mutex_consistent`, after repairing the state a dead
         /// owner left behind.
+        #[cfg(not(target_os = "android"))]
         pub fn mark_consistent(&self) -> io::Result<()> {
             // SAFETY: as in `lock`; we hold the mutex in EOWNERDEAD state.
-            check(unsafe { libc::pthread_mutex_consistent(self.mutex) })
+            check(unsafe { sys::pthread_mutex_consistent(self.mutex) })
+        }
+
+        /// Never needed on Android: a mutex that is not robust never
+        /// reports a dead owner, so `lock` never returns
+        /// [`LockStatus::OwnerDied`]. `EINVAL` (bionic has no
+        /// `pthread_mutex_consistent`).
+        #[cfg(target_os = "android")]
+        pub fn mark_consistent(&self) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(libc::EINVAL))
         }
     }
 
@@ -195,9 +277,9 @@ mod imp {
                 let mut attr: libc::pthread_mutexattr_t = std::mem::zeroed();
                 check(libc::pthread_mutexattr_init(&mut attr))?;
                 let mut rc =
-                    libc::pthread_mutexattr_setpshared(&mut attr, libc::PTHREAD_PROCESS_SHARED);
+                    sys::pthread_mutexattr_setpshared(&mut attr, sys::PTHREAD_PROCESS_SHARED);
                 if rc == 0 {
-                    rc = libc::pthread_mutexattr_setrobust(&mut attr, libc::PTHREAD_MUTEX_ROBUST);
+                    rc = set_robust(&mut attr);
                 }
                 if rc == 0 {
                     rc = libc::pthread_mutex_init(r, &attr);
@@ -236,8 +318,7 @@ mod imp {
 // ===========================================================================
 
 #[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
+    target_vendor = "apple",
     target_os = "openbsd",
     target_os = "netbsd",
     target_os = "dragonfly"
@@ -700,7 +781,7 @@ mod imp {
     target_os = "openbsd",
     target_os = "netbsd",
     target_os = "dragonfly",
-    all(test, any(target_os = "macos", target_os = "ios"))
+    all(test, target_os = "macos")
 ))]
 mod sysv {
     use super::{LockMap, LockStatus};
@@ -713,16 +794,16 @@ mod sysv {
     use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::{AtomicI32, Ordering};
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     use libc::{sembuf, semctl, semget, semop, GETVAL, SEM_UNDO, SETALL};
 
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(target_os = "macos"))]
     use ffi::{sembuf, semctl, semget, semop, GETVAL, SEM_UNDO, SETALL};
 
     /// The SysV semaphore calls, which the `libc` crate does not bind for
     /// these BSDs. Prototypes and values from their `<sys/sem.h>` (the
     /// values are 4.4BSD's, the same on all three).
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(target_os = "macos"))]
     mod ffi {
         use libc::{c_int, c_short, c_ushort};
 
@@ -765,7 +846,7 @@ mod sysv {
     #[repr(C, align(8))]
     struct SemidDs([u8; 512]);
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     const _: () = assert!(size_of::<libc::semid_ds>() <= size_of::<SemidDs>());
 
     /// One semaphore of the set, used as a mutex (`struct mdb_mutex`): the
@@ -1159,7 +1240,7 @@ mod sysv {
             assert_eq!((value(id, READER), value(id, WRITER)), (1, 1));
             // The size `check_reusable` probed for is the one IPC_STAT
             // reports.
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(target_os = "macos")]
             {
                 // SAFETY: semid_ds is a plain C struct; all-zero is valid.
                 let mut ds: libc::semid_ds = unsafe { std::mem::zeroed() };
