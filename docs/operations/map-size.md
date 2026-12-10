@@ -18,15 +18,16 @@ is how much address space that map takes. The file itself only grows as
 data is written:
 
 ```text
-0                                                  map size
-|---------------------------------------------------|   address space, reserved
-|---------------------|                                 data.mdb, on disk
-|## used ##...free...#|
+|<-------------------------- map size --------------------------->|
++---------------------------+ - - - - - - - - - - - - - - - - - - +
+|          data.mdb         |             not used yet            |
+|          on disk          |   the file can grow up to the end   |
++---------------------------+ - - - - - - - - - - - - - - - - - - +
 ```
 
-So a large map size costs nothing. A program that opened an environment
-with a map size of 1 GiB and stored 5,000 records of 1 KB each had a
-data file of 5.5 MB.
+The part that is not used yet takes no disk space and no memory. A
+program that opened an environment with a map size of 1 GiB and stored
+5,000 records of 1 KB each had a data file of 5.5 MB.
 
 !!! warning "Windows and format 0.9"
 
@@ -37,9 +38,18 @@ data file of 5.5 MB.
 
 ## Choose a size
 
-Pick the largest size the environment should ever reach, and then add
-generously. A map of 100 GiB for a database of 1 GiB is fine on a 64-bit
-system.
+The map size is a hard limit. A write that would make the file larger
+fails with `MDB_MAP_FULL`. There are two ways to choose it:
+
+- **Without a limit on storage.** Pick the largest size the environment
+  should ever reach, and then add generously. A map of 100 GiB for a
+  database of 1 GiB is fine on a 64-bit system.
+- **With a hard limit.** An environment on a tmpfs lives in memory. A
+  disk may be small, or have a quota. Set the map size to what the
+  environment may take there. Your program then gets `MDB_MAP_FULL`,
+  which it can handle, before the memory or the disk runs out. Leave
+  room above the size of your data: a file can be larger than the data
+  in it. See [Why a data file grows](#why-a-data-file-grows).
 
 Set it before you open the environment:
 
@@ -92,7 +102,8 @@ Freelist Status
 - **Number of pages used** is the size of the data file in pages. When
   it reaches *Max pages*, writes fail with `MDB_MAP_FULL`.
 - **Free pages** are pages inside the file that hold nothing any more.
-  New writes use them before the file grows.
+  New writes use them before the file grows, where they can. See
+  [Free pages that a write cannot use](#free-pages-that-a-write-cannot-use).
 
 Here the file has 1,350 pages, and 1,207 of them are free: most of the
 data was deleted.
@@ -175,8 +186,9 @@ every program opens the environment with the same generous map size.
 
 ## Why a data file grows
 
-A data file grows when a write needs a page and no free page can be
-used. It never shrinks by itself. Four things make it grow:
+A data file grows when a write needs pages and the free pages in the
+file cannot be used for it. It never shrinks by itself. Four things make
+it grow:
 
 - **More data.** The obvious one.
 - **A read transaction that stays open.** Pages freed after it began
@@ -185,9 +197,9 @@ used. It never shrinks by itself. Four things make it grow:
 - **Readers that a crashed process left behind.** They hold pages in the
   same way, until they are cleared. See
   [A crashed process left readers behind](../locking/index.md#a-crashed-process-left-readers-behind).
-- **A large delete.** The record of the pages it frees needs pages of
-  its own, in one piece. The
-  [`split-freelist`](../features/split-freelist.md) feature avoids this.
+- **A write that needs pages in a row.** A large value and a large
+  transaction need free pages that lie next to each other. The next
+  section explains this.
 
 When a file keeps growing while the data does not, look at the readers
 first:
@@ -195,6 +207,48 @@ first:
 ```sh
 mdb_stat -r data
 ```
+
+### Free pages that a write cannot use
+
+Most writes need one page at a time, and any free page will do. Two
+kinds of write need several pages in a row:
+
+- **A value that is larger than a page.** It is stored in consecutive
+  pages. A value of 1 MB takes about 250 pages in a row, with 4 KiB
+  pages.
+- **The freelist record of a large transaction.** A transaction records
+  every page it stops using, with 8 bytes for each. When it changes or
+  deletes more than about 2 MB of data, that record no longer fits in
+  one page. A delete of 4 GB makes a record of about 2,000 pages. These
+  numbers are for 4 KiB pages. With 16 KiB pages the record outgrows
+  one page at about 32 MB.
+
+The free pages of a file that has been in use for a while lie scattered.
+LMDB looks for a row that is long enough, and the search is limited: it
+goes through a number of freelist records and then stops. When it has
+found no row, it adds the pages to the end of the file:
+
+```text
+Free pages (.) lie scattered between used ones (#):
+
+  ##.#..##.#.###..#.##.#
+
+A value of four pages (V) does not fit into the gaps, so the file grows:
+
+  ##.#..##.#.###..#.##.#VVVV
+```
+
+!!! warning "Free pages do not always prevent growth"
+
+    A file can grow while `mdb_stat` reports plenty of free pages. A
+    write can fail with `MDB_MAP_FULL` in a file that is mostly free.
+
+In a test, a file had 1,090 free pages, about 18 MB. Storing one value
+of 128 KB made it 8 pages longer.
+
+The [`split-freelist`](../features/split-freelist.md) feature takes away
+the second case: it stores the freelist record in single pages. A large
+value always needs its pages in a row.
 
 ## Make a file smaller
 
@@ -206,5 +260,5 @@ mkdir compact
 mdb_copy -c data compact
 ```
 
-In the example above, the file went from 22.1 MB to 2.3 MB.
+The file of the `mdb_stat` example above went from 22.1 MB to 2.3 MB.
 [Backups](backups.md) describes copies, and how to put one in place.
