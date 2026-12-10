@@ -60,11 +60,19 @@
 //!   ([`WRITER_LOCK_BELONGS_TO_THREAD`]: the robust pthread mutex of
 //!   Linux and FreeBSD, the named mutex of Windows) and the environment
 //!   has a lock file, only the thread that began a top-level write
-//!   transaction can release that lock. `mdb_txn_commit` and
-//!   `mdb_txn_prepare` (which may end the transaction) on another thread
-//!   return [`WRITE_TXN_OF_OTHER_THREAD`] and leave it open for its own
-//!   thread; `mdb_txn_abort`, which cannot return an error, aborts the
-//!   process with a message. Where the lock is a semaphore (macOS, the
+//!   transaction can release that lock. `mdb_txn_commit` on another
+//!   thread returns [`WRITE_TXN_OF_OTHER_THREAD`] and ends the
+//!   transaction, as every failed commit does (C frees the handle of a
+//!   failed commit, and programs forget it whatever the commit returned):
+//!   nothing is committed, the lock stays held by the transaction's
+//!   thread, and the handle keeps that thread recorded, so that a write
+//!   transaction there is refused as above. Other threads wait for the
+//!   lock, as in C, until the thread exits (the lock then reports its
+//!   dead owner). `mdb_txn_prepare`, after which C keeps the handle for
+//!   the commit or abort that follows, returns the same code and leaves
+//!   the transaction open for its own thread. `mdb_txn_abort`, which
+//!   cannot return an error, aborts the process with a message. Where
+//!   the lock is a semaphore (macOS, the
 //!   other BSDs) and with `MDB_NOLOCK` (in-process locks only) another
 //!   thread may end it, as in C. A nested transaction holds no lock of
 //!   its own and may end on any thread.
@@ -667,7 +675,8 @@ impl MDB_txn {
         // SAFETY: per this function's contract.
         let txn = unsafe { &*p };
         if txn.of_other_thread() {
-            // Nothing changes: the transaction stays open for its thread.
+            // SAFETY: per this function's contract.
+            unsafe { MDB_txn::end_on_other_thread(p) };
             return WRITE_TXN_OF_OTHER_THREAD;
         }
         txn.assert_not_in_use("mdb_txn_commit");
@@ -713,6 +722,46 @@ impl MDB_txn {
             parent.set_child(ptr::null_mut());
         }
         rc
+    }
+
+    /// `mdb_txn_commit` of a top-level write transaction on another thread
+    /// than the one that began it, whose writer lock belongs to that
+    /// thread ([`MDB_txn::of_other_thread`]): ends the transaction as a
+    /// failed commit does (C: `_mdb_txn_abort`), so that a program that
+    /// forgets the handle after any commit, as `lmdb.h` allows, leaks
+    /// nothing. The changes are discarded, the active child, the cursors
+    /// and the handle are freed. The writer lock cannot be released from
+    /// this thread: it stays held by the transaction's thread, as in C.
+    /// The environment handle keeps that thread recorded, so that a write
+    /// `mdb_txn_begin` there returns [`WRITE_TXN_OPEN_ON_THIS_THREAD`]
+    /// instead of waiting for ever for a lock it holds; other threads wait
+    /// for it, as in C.
+    ///
+    /// # Safety
+    ///
+    /// `p` is a live handle from `mdb_txn_begin`; it is invalid afterwards.
+    unsafe fn end_on_other_thread(p: *mut MDB_txn) {
+        // SAFETY: per this function's contract.
+        let txn = unsafe { &*p };
+        txn.assert_not_in_use("mdb_txn_commit");
+        let child = txn.child.get();
+        if !child.is_null() {
+            // SAFETY: the active child is a live handle; a nested
+            // transaction may end on any thread.
+            unsafe { MDB_txn::end_and_free(child) };
+        }
+        txn.release_cursors(true);
+        let state = std::mem::replace(&mut *txn.state.borrow_mut(), TxnState::Finished);
+        match state {
+            TxnState::Write(w) => w.abort_leaving_writer_mutex(),
+            TxnState::Prepared(p) => p.abort_leaving_writer_mutex(),
+            // A transaction without the writer lock is not of another
+            // thread (`of_other_thread`).
+            other => drop(other),
+        }
+        // SAFETY: as in commit_and_free (a top-level transaction has no
+        // parent to update).
+        drop(unsafe { Box::from_raw(p) });
     }
 
     /// `mdb_txn_prepare` (LMDB 1.0, `_mdb_txn_commit` with

@@ -514,6 +514,15 @@ impl PreparedTxn<'_> {
     /// reuses the pages. Same as dropping it.
     pub fn abort(self) {}
 
+    /// [`RwTxn::abort_leaving_writer_mutex`] of a prepared transaction: for
+    /// the C API only, not part of the API.
+    #[doc(hidden)]
+    pub fn abort_leaving_writer_mutex(self) {
+        if let Some(txn) = self.txn {
+            txn.abort_leaving_writer_mutex();
+        }
+    }
+
     /// Whether the prepare ended the transaction (it had nothing to
     /// write): then commit and abort do nothing. Not part of the API: the
     /// C API's handle answers as C's ended transaction does.

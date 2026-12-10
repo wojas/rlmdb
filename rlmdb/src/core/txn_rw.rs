@@ -540,6 +540,22 @@ impl<'env> RwTxn<'env> {
     /// transaction.
     pub fn abort(self) {}
 
+    /// Discards all changes as [`abort`](RwTxn::abort) does, but leaves the
+    /// shared writer mutex of the lock file locked. For the C API only,
+    /// where a top-level write transaction may end on another thread than
+    /// the one that began it: where that mutex belongs to the locking
+    /// thread (a robust pthread mutex, a Windows mutex), no other thread
+    /// may unlock it, so it stays held by the thread that began the
+    /// transaction, as in C after an end on the wrong thread. The
+    /// in-process writer lock of the handle is released. Not part of the
+    /// API: an `RwTxn` is `!Send`, so a Rust program cannot get there.
+    #[doc(hidden)]
+    pub fn abort_leaving_writer_mutex(mut self) {
+        if let Some(lock) = &mut self.lock {
+            lock.shared = None;
+        }
+    }
+
     /// `mdb_txn_commit`: make all changes durable (unless `NO_SYNC`) and
     /// visible to new transactions. On failure the transaction is aborted
     /// and nothing changes on disk that a reader could see.

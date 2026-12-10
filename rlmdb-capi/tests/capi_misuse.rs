@@ -162,11 +162,11 @@ const CASES: &[Case] = cases! {
     // write transaction on one thread, and, where the writer lock belongs
     // to a thread, at the next one after an end on another thread.
     write_txn_commit_on_other_thread: if LOCK_OF_THREAD {
-        prints("thread 2: mdb_txn_commit: EPERM; main: mdb_txn_commit: 0; extra committed: 1")
+        prints("thread 2: mdb_txn_commit: EPERM; thread 1: mdb_txn_begin: EDEADLK; extra committed: 0")
     } else {
-        prints("thread 2: mdb_txn_commit: 0; extra committed: 1")
+        prints("thread 2: mdb_txn_commit: 0; thread 1: mdb_txn_begin: 0; extra committed: 1")
     }, c: if LOCK_OF_THREAD { C::None } else { C::Same };
-    write_txn_commit_on_other_thread_nolock: prints("thread 2: mdb_txn_commit: 0; extra committed: 1"), c: C::Same;
+    write_txn_commit_on_other_thread_nolock: prints("thread 2: mdb_txn_commit: 0; thread 1: mdb_txn_begin: 0; extra committed: 1"), c: C::Same;
     write_txn_abort_on_other_thread: if LOCK_OF_THREAD {
         Aborts(OTHER_THREAD_ABORT)
     } else {

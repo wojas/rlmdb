@@ -18,9 +18,10 @@
 //! transaction on a thread that has one open in the same handle
 //! ([`WRITE_TXN_OPEN_ON_THIS_THREAD`]), and, where the writer lock belongs
 //! to a thread, `mdb_txn_commit` or `mdb_txn_prepare` of a top-level write
-//! transaction on another thread ([`WRITE_TXN_OF_OTHER_THREAD`];
-//! `mdb_txn_abort` aborts the process). Both are checked only when a
-//! write transaction begins or ends.
+//! transaction on another thread ([`WRITE_TXN_OF_OTHER_THREAD`]; the
+//! commit ends the transaction all the same, and `mdb_txn_abort` aborts
+//! the process). Both are checked only when a write transaction begins or
+//! ends.
 
 use std::os::raw::{c_int, c_uint};
 use std::ptr::{self, NonNull};
@@ -43,11 +44,13 @@ pub const WRITE_TXN_OPEN_ON_THIS_THREAD: c_int = libc::EDEADLK;
 /// What `mdb_txn_commit` and `mdb_txn_prepare` of a top-level write
 /// transaction return on another thread than the one that began it, where
 /// the writer lock belongs to that thread
-/// ([`crate::handles::WRITER_LOCK_BELONGS_TO_THREAD`], with a lock file):
-/// the transaction stays open for its own thread (C commits, but the lock
-/// stays held and the next writer, in any process, waits for ever).
-/// `EPERM`, "Operation not permitted", which `pthread_mutex_unlock`
-/// itself returns to a thread that does not own the mutex.
+/// ([`crate::handles::WRITER_LOCK_BELONGS_TO_THREAD`], with a lock file).
+/// The commit ends the transaction without committing it, as a failed
+/// commit does, and the lock stays held by its thread; the prepare leaves
+/// the transaction open for its own thread. (C commits, but the lock stays
+/// held and the next writer, in any process, waits for ever.) `EPERM`,
+/// "Operation not permitted", which `pthread_mutex_unlock` itself returns
+/// to a thread that does not own the mutex.
 pub const WRITE_TXN_OF_OTHER_THREAD: c_int = libc::EPERM;
 
 /// `MDB_TXN_BEGIN_FLAGS` in 0.9.37: the only flag `mdb_txn_begin` uses.
@@ -161,7 +164,10 @@ pub unsafe extern "C" fn mdb_txn_id(txn: *mut MDB_txn) -> usize {
 /// transaction (active or reset) this ends it; database handles opened in
 /// it stay valid. [`WRITE_TXN_OF_OTHER_THREAD`] (`EPERM`) for a top-level
 /// write transaction on another thread than its own where its writer lock
-/// belongs to that thread: nothing changes, the transaction stays open.
+/// belongs to that thread: the transaction ends without being committed,
+/// and its writer lock stays held by that thread, whose next write
+/// transaction in this handle gets [`WRITE_TXN_OPEN_ON_THIS_THREAD`]
+/// (`EDEADLK`); other threads wait for the lock until that thread exits.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_commit(txn: *mut MDB_txn) -> c_int {
     if txn.is_null() {

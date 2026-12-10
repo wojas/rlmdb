@@ -8,12 +8,15 @@
 //!   thread waits for the first as before; after the first ends, also by
 //!   an `mdb_txn_prepare` with nothing to write, the thread may begin
 //!   another;
-//! * `mdb_txn_commit` and `mdb_txn_prepare` of a top-level write
-//!   transaction on another thread than its own return `EPERM` where the
-//!   writer lock belongs to the thread (Linux, FreeBSD, Windows, with a
-//!   lock file), and the transaction stays open for its own thread; they
-//!   work elsewhere (macOS, the other BSDs, `MDB_NOLOCK`), as in C;
-//!   nested transactions end on any thread;
+//! * `mdb_txn_commit` of a top-level write transaction on another thread
+//!   than its own returns `EPERM` where the writer lock belongs to the
+//!   thread (Linux, FreeBSD, Windows, with a lock file) and ends the
+//!   transaction, as every failed commit does: nothing is committed, and
+//!   the lock stays held by the transaction's thread, whose next write
+//!   transaction gets `EDEADLK`, while other threads wait until it exits;
+//!   `mdb_txn_prepare` there returns `EPERM` and the transaction stays
+//!   open for its own thread; both work elsewhere (macOS, the other BSDs,
+//!   `MDB_NOLOCK`), as in C; nested transactions end on any thread;
 //! * `mdb_strerror` of both codes.
 //!
 //! `mdb_txn_abort` on the wrong thread, which aborts the process where the
@@ -27,7 +30,7 @@ use std::ptr;
 use std::time::Duration;
 
 use rlmdb::consts::*;
-use rlmdb_capi::cursor::mdb_get;
+use rlmdb_capi::cursor::{mdb_cursor_open, mdb_get};
 use rlmdb_capi::env::*;
 use rlmdb_capi::format::rlmdb_env_set_format;
 use rlmdb_capi::txn::*;
@@ -105,12 +108,7 @@ impl Env {
     }
 
     fn try_begin(&self, parent: *mut MDB_txn, flags: c_uint) -> Result<*mut MDB_txn, c_int> {
-        let mut txn = ptr::null_mut();
-        // SAFETY: live handles, valid output pointer.
-        match unsafe { mdb_txn_begin(self.env, parent, flags, &mut txn) } {
-            0 => Ok(txn),
-            rc => Err(rc),
-        }
+        try_begin(self.env, parent, flags)
     }
 
     fn begin(&self, flags: c_uint) -> *mut MDB_txn {
@@ -140,6 +138,20 @@ impl Drop for Env {
     fn drop(&mut self) {
         // SAFETY: every transaction of the environment has ended.
         unsafe { mdb_env_close(self.env) };
+    }
+}
+
+/// `mdb_txn_begin` in `env`.
+fn try_begin(
+    env: *mut MDB_env,
+    parent: *mut MDB_txn,
+    flags: c_uint,
+) -> Result<*mut MDB_txn, c_int> {
+    let mut txn = ptr::null_mut();
+    // SAFETY: live handles, valid output pointer.
+    match unsafe { mdb_txn_begin(env, parent, flags, &mut txn) } {
+        0 => Ok(txn),
+        rc => Err(rc),
     }
 }
 
@@ -258,42 +270,48 @@ fn write_txn_ended_on_another_thread() {
         let expected = if refused { libc::EPERM } else { 0 };
         assert_eq!(WRITE_TXN_OF_OTHER_THREAD, libc::EPERM);
 
-        let t1 = Moved(env.begin(0));
-        put(t1.0, b"k", b"1");
-        // SAFETY: live handle; freed if the commit is not refused.
-        let rc = on_other_thread(move || unsafe { mdb_txn_commit(t1.ptr()) });
-        assert_eq!(rc, expected);
         if refused {
-            // Still open for its own thread, unchanged and usable.
-            put(t1.0, b"k2", b"1");
-            // SAFETY: live handle, not used afterwards.
-            assert_eq!(unsafe { mdb_txn_commit(t1.0) }, 0);
+            // The commit ends the transaction; the lock stays with its
+            // thread until that thread exits.
+            commit_ends_txn_of_other_thread(env, false);
+        } else {
+            let t1 = Moved(env.begin(0));
+            put(t1.0, b"k", b"1");
+            // SAFETY: live handle, freed by the commit.
+            let rc = on_other_thread(move || unsafe { mdb_txn_commit(t1.ptr()) });
+            assert_eq!(rc, 0);
+            assert_eq!(env.get(b"k").as_deref(), Some(&b"1"[..]));
         }
-        assert_eq!(env.get(b"k").as_deref(), Some(&b"1"[..]));
 
-        // mdb_txn_prepare too (it may end the transaction).
+        // mdb_txn_prepare is refused, and the transaction stays open for
+        // its own thread (C 1.0 keeps the handle of a failed prepare for
+        // the commit or abort that follows).
         let t2 = Moved(env.begin(0));
         put(t2.0, b"k", b"2");
         // SAFETY: live handle.
         let rc = on_other_thread(move || unsafe { mdb_txn_prepare(t2.ptr()) });
         assert_eq!(rc, expected);
+        if refused {
+            // Unchanged and usable.
+            put(t2.0, b"k2", b"2");
+        }
         // SAFETY: live handle, not used afterwards.
         assert_eq!(unsafe { mdb_txn_commit(t2.0) }, 0);
         assert_eq!(env.get(b"k").as_deref(), Some(&b"2"[..]));
 
-        // A prepared transaction's commit, which releases the lock.
-        let t3 = Moved(env.begin(0));
-        put(t3.0, b"k", b"3");
-        // SAFETY: live handle.
-        assert_eq!(unsafe { mdb_txn_prepare(t3.0) }, 0);
-        // SAFETY: live handle; freed if the commit is not refused.
-        let rc = on_other_thread(move || unsafe { mdb_txn_commit(t3.ptr()) });
-        assert_eq!(rc, expected);
+        // A prepared transaction's commit.
         if refused {
-            // SAFETY: live handle, not used afterwards.
-            assert_eq!(unsafe { mdb_txn_commit(t3.0) }, 0);
+            commit_ends_txn_of_other_thread(env, true);
+        } else {
+            let t3 = Moved(env.begin(0));
+            put(t3.0, b"k", b"3");
+            // SAFETY: live handle.
+            assert_eq!(unsafe { mdb_txn_prepare(t3.0) }, 0);
+            // SAFETY: live handle, freed by the commit.
+            let rc = on_other_thread(move || unsafe { mdb_txn_commit(t3.ptr()) });
+            assert_eq!(rc, 0);
+            assert_eq!(env.get(b"k").as_deref(), Some(&b"3"[..]));
         }
-        assert_eq!(env.get(b"k").as_deref(), Some(&b"3"[..]));
 
         // Nested transactions hold no lock: they end on any thread.
         let parent = env.begin(0);
@@ -334,6 +352,67 @@ fn write_txn_ended_on_another_thread() {
             }
         });
     });
+}
+
+/// Where the writer lock belongs to the thread: a thread ("the owner")
+/// begins a write transaction with a cursor and a nested transaction (or
+/// prepares it, if `prepared`), and this thread commits it. The commit
+/// returns `EPERM` and ends the transaction: nothing is committed, the
+/// handles are freed (the sanitizer runs check that). The lock stays held
+/// by the owner: its next write transaction is refused with `EDEADLK`, a
+/// read-only one begins, and a writer on a third thread waits until the
+/// owner exits, when the lock reports its dead owner and the writer takes
+/// it over.
+fn commit_ends_txn_of_other_thread(env: &Env, prepared: bool) {
+    let e = Moved(env.env);
+    let (handed, txn) = std::sync::mpsc::channel();
+    let (go, wait_go) = std::sync::mpsc::channel::<()>();
+    let owner = std::thread::spawn(move || {
+        let t = try_begin(e.ptr(), ptr::null_mut(), 0).unwrap();
+        put(t, b"lost", b"1");
+        if prepared {
+            // SAFETY: live handle.
+            assert_eq!(unsafe { mdb_txn_prepare(t) }, 0);
+        } else {
+            let mut cursor = ptr::null_mut();
+            // SAFETY: live handle, valid output pointer.
+            assert_eq!(unsafe { mdb_cursor_open(t, 1, &mut cursor) }, 0);
+            let child = try_begin(e.ptr(), t, 0).unwrap();
+            put(child, b"lost-child", b"1");
+        }
+        handed.send(Moved(t)).unwrap();
+        wait_go.recv().unwrap();
+        assert_eq!(try_begin(e.ptr(), ptr::null_mut(), 0), Err(libc::EDEADLK));
+        let r = try_begin(e.ptr(), ptr::null_mut(), MDB_RDONLY).unwrap();
+        // SAFETY: live handle, not used afterwards.
+        unsafe { mdb_txn_abort(r) };
+    });
+    let t = txn.recv().unwrap();
+    // SAFETY: live handle, freed by the commit (also when it fails).
+    assert_eq!(unsafe { mdb_txn_commit(t.ptr()) }, libc::EPERM);
+    assert_eq!(env.get(b"lost"), None);
+    assert_eq!(env.get(b"lost-child"), None);
+
+    let (began, began_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let rc = try_begin(e.ptr(), ptr::null_mut(), 0);
+        began.send(rc.err().unwrap_or(0)).unwrap();
+        if let Ok(t) = rc {
+            put(t, b"after", if prepared { b"2" } else { b"1" });
+            // SAFETY: live handle, not used afterwards.
+            assert_eq!(unsafe { mdb_txn_commit(t) }, 0);
+        }
+    });
+    // The owner still holds the lock.
+    assert!(began_rx.recv_timeout(Duration::from_millis(300)).is_err());
+    go.send(()).unwrap();
+    owner.join().unwrap();
+    // The owner has exited: the writer takes the lock over.
+    assert_eq!(began_rx.recv_timeout(Duration::from_secs(60)), Ok(0));
+    writer.join().unwrap();
+    let after: &[u8] = if prepared { b"2" } else { b"1" };
+    assert_eq!(env.get(b"after").as_deref(), Some(after));
+    assert_eq!(env.get(b"lost"), None);
 }
 
 #[test]

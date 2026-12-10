@@ -229,7 +229,7 @@ open), the result is `EINVAL`. The functions rlmdb does not implement
 | `mdb_env_set_pagesize` | Implemented (as `rlmdb_env_set_pagesize`) | `EINVAL` for NULL, after the open, outside 256 .. 65536 or not a power of two (C 1.0's checks); applies to a new 1.0 environment; an LMDB 0.9 one cannot take a page size (`EINVAL` from `mdb_env_open`). |
 | `mdb_txn_flags` | Implemented | `MDB_RDONLY` or 0 in `*flags`; `EINVAL` for NULL (also NULL `flags`, where C crashes). |
 | `mdb_cursor_is_db` | Implemented | 1 if the cursor is on the record of a named database (`F_SUBDATA` without `F_DUPDATA`), else 0, also for NULL and for a cursor whose transaction cannot be used. Where C reads a node the cursor is still on after `MDB_NOTFOUND` (past either end, a failed `MDB_SET`), so does rlmdb. |
-| `mdb_txn_prepare` | Implemented (two-phase commit, `rlmdb::RwTxn::prepare`), both formats | As C 1.0: writes and syncs everything but the meta page and keeps the writer lock; the transaction's cursors are closed; then every call that checks `MDB_TXN_BLOCKED` returns `MDB_BAD_TXN` after its handle checks (`mdb_get`, `mdb_put`, `mdb_del`, `mdb_drop`, `mdb_cursor_open`, `mdb_dbi_open`, `mdb_stat`, a child's `mdb_txn_begin`), `mdb_dbi_flags`, `mdb_set_compare`, `mdb_set_dupsort`, `mdb_cmp`, `mdb_dcmp`, `mdb_txn_id`, `mdb_txn_flags` work, a second prepare returns `MDB_TXN_PENDING`, and `mdb_txn_commit` (the meta page) or `mdb_txn_abort` end it. An active child is committed first; a read-only or nested transaction is committed (and freed); a transaction with nothing to write ends at once as an empty commit (the writer lock is released). `EINVAL` for NULL (C crashes); `EPERM` on another thread than the transaction's where its writer lock belongs to that thread, as for `mdb_txn_commit` (see "Thread rule"). Differences below. |
+| `mdb_txn_prepare` | Implemented (two-phase commit, `rlmdb::RwTxn::prepare`), both formats | As C 1.0: writes and syncs everything but the meta page and keeps the writer lock; the transaction's cursors are closed; then every call that checks `MDB_TXN_BLOCKED` returns `MDB_BAD_TXN` after its handle checks (`mdb_get`, `mdb_put`, `mdb_del`, `mdb_drop`, `mdb_cursor_open`, `mdb_dbi_open`, `mdb_stat`, a child's `mdb_txn_begin`), `mdb_dbi_flags`, `mdb_set_compare`, `mdb_set_dupsort`, `mdb_cmp`, `mdb_dcmp`, `mdb_txn_id`, `mdb_txn_flags` work, a second prepare returns `MDB_TXN_PENDING`, and `mdb_txn_commit` (the meta page) or `mdb_txn_abort` end it. An active child is committed first; a read-only or nested transaction is committed (and freed); a transaction with nothing to write ends at once as an empty commit (the writer lock is released). `EINVAL` for NULL (C crashes); `EPERM` on another thread than the transaction's where its writer lock belongs to that thread, and the transaction stays open for its own thread (see "Thread rule"). Differences below. |
 | `mdb_env_rollback` | Implemented (two-phase commit, `rlmdb::Environment::rollback`), both formats | As C 1.0: under the writer lock, `MDB_CANT_ROLLBACK` unless `txnid` is the newest snapshot and a previous one exists; else the newest meta page is overwritten with C 1.0's bytes (no snapshot: zero records but the page size and flags, `mm_last_pg` 2^64-1, `mm_txnid` `txnid & 1`), synced per `MDB_NOSYNC`/`MDB_NOMETASYNC`, and the previous snapshot is current (`mti_txnid`). Also `MDB_CANT_ROLLBACK` if the previous meta page is not a snapshot or a reader uses `txnid`, and `EACCES` for a read-only environment (differences below). `EINVAL` for NULL or an environment that is not open (C crashes). With `MDB_PREVSNAPSHOT` (before the first commit, `mdb_env_info` reports the previous snapshot, so the txnid to roll back is that plus one) the rollback then ends the flag, which C keeps (row 71). |
 | `mdb_env_set_encrypt` | Not implemented | `EINVAL` if `env`, `func` or `key` is NULL or the environment is open (C 1.0's checks), else `ENOTSUP`; the environment stays plain. |
 | `mdb_env_set_checksum` | Not implemented | `EINVAL` if `env` or `func` is NULL, `size` is 0 or the environment is open (C 1.0's checks), else `ENOTSUP`. |
@@ -542,16 +542,32 @@ transaction begins and when it ends:
   handles of one file share the writer lock: a write transaction in each
   on one thread still waits for ever.
 * Where the writer lock belongs to a thread (Linux, FreeBSD, Windows) and
-  the environment has a lock file, `mdb_txn_commit` and `mdb_txn_prepare`
-  of a top-level write transaction on another thread return `EPERM` and
-  change nothing: the transaction stays open for its own thread.
-  `mdb_txn_abort` there cannot return an error: the process aborts with
-  `lmdb: mdb_txn_abort called on another thread than the one that began
-  the write transaction (only that thread can release its writer lock);
-  aborting`. C ends the transaction, but the lock stays held, and the
-  next writer of any process waits for ever. On macOS, the other BSDs and
-  with `MDB_NOLOCK`, another thread may end the transaction, as in C.
-  Nested transactions hold no lock of their own and end on any thread.
+  the environment has a lock file, only the thread that began a
+  top-level write transaction can release its lock. C ends such a
+  transaction on any thread, but the lock stays held, and the next
+  writer of any process waits for ever. On another thread:
+  * `mdb_txn_commit` returns `EPERM` and ends the transaction without
+    committing it, as every failed commit does: the changes are
+    discarded, the handle and its cursors are freed (`lmdb.h`: "The
+    transaction handle is freed"; programs forget it whatever the commit
+    returned). The writer lock stays held by the thread that began the
+    transaction, as in C. That thread's next write transaction in the
+    same handle gets `EDEADLK` (above) instead of waiting for ever;
+    other threads, other handles and other processes wait for the lock,
+    as in C, until that thread exits: then the lock reports its dead
+    owner, and the next writer takes it over.
+  * `mdb_txn_prepare` returns `EPERM` and changes nothing: the
+    transaction stays open for its own thread. (After a failed prepare,
+    C keeps the handle for the `mdb_txn_commit` or `mdb_txn_abort` that
+    follows.)
+  * `mdb_txn_abort` cannot return an error: the process aborts with
+    `lmdb: mdb_txn_abort called on another thread than the one that began
+    the write transaction (only that thread can release its writer lock);
+    aborting`.
+
+  On macOS, the other BSDs and with `MDB_NOLOCK`, another thread may end
+  the transaction, as in C. Nested transactions hold no lock of their own
+  and end on any thread.
 
 The two codes are named constants in `src/txn.rs`
 (`WRITE_TXN_OPEN_ON_THIS_THREAD`, `WRITE_TXN_OF_OTHER_THREAD`). On Windows
@@ -609,7 +625,7 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | `mdb_env_open` after a failed open on the same handle | Not allowed (`mdb_env_close` only). | Allowed. |
 | `mdb_env_set_mapsize` on an open environment | No transaction may be active in the process. | Read transactions may be active (they keep their old map); `EINVAL` while a write transaction is active, as in C. |
 | A second write transaction (no parent) on a thread that has one of the handle open | Waits for ever. With `MDB_NOLOCK` starts over in the open transaction's handle and returns it again: the first transaction's changes are lost. | `EDEADLK` (see "Thread rule"). |
-| A top-level write transaction committed or aborted on another thread than the one that began it, with a lock file | Linux, FreeBSD, Windows: the transaction ends, but the writer lock stays held: the next writer of any process waits for ever. macOS, the other BSDs: works. | Linux, FreeBSD, Windows: `mdb_txn_commit` and `mdb_txn_prepare` return `EPERM` and leave the transaction open for its thread; `mdb_txn_abort` aborts the process with a message (see "Thread rule"). Elsewhere, and with `MDB_NOLOCK`: as C. |
+| A top-level write transaction committed or aborted on another thread than the one that began it, with a lock file | Linux, FreeBSD, Windows: the transaction ends, but the writer lock stays held: the next writer of any process waits for ever. macOS, the other BSDs: works. | Linux, FreeBSD, Windows: `mdb_txn_commit` returns `EPERM` and ends the transaction without committing it; the lock stays held by its thread, whose next write transaction gets `EDEADLK`. `mdb_txn_prepare` returns `EPERM` and leaves the transaction open for its thread. `mdb_txn_abort` aborts the process with a message (see "Thread rule"). Elsewhere, and with `MDB_NOLOCK`: as C. |
 | A thread that exits with its write transaction still open (a bug in the program) | Linux: the writer mutex reports its dead owner (`EOWNERDEAD`); the next `mdb_txn_begin` for writing in the same process returns `MDB_PANIC` and the environment is unusable, other processes recover and go on. macOS: every writer waits forever (semaphores are not robust). | Every later writer in the same process waits forever, on Linux too (write transactions of one process are also serialised by an in-process lock, which the abandoned transaction still holds). Other processes behave as with C. |
 | `mdb_env_set_assert` | Calls the function on internal assertion failures. | Stored, never called: the Rust core returns errors instead of asserting. |
 | `mdb_set_relfunc` / `mdb_set_relctx` | Stored, never called. | Validated and ignored. |
@@ -1034,8 +1050,12 @@ environments.
   on one thread (`EDEADLK`; read-only and nested ones begin; another
   thread waits; a new one after the first ended, also by an
   `mdb_txn_prepare` with nothing to write), `mdb_txn_commit` and
-  `mdb_txn_prepare` on another thread (`EPERM` where the lock belongs to
-  the thread, the transaction still usable on its own; else 0), nested
+  `mdb_txn_prepare` on another thread (else 0): where the lock belongs
+  to the thread, `EPERM`; the commit ends the transaction, also a
+  prepared one or one with a cursor and a child, and the lock stays with
+  the transaction's thread (`EDEADLK` there, another thread waits until
+  that thread exits, then takes the lock over); the prepare leaves the
+  transaction usable on its own thread; nested
   and read-only transactions ended on another thread, and the codes'
   `mdb_strerror` texts. `capi_misuse.rs` has `mdb_txn_abort` on the wrong
   thread.

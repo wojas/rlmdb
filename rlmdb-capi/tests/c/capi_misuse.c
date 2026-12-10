@@ -789,12 +789,11 @@ static void dbi_open_concurrent(void)
  * FreeBSD, a mutex on Windows), only that thread can commit or abort it. */
 
 static MDB_txn *g_child;
-static int g_rc;
 
 static void *commit_txn(void *arg)
 {
 	(void)arg;
-	g_rc = rc_line("thread 2: mdb_txn_commit", mdb_txn_commit(g_txn));
+	rc_line("thread 2: mdb_txn_commit", mdb_txn_commit(g_txn));
 	return NULL;
 }
 
@@ -819,18 +818,31 @@ static int has_extra(MDB_env *env)
 	return rc == 0;
 }
 
-/* A write transaction committed on another thread than its own. Where
- * that is refused, the transaction is still open for its own thread,
- * which commits it. */
-static void write_txn_commit_other_thread(unsigned flags)
+/* Thread 1 of write_txn_commit_other_thread: begins a write transaction,
+ * has thread 2 commit it, then tries to begin another one. */
+static void *begin_commit_elsewhere(void *arg)
 {
 	MDB_val k = val("extra", 5), d = val("x", 1);
-	g_env = setup(flags);
+	MDB_txn *txn;
+	(void)arg;
 	MUST(mdb_txn_begin(g_env, NULL, 0, &g_txn));
 	MUST(mdb_put(g_txn, MAIN_DBI, &k, &d, 0));
 	run_thread(commit_txn, NULL);
-	if (g_rc)
-		rc_line("main: mdb_txn_commit", mdb_txn_commit(g_txn));
+	if (!rc_line("thread 1: mdb_txn_begin", mdb_txn_begin(g_env, NULL, 0, &txn)))
+		mdb_txn_abort(txn);
+	return NULL;
+}
+
+/* A write transaction committed on another thread than its own. Where
+ * the writer lock belongs to the thread that began the transaction, the
+ * commit fails, but it ends the transaction (C frees the handle of a
+ * failed commit): nothing is committed. The lock stays held by thread 1,
+ * whose next write transaction is refused, until thread 1 exits; then
+ * the main thread's write transactions (the follow-up) get it. */
+static void write_txn_commit_other_thread(unsigned flags)
+{
+	g_env = setup(flags);
+	run_thread(begin_commit_elsewhere, NULL);
 	say("extra committed: %d", has_extra(g_env));
 	followup(g_env, 0);
 }

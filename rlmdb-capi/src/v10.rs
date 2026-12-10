@@ -141,8 +141,11 @@ pub unsafe extern "C" fn mdb_cursor_is_db(cursor: *mut MDB_cursor) -> c_int {
 /// `EINVAL` for NULL (C would crash). `EPERM`
 /// ([`crate::txn::WRITE_TXN_OF_OTHER_THREAD`]) for a top-level write
 /// transaction on another thread than its own where its writer lock
-/// belongs to that thread, as for `mdb_txn_commit`: the prepare may end
-/// the transaction, which releases the lock.
+/// belongs to that thread, as for `mdb_txn_commit` (the prepare may end
+/// the transaction, which releases the lock), but the transaction stays
+/// open for its own thread: after a failed prepare, C keeps the handle
+/// (the environment's preallocated transaction) for the `mdb_txn_commit`
+/// or `mdb_txn_abort` that follows.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_prepare(txn: *mut MDB_txn) -> c_int {
     if txn.is_null() {

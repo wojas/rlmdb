@@ -147,7 +147,7 @@ libraries.
 
 | Mistake | C LMDB | rlmdb's C API |
 |---|---|---|
-| A write transaction committed on another thread | Commits, but the writer lock stays held: the next writer waits forever | `EPERM`; the transaction stays open for its own thread |
+| A write transaction committed on another thread | Commits, but the writer lock stays held: the next writer waits forever | `EPERM`; nothing is committed, and the writer lock stays held |
 | A write transaction aborted on another thread | Aborts, but the writer lock stays held: the next writer waits forever | The process aborts with a message |
 | A second write transaction begun on a thread that has one open | Waits forever | `EDEADLK` |
 | The same with `MDB_NOLOCK` | Returns the open transaction again; its changes are lost | `EDEADLK` |
@@ -157,6 +157,16 @@ The first two rows hold on Linux, FreeBSD and Windows, for environments
 with a lock file. On macOS and the other BSDs, and with `MDB_NOLOCK`, a
 write transaction can be ended on another thread with both libraries.
 `lmdb.h` still forbids it.
+
+After the commit of the first row, the transaction is gone, as after
+every failed commit: its changes are discarded, and the handle and its
+cursors are freed. Do not use or abort it again. The writer lock stays
+with the thread that began the transaction:
+
+- On that thread, the next write transaction in the same environment
+  gets `EDEADLK`.
+- Other threads and other processes wait for the lock until that thread
+  exits. Then the next writer takes the lock over.
 
 The message of the second row is:
 
