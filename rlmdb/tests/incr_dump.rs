@@ -1169,3 +1169,38 @@ fn prev_snapshot_dumps_and_loads() {
         assert_eq!(last_txnid(&reopen(&target)), latest + 1);
     }
 }
+
+/// A load whose meta pages reached the file but whose last sync failed
+/// returns the error, and still publishes the snapshot the file now holds:
+/// the handle's next transactions build on the loaded txnid, not the old
+/// one.
+#[test]
+fn a_failed_sync_after_the_meta_pages_still_publishes_them() {
+    let dir = tmp();
+    let src_path = dir.path().join("src");
+    std::fs::create_dir(&src_path).unwrap();
+    let src = v10(4096).open(&src_path).unwrap();
+    let dbs = create_dbs(&src);
+    work(&src, &dbs, &mut Rng(31), 10);
+    let base = copy(&src, dir.path(), "base");
+    let t0 = last_txnid(&src);
+    work(&src, &dbs, &mut Rng(32), 10);
+    let d = dump(&src, t0);
+    let t1 = last_txnid(&src);
+    assert!(t1 > t0);
+
+    let mut env = reopen(&base);
+    assert_eq!(last_txnid(&env), t0);
+    env.fail_next_meta_sync(libc::EIO);
+    let e = env.incr_load(&d[..]).unwrap_err();
+    assert_eq!(code(&e), libc::EIO, "{e:?}");
+    assert!(same_pages(&data(&base), &data(&src_path)));
+    assert_eq!(last_txnid(&env), t1);
+    assert_eq!(env.begin_ro_txn().unwrap().id(), t1);
+    let mut w = env.begin_rw_txn().unwrap();
+    assert_eq!(w.id(), t1 + 1);
+    w.put(Dbi::MAIN, b"after", b"load", WriteFlags::empty())
+        .unwrap();
+    w.commit().unwrap();
+    assert_eq!(last_txnid(&env), t1 + 1);
+}
