@@ -44,15 +44,16 @@ use common::builder;
 /// Where the writer lock of an environment with a lock file belongs to
 /// the thread that took it (stated here again, independently of
 /// `rlmdb_capi::handles::WRITER_LOCK_BELONGS_TO_THREAD`): robust pthread
-/// mutexes everywhere but on the platforms that use semaphores, and the
+/// mutexes everywhere but on the platforms that use semaphores and on
+/// Android (a plain mutex that any thread may unlock), and the
 /// named mutexes of Windows.
 const LOCK_OF_THREAD: bool = cfg!(any(
     windows,
     all(
         unix,
         not(any(
-            target_os = "macos",
-            target_os = "ios",
+            target_vendor = "apple",
+            target_os = "android",
             target_os = "openbsd",
             target_os = "netbsd",
             target_os = "dragonfly"

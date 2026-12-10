@@ -529,10 +529,11 @@ same return codes:
   are closed when it ends.
 
 **Thread rule.** A write transaction must be committed or aborted on the
-thread that began it, as in C: it holds the writer lock, which on Linux
-and FreeBSD is a process-shared robust pthread mutex and on Windows a
-named mutex, both owned by the locking thread (on macOS and the other BSDs
-a semaphore). Other threads beginning a write transaction wait for it. In
+thread that began it, as in C: it holds the writer lock, which on Linux,
+FreeBSD and illumos is a process-shared robust pthread mutex and on
+Windows a named mutex, both owned by the locking thread (on Apple's
+systems and the other BSDs a semaphore, on Android a plain mutex that
+any thread may unlock). Other threads beginning a write transaction wait for it. In
 between, other threads may use it one at a time (`mdb_put`, `mdb_get`,
 cursors), as in C. Two mistakes that make C wait for ever are refused
 instead; the library looks at the thread only when a top-level write
@@ -568,7 +569,8 @@ transaction begins and when it ends:
     the write transaction (only that thread can release its writer lock);
     aborting`.
 
-  On macOS, the other BSDs and with `MDB_NOLOCK`, another thread may end
+  On Apple's systems, Android, the other BSDs and with `MDB_NOLOCK`,
+  another thread may end
   the transaction, as in C. Nested transactions hold no lock of their own
   and end on any thread.
 
@@ -628,7 +630,7 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | `mdb_env_open` after a failed open on the same handle | Not allowed (`mdb_env_close` only). | Allowed. |
 | `mdb_env_set_mapsize` on an open environment | No transaction may be active in the process. | Read transactions may be active (they keep their old map); `EINVAL` while a write transaction is active, as in C. |
 | A second write transaction (no parent) on a thread that has one of the handle open | Waits for ever. With `MDB_NOLOCK` starts over in the open transaction's handle and returns it again: the first transaction's changes are lost. | `EDEADLK` (see "Thread rule"). |
-| A top-level write transaction committed or aborted on another thread than the one that began it, with a lock file | Linux, FreeBSD, Windows: the transaction ends, but the writer lock stays held: the next writer of any process waits for ever. macOS, the other BSDs: works. | Linux, FreeBSD, Windows: `mdb_txn_commit` returns `EPERM` and ends the transaction without committing it; the lock stays held by its thread, whose next write transaction gets `EDEADLK`. `mdb_txn_prepare` returns `EPERM` and leaves the transaction open for its thread. `mdb_txn_abort` aborts the process with a message (see "Thread rule"). Elsewhere, and with `MDB_NOLOCK`: as C. |
+| A top-level write transaction committed or aborted on another thread than the one that began it, with a lock file | Linux, FreeBSD, illumos, Windows: the transaction ends, but the writer lock stays held: the next writer of any process waits for ever. Apple's systems, Android, the other BSDs: works. | Linux, FreeBSD, illumos, Windows: `mdb_txn_commit` returns `EPERM` and ends the transaction without committing it; the lock stays held by its thread, whose next write transaction gets `EDEADLK`. `mdb_txn_prepare` returns `EPERM` and leaves the transaction open for its thread. `mdb_txn_abort` aborts the process with a message (see "Thread rule"). Elsewhere, and with `MDB_NOLOCK`: as C. |
 | A thread that exits with its write transaction still open (a bug in the program) | Linux: the writer mutex reports its dead owner (`EOWNERDEAD`); the next `mdb_txn_begin` for writing in the same process returns `MDB_PANIC` and the environment is unusable, other processes recover and go on. macOS: every writer waits forever (semaphores are not robust). | Every later writer in the same process waits forever, on Linux too (write transactions of one process are also serialised by an in-process lock, which the abandoned transaction still holds). Other processes behave as with C. |
 | `mdb_env_set_assert` | Calls the function on internal assertion failures. | Stored, never called: the Rust core returns errors instead of asserting. |
 | `mdb_set_relfunc` / `mdb_set_relctx` | Stored, never called. | Validated and ignored. |

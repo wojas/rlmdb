@@ -101,14 +101,15 @@ const IN_USE_CLOSE: &str = "lmdb: mdb_cursor_close called on a handle that is in
 /// the thread that took it, so that only that thread can end its write
 /// transaction (rlmdb-capi's `handles::WRITER_LOCK_BELONGS_TO_THREAD`,
 /// stated here again): the robust pthread mutex everywhere but on the
-/// platforms that use semaphores, and Windows' named mutex.
+/// platforms that use semaphores and on Android (a plain mutex that any
+/// thread may unlock), and Windows' named mutex.
 const LOCK_OF_THREAD: bool = cfg!(any(
     windows,
     all(
         unix,
         not(any(
-            target_os = "macos",
-            target_os = "ios",
+            target_vendor = "apple",
+            target_os = "android",
             target_os = "openbsd",
             target_os = "netbsd",
             target_os = "dragonfly"

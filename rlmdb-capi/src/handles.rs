@@ -58,8 +58,8 @@
 //!   each on one thread still waits for ever.)
 //! * Where the writer lock belongs to the thread that locked it
 //!   ([`WRITER_LOCK_BELONGS_TO_THREAD`]: the robust pthread mutex of
-//!   Linux and FreeBSD, the named mutex of Windows) and the environment
-//!   has a lock file, only the thread that began a top-level write
+//!   Linux, FreeBSD and illumos, the named mutex of Windows) and the
+//!   environment has a lock file, only the thread that began a top-level write
 //!   transaction can release that lock. `mdb_txn_commit` on another
 //!   thread returns [`WRITE_TXN_OF_OTHER_THREAD`] and ends the
 //!   transaction, as every failed commit does (C frees the handle of a
@@ -98,21 +98,27 @@ use crate::types::{MDB_assert_func, MDB_dbi};
 /// Whether the writer lock of an environment with a lock file belongs to
 /// the thread that locked it, so that no other thread can release it.
 /// The core's `os::shared_lock` decides what the lock is, after C: a
-/// robust process-shared pthread mutex everywhere but on macOS, iOS,
+/// robust process-shared pthread mutex everywhere but on Apple's systems,
 /// OpenBSD, NetBSD and DragonFly, which use semaphores (POSIX named ones,
-/// or a SysV set for LMDB 1.0 lock files on the three BSDs), and on
+/// or a SysV set for LMDB 1.0 lock files on the three BSDs), on Android a
+/// plain process-shared pthread mutex (bionic has no robust ones), and on
 /// Windows a named mutex. A robust pthread mutex refuses an unlock by
 /// another thread (POSIX: `EPERM`), so does `ReleaseMutex` (it fails for a
 /// thread that does not own the mutex); either way the lock stays held and
 /// the next writer, in any process, waits for ever. A semaphore may be
-/// posted by any thread. The list must match `shared_lock.rs`.
+/// posted by any thread, and bionic's plain mutex is unlocked by another
+/// thread without an error, as C relies on there (the tests run that
+/// against C in a Termux container). Android must stay out of
+/// this list for a second reason: a lock left held there is never taken
+/// over, because it does not report a dead owner. The list must match
+/// `shared_lock.rs`.
 pub const WRITER_LOCK_BELONGS_TO_THREAD: bool = cfg!(any(
     windows,
     all(
         unix,
         not(any(
-            target_os = "macos",
-            target_os = "ios",
+            target_vendor = "apple",
+            target_os = "android",
             target_os = "openbsd",
             target_os = "netbsd",
             target_os = "dragonfly"

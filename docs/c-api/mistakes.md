@@ -140,8 +140,8 @@ around the calls.
 ## Write transactions and threads
 
 A write transaction must be committed or aborted on the thread that
-began it. It holds the writer lock, and on Linux, FreeBSD and Windows
-that lock belongs to the thread that took it. Between begin and end,
+began it. It holds the writer lock, and on Linux, FreeBSD, illumos and
+Windows that lock belongs to the thread that took it. Between begin and end,
 other threads may use the transaction one call at a time, with both
 libraries.
 
@@ -153,9 +153,9 @@ libraries.
 | The same with `MDB_NOLOCK` | Returns the open transaction again; its changes are lost | `EDEADLK` |
 | A thread exits with its write transaction still open | On Linux: `MDB_PANIC` for the next writer of the process | Every later writer of the process waits forever |
 
-The first two rows hold on Linux, FreeBSD and Windows, for environments
-with a lock file. On macOS and the other BSDs, and with `MDB_NOLOCK`, a
-write transaction can be ended on another thread with both libraries.
+The first two rows hold on Linux, FreeBSD, illumos and Windows, for
+environments with a lock file. On macOS and Apple's other systems, on
+Android and the other BSDs, and with `MDB_NOLOCK`, a write transaction can be ended on another thread with both libraries.
 `lmdb.h` still forbids it.
 
 After the commit of the first row, the transaction is gone, as after
@@ -303,7 +303,8 @@ Avoid them with both libraries:
 - A comparison function that calls the library, beyond the cases above.
 - A callback that leaves the library with `longjmp`.
 - A write transaction ended on another thread where both libraries let
-  it happen: on macOS, on the other BSDs and with `MDB_NOLOCK`.
+  it happen: on Apple's systems, on Android, on the other BSDs and with
+  `MDB_NOLOCK`.
 - Another program that truncates or rewrites the data file while it is
   open.
 - With `MDB_NOLOCK`, another process that writes the environment.
