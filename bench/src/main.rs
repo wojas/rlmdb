@@ -51,6 +51,7 @@ usage: lmdb-bench [options]
   --baseline EXE     compare with the Rust side of another lmdb-bench build
                      (A/B of two rlmdb versions) instead of with C
   --rounds K         run every group K times per side, alternating (default 1)
+  --writemap         open every environment with MDB_WRITEMAP, on both sides
   --check-data       check that C and Rust generate the same data, and exit
 groups: seq_put rand_put read overwrite dupsort overflow delete small_txn mixed ls";
 
@@ -66,6 +67,7 @@ struct Options {
     baseline: Option<PathBuf>,
     rounds: usize,
     check_data: bool,
+    writemap: bool,
 }
 
 fn main() {
@@ -98,6 +100,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         baseline: None,
         rounds: 1,
         check_data: false,
+        writemap: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -124,6 +127,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--baseline" => o.baseline = Some(PathBuf::from(val()?)),
             "--rounds" => o.rounds = num(val()?)?.max(1),
             "--check-data" => o.check_data = true,
+            "--writemap" => o.writemap = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -245,6 +249,14 @@ fn driver(o: &Options) {
                         c
                     }
                 };
+                // Set or clear it for every worker, so the shell's value
+                // does not leak in (a `--baseline` wrapper script can still
+                // set it for its own side).
+                if o.writemap {
+                    cmd.env(workloads::WRITEMAP_VAR, "1");
+                } else {
+                    cmd.env_remove(workloads::WRITEMAP_VAR);
+                }
                 eprintln!("lmdb-bench: {group} ({side}) ...");
                 let out = cmd
                     .args(&args)
@@ -420,5 +432,8 @@ fn print_machine_info(o: &Options) {
     println!("* rustc: {}", env!("LMDB_BENCH_RUSTC_VERSION"));
     println!("* cc: {}", env!("LMDB_BENCH_CC_VERSION"));
     println!("* environments in: {}", o.dir.display());
+    if o.writemap {
+        println!("* MDB_WRITEMAP: on, both sides");
+    }
     println!();
 }
