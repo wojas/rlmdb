@@ -1319,8 +1319,9 @@ pub fn concurrent_writers_readers(pair: Pair) -> Result<()> {
 
 /// `MDB_WRITEMAP`: both peers write through their maps. The writer fills
 /// a database with the flag (which extends the data file to the map
-/// size), a reader of the other peer pins that snapshot, then writer loops
-/// of both peers with the flag run at the same time, next to reader loops
+/// size, except for 1.0 files on Windows), a reader of the other peer
+/// pins that snapshot, then writer loops of both peers with the flag run
+/// at the same time, next to reader loops
 /// of all three peers; the pinned snapshot still holds the old data (no
 /// page it reaches was written through either map), the loops counted
 /// every commit, and the free list accounts for every page. On OpenBSD,
@@ -1342,11 +1343,17 @@ pub fn write_map_writers(pair: Pair) -> Result<()> {
     let wm = ["--writemap"];
     let old = DataSet::new("data", pair.scaled(1500), 5);
     old.fill(pair.writer, &env, &wm)?;
-    let len = std::fs::metadata(env.data_file())?.len();
-    ensure!(
-        len >= MAP,
-        "data file is {len} bytes after a write with MDB_WRITEMAP, the map {MAP}"
-    );
+    // The flag sets the data file to the map size on Unix, and for 0.9
+    // files on Windows (where C 0.9 does so also without the flag). A 1.0
+    // file on Windows grows with the pages written, as with C 1.0's
+    // reserved section.
+    if !cfg!(windows) || pair.format == Format::V09 {
+        let len = std::fs::metadata(env.data_file())?.len();
+        ensure!(
+            len >= MAP,
+            "data file is {len} bytes after a write with MDB_WRITEMAP, the map {MAP}"
+        );
+    }
     let mut holder = pair
         .reader
         .on("hold-reader", &env)
