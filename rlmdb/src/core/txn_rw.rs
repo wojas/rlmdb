@@ -1063,10 +1063,13 @@ impl<'env> RwTxn<'env> {
                 | CursorOp::PrevDup
                 | CursorOp::PrevNoDup
         ) {
-            // A step within the leaf, the common case of a scan, without
-            // building read cursors for the whole stack. The checks of
-            // `check_cursor_db`, on the view it reads, which the step then
-            // uses (copying it out of the table costs as much as the step).
+            // Try the step in place first. It is the common case of a
+            // scan, and it builds no read cursors for the whole stack.
+            //
+            // The check below is the one `check_cursor_db` makes. It is
+            // made here on the borrowed table entry, because the step
+            // uses that entry too. Copying the entry out of the table
+            // would cost as much as the step itself.
             let dbi = self.cur(CRef::main(slot)).dbi;
             let dbs = self.core.dbs.borrow();
             let e = &dbs[dbi];
@@ -1087,8 +1090,8 @@ impl<'env> RwTxn<'env> {
         cursor_get_general(&self.core, &mut self.w.cursors, slot, key, data, op)
     }
 
-    /// [`RwTxn::cursor_get`] without its step in place, for the tests to
-    /// compare with: the same checks, then always the general path.
+    /// [`RwTxn::cursor_get`] without its step in place: the same checks,
+    /// then always the general path. The tests compare the two.
     #[cfg(test)]
     pub(crate) fn cursor_get_reference(
         &mut self,
@@ -1330,8 +1333,9 @@ impl Transaction for RwTxn<'_> {
 
 #[cfg(test)]
 thread_local! {
-    /// Steps [`RwTxn::cursor_get`] took in place on this thread (for the
-    /// tests to see that they exercise them).
+    /// How many steps [`RwTxn::cursor_get`] took in place on this thread.
+    /// The tests use it to see that they really exercise the step in
+    /// place.
     static FAST_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -1341,11 +1345,13 @@ pub(crate) fn fast_steps() -> u64 {
     FAST_STEPS.with(|n| n.get())
 }
 
-/// The general path of [`RwTxn::cursor_get`], after its checks: run `op`
-/// on read cursors built from the state of the cursor in `slot` of `arena`
-/// (and its sub-cursor), then store their state back. A function of the
-/// transaction's parts, as `step_in_place`, so that the caller can try that
-/// first.
+/// The general path of [`RwTxn::cursor_get`], after its checks.
+///
+/// Builds read cursors from the state of the cursor in `slot` of `arena`
+/// and of its sub-cursor, runs `op` on them, and stores their state back.
+///
+/// This is a function over the transaction's parts, like `step_in_place`,
+/// so that the caller can try `step_in_place` first.
 fn cursor_get_general<'t>(
     core: &'t TxnCore<'_>,
     arena: &mut Arena,

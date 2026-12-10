@@ -282,7 +282,8 @@ pub unsafe extern "C" fn mdb_cursor_get(
                 (got, writes_key(op, || was_init, || rc.current_has_dups()))
             }
             CursorAccess::Write(w, id) => {
-                // Only MDB_PREV_MULTIPLE asks (see `writes_key`).
+                // Only MDB_PREV_MULTIPLE uses the answer (see `writes_key`),
+                // so the lookup is skipped for every other operation.
                 let was_init =
                     op == CursorOp::PrevMultiple && w.cursor_is_initialized(id).unwrap_or(false);
                 let got = w.cursor_get(id, key_in, data_in, op).map(raw_entry);

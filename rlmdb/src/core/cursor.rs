@@ -697,8 +697,9 @@ pub(crate) fn xcursor_init1<'t, const N: usize>(
     Ok(())
 }
 
-/// The record `mdb_xcursor_init1` makes for the duplicates on sub-page
-/// `fp` of a tree with flags `parent_flags` (`mx_db`).
+/// The record that `mdb_xcursor_init1` makes for the duplicates on a
+/// sub-page (`mx_db`). `fp` is the sub-page, and `parent_flags` are the
+/// flags of the tree it belongs to.
 #[inline]
 fn subpage_db(parent_flags: u16, fp: PageRef<'_>) -> Db {
     let mut db = Db {
@@ -722,9 +723,12 @@ fn subpage_db(parent_flags: u16, fp: PageRef<'_>) -> Db {
     db
 }
 
-/// The duplicate order `mdb_xcursor_init1` leaves for a sub-cursor whose
-/// order was `cmp` and whose record is now `db`: `#if UINT_MAX < SIZE_MAX`,
-/// 8-byte integer duplicates are size_t's.
+/// The order of duplicates that `mdb_xcursor_init1` leaves in a
+/// sub-cursor. `cmp` is the order the sub-cursor had, and `db` is its new
+/// record.
+///
+/// The order changes in one case: 8-byte integer duplicates are compared
+/// as `size_t` values. C does this under `#if UINT_MAX < SIZE_MAX`.
 #[inline]
 fn dup_order(cmp: Comparator, db: &Db) -> Comparator {
     if cmp.is_int() && db.pad == 8 {
@@ -995,14 +999,17 @@ pub(crate) fn next_in_page<'t, const N: usize>(mc: &mut Cursor<'t, N>) -> Option
     per_format!(mc.format, |l| step_in_leaf(mc, true, l))
 }
 
-/// [`next_in_page`] (`forward`) or [`prev_in_page`] for a cursor that is
-/// known only by its top page `mp`, its index `ki` there, its flags and
-/// its tree's record `db` (key order `cmp`): the step a write cursor takes
-/// on its leaf without building a read cursor for its whole stack (see
-/// `RwTxn::step_in_place`). The step reads nothing but the top page, so a
-/// one-level cursor over that page gives the same answer as the full
-/// one. Returns the item and the new index, or `None` (then the general
-/// path does the step).
+/// [`next_in_page`] (`forward`) or [`prev_in_page`] for a cursor of which
+/// only the top level is known: its top page `mp`, its index `ki` on that
+/// page, its flags, and the record `db` and key order `cmp` of its tree.
+///
+/// A write cursor takes this step on its leaf without building a read
+/// cursor for its whole stack (see `step_in_place` in `wcursor`). The
+/// step reads nothing but the top page, so a one-level cursor over that
+/// page gives the same answer as the full cursor.
+///
+/// Returns the item and the new index. Returns `None` if the step cannot
+/// be made within the page. The general path then does it.
 #[inline]
 pub(crate) fn step_on_page<'t>(
     mp: PageRef<'t>,
@@ -1024,15 +1031,21 @@ pub(crate) fn step_on_page<'t>(
     Some((kv, mc.ki[0]))
 }
 
-/// The move of [`step_on_page`] for the main cursor of a `MDB_DUPSORT`
-/// tree, which [`step_in_leaf`] leaves to the general path: the neighbour
-/// of item `ki` on leaf `mp` (`forward`: the next item, else the previous
-/// one) and its index, if it is an item with a single data item in the
-/// page; `None` otherwise (an item with duplicates, whose sub-cursor the
-/// general path sets up, data on overflow pages, the end of the page).
-/// The caller has checked what [`step_in_leaf`] checks of the cursor's
-/// flags. What `cursor_next` / `cursor_prev` then read at the new position
-/// ([`read_position`]) is what this returns.
+/// The neighbour of item `ki` on leaf `mp`, for the main cursor of a
+/// `MDB_DUPSORT` tree: the next item with `forward`, else the previous
+/// one. Returns the neighbour and its index, if the neighbour has a
+/// single data item that is stored in the page.
+///
+/// Returns `None` in every other case: the neighbour has duplicates, its
+/// data is on overflow pages, or the page ends. The general path then
+/// does the step, and sets up the sub-cursor where needed.
+///
+/// [`step_on_page`] cannot make this move, because [`step_in_leaf`]
+/// leaves trees with duplicates to the general path. The caller must have
+/// checked what [`step_in_leaf`] checks of the cursor's flags.
+///
+/// The result is what `cursor_next` and `cursor_prev` read at the new
+/// position through [`read_position`].
 #[inline]
 pub(crate) fn single_neighbour_on_page<'t>(
     mp: PageRef<'t>,
@@ -1055,17 +1068,25 @@ pub(crate) fn single_neighbour_on_page<'t>(
     Some((kv, ki as u16))
 }
 
-/// What a step of the main cursor of a `MDB_DUPSORT` tree onto `node`, a
-/// key whose duplicates are on a sub-page, does to the sub-cursor and
-/// returns, for the write cursor's step in place (`step_in_place`):
-/// [`read_position`] there runs `mdb_xcursor_init1` and then
-/// `cursor_first` (`forward`) or `cursor_last` on the sub-page, which read
-/// nothing but the sub-page. The tree has flags `parent_flags`, the
-/// sub-cursor's order was `cmp`. Returns the sub-cursor's new record, its
-/// order, its index and flags on the sub-page, and the duplicate there; or
-/// `None` if `node` holds no sub-page or the general path would not
-/// return a duplicate from it in place (an empty sub-page, a node on it
-/// that is not a plain duplicate): then the general path does the step.
+/// What a step of the main cursor onto `node` does to the sub-cursor, in
+/// a `MDB_DUPSORT` tree, when `node` is a key whose duplicates are on a
+/// sub-page. Used by the write cursor's step in place (`step_in_place` in
+/// `wcursor`).
+///
+/// On the general path, [`read_position`] runs `mdb_xcursor_init1` and
+/// then `cursor_first` (`forward`) or `cursor_last` on the sub-page. These
+/// read nothing but the sub-page, so the result can be computed here from
+/// the node alone.
+///
+/// `parent_flags` are the flags of the tree, and `cmp` is the order the
+/// sub-cursor had.
+///
+/// Returns the sub-cursor's new record, its order, its index and flags on
+/// the sub-page, and the duplicate at that index.
+///
+/// Returns `None` when the general path has to do the step: `node` holds
+/// no sub-page, the sub-page is empty, or the node at the index is not a
+/// plain duplicate.
 #[inline]
 pub(crate) fn enter_subpage<'t>(
     node: NodeRef<'t>,
