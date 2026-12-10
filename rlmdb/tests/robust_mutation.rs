@@ -1697,3 +1697,113 @@ fn robust_huge_overflow_refs_v10() {
         let _ = txn.commit();
     }
 }
+
+/// A write transaction refuses a page whose header names another page
+/// number (`mp_pgno`), with `MDB_CORRUPTED` (KNOWN_C_BUGS.md row 79).
+///
+/// A write cursor takes a page's number from its header. Without the
+/// check it would copy and free the page the header names, not the page
+/// the tree references. Read transactions do not use the header's number
+/// and still read every key.
+///
+/// The test damages one leaf, which gets its sibling's number. In a
+/// separate run it damages the root branch page. Both formats.
+#[test]
+fn robust_page_header_names_another_page() {
+    for format in [rlmdb::Format::V09, rlmdb::Format::V10] {
+        let src = common::tempdir();
+        let items: Vec<(Vec<u8>, Vec<u8>)> = (0..1000u32)
+            .map(|i| (format!("key{i:06}").into_bytes(), vec![i as u8; 100]))
+            .collect();
+        {
+            let mut b = Environment::builder();
+            b.map_size(16 << 20).flags(EnvironmentFlags::NO_SYNC);
+            if format == rlmdb::Format::V10 {
+                b.format(format).page_size(4096);
+            }
+            let env = b.open(src.path()).unwrap();
+            let mut txn = env.begin_rw_txn().unwrap();
+            for (k, v) in &items {
+                txn.put(Dbi::MAIN, k, v, WriteFlags::empty()).unwrap();
+            }
+            txn.commit().unwrap();
+        }
+        let data = std::fs::read(src.path().join("data.mdb")).unwrap();
+        let img = Img::new(data.clone());
+        // The main DB's root (`mm_dbs[MAIN_DBI].md_root`, at 112 in
+        // `MDB_meta`) of the newer meta page (`mm_txnid` at 128).
+        let meta_u64 = |m: usize, off: usize| {
+            let o = m * img.ps + img.hdr + off;
+            u64::from_ne_bytes(img.buf[o..o + 8].try_into().unwrap())
+        };
+        let m = usize::from(meta_u64(1, 128) > meta_u64(0, 128));
+        let root = meta_u64(m, 112) as usize;
+        assert!(
+            img.flags(root) & P_BRANCH != 0,
+            "{format:?}: root is not a branch"
+        );
+        let child = |n: usize| {
+            u64::from(img.get16(n + NODE_LO).unwrap())
+                | u64::from(img.get16(n + NODE_HI).unwrap()) << 16
+                | u64::from(img.get16(n + 4).unwrap()) << 32
+        };
+        let kids = img.nodes(root);
+        assert!(kids.len() >= 3, "{format:?}: too few leaves");
+        let leaf = child(kids[1]) as usize;
+        let sibling = child(kids[2]);
+        assert!(img.flags(leaf) & P_LEAF != 0);
+        // A key on that leaf: the key of its first node.
+        let first = img.nodes(leaf)[0];
+        let ks = img.get16(first + 6).unwrap() as usize;
+        let leaf_key = img.buf[first + 8..first + 8 + ks].to_vec();
+
+        for (what, page, value) in [("leaf", leaf, sibling), ("root", root, sibling)] {
+            let mut img = Img::new(data.clone());
+            img.put64(page * img.ps, value);
+            let dir = common::tempdir();
+            std::fs::write(dir.path().join("data.mdb"), &img.buf).unwrap();
+            let env = Environment::builder()
+                .map_size(16 << 20)
+                .flags(EnvironmentFlags::NO_SYNC)
+                .open(dir.path())
+                .unwrap();
+            assert_eq!(env.format(), format);
+            let mut txn = env.begin_rw_txn().unwrap();
+            match txn.put(Dbi::MAIN, &leaf_key, b"new", WriteFlags::empty()) {
+                Err(rlmdb::Error::Mdb(rlmdb::MdbError::Corrupted)) => {}
+                r => panic!("{format:?} {what}: put gave {r:?}, not MDB_CORRUPTED"),
+            }
+            // The failed put leaves the transaction unusable.
+            let r = txn.commit();
+            assert!(
+                r.is_err(),
+                "{format:?} {what}: commit after the error: {r:?}"
+            );
+            let mut txn = env.begin_rw_txn().unwrap();
+            match txn.del(Dbi::MAIN, &leaf_key, None) {
+                Err(rlmdb::Error::Mdb(rlmdb::MdbError::Corrupted)) => {}
+                r => panic!("{format:?} {what}: del gave {r:?}, not MDB_CORRUPTED"),
+            }
+            // A failed delete leaves the transaction usable (as in C); its
+            // commit changes nothing.
+            txn.commit().unwrap();
+            let txn = env.begin_ro_txn().unwrap();
+            for (k, v) in &items {
+                assert_eq!(
+                    txn.get(Dbi::MAIN, k).unwrap(),
+                    Some(&v[..]),
+                    "{format:?} {what}: key {}",
+                    String::from_utf8_lossy(k)
+                );
+            }
+            let mut c = txn.cursor(Dbi::MAIN).unwrap();
+            let mut n = 0;
+            let mut op = CursorOp::First;
+            while c.get(None, None, op).unwrap().is_some() {
+                n += 1;
+                op = CursorOp::Next;
+            }
+            assert_eq!(n, items.len(), "{format:?} {what}");
+        }
+    }
+}
