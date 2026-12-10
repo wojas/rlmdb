@@ -131,7 +131,9 @@ On Windows the types and texts follow C LMDB's `_WIN32` build:
 `mdb_mode_t` is `int` with MSVC and MinGW's 16-bit `mode_t` (ignored, as in
 C), paths are UTF-8, and errors that come from the system are `GetLastError`
 codes whose `mdb_strerror` text is the system's message (the C runtime's
-`strerror` for the `errno` values LMDB uses itself); each such text is kept
+`strerror` for the `errno` values LMDB uses itself; the Unix texts for
+the `errno` values only rlmdb returns, `ENOTSUP`, `EPERM` and `EDEADLK`,
+see "Thread rule"); each such text is kept
 for the life of the process, where C returns a buffer on its stack. The
 upstream `mtest*.c` and tools build unchanged with MinGW's `gcc`; MSVC has
 no `<unistd.h>` (`getopt`, and `ssize_t`, which `mdb_stat.c` uses), so the
@@ -230,7 +232,7 @@ open), the result is `EINVAL`. The functions rlmdb does not implement
 | `mdb_env_set_pagesize` | Implemented (as `rlmdb_env_set_pagesize`) | `EINVAL` for NULL, after the open, outside 256 .. 65536 or not a power of two (C 1.0's checks); applies to a new 1.0 environment; an LMDB 0.9 one cannot take a page size (`EINVAL` from `mdb_env_open`). |
 | `mdb_txn_flags` | Implemented | `MDB_RDONLY` or 0 in `*flags`; `EINVAL` for NULL (also NULL `flags`, where C crashes). |
 | `mdb_cursor_is_db` | Implemented | 1 if the cursor is on the record of a named database (`F_SUBDATA` without `F_DUPDATA`), else 0, also for NULL and for a cursor whose transaction cannot be used. Where C reads a node the cursor is still on after `MDB_NOTFOUND` (past either end, a failed `MDB_SET`), so does rlmdb. |
-| `mdb_txn_prepare` | Implemented (two-phase commit, `rlmdb::RwTxn::prepare`), both formats | As C 1.0: writes and syncs everything but the meta page and keeps the writer lock; the transaction's cursors are closed; then every call that checks `MDB_TXN_BLOCKED` returns `MDB_BAD_TXN` after its handle checks (`mdb_get`, `mdb_put`, `mdb_del`, `mdb_drop`, `mdb_cursor_open`, `mdb_dbi_open`, `mdb_stat`, a child's `mdb_txn_begin`), `mdb_dbi_flags`, `mdb_set_compare`, `mdb_set_dupsort`, `mdb_cmp`, `mdb_dcmp`, `mdb_txn_id`, `mdb_txn_flags` work, a second prepare returns `MDB_TXN_PENDING`, and `mdb_txn_commit` (the meta page) or `mdb_txn_abort` end it. An active child is committed first; a read-only or nested transaction is committed (and freed); a transaction with nothing to write ends at once as an empty commit (the writer lock is released). `EINVAL` for NULL (C crashes). Differences below. |
+| `mdb_txn_prepare` | Implemented (two-phase commit, `rlmdb::RwTxn::prepare`), both formats | As C 1.0: writes and syncs everything but the meta page and keeps the writer lock; the transaction's cursors are closed; then every call that checks `MDB_TXN_BLOCKED` returns `MDB_BAD_TXN` after its handle checks (`mdb_get`, `mdb_put`, `mdb_del`, `mdb_drop`, `mdb_cursor_open`, `mdb_dbi_open`, `mdb_stat`, a child's `mdb_txn_begin`), `mdb_dbi_flags`, `mdb_set_compare`, `mdb_set_dupsort`, `mdb_cmp`, `mdb_dcmp`, `mdb_txn_id`, `mdb_txn_flags` work, a second prepare returns `MDB_TXN_PENDING`, and `mdb_txn_commit` (the meta page) or `mdb_txn_abort` end it. An active child is committed first; a read-only or nested transaction is committed (and freed); a transaction with nothing to write ends at once as an empty commit (the writer lock is released). `EINVAL` for NULL (C crashes); `EPERM` on another thread than the transaction's where its writer lock belongs to that thread, and the transaction stays open for its own thread (see "Thread rule"). Differences below. |
 | `mdb_env_rollback` | Implemented (two-phase commit, `rlmdb::Environment::rollback`), both formats | As C 1.0: under the writer lock, `MDB_CANT_ROLLBACK` unless `txnid` is the newest snapshot and a previous one exists; else the newest meta page is overwritten with C 1.0's bytes (no snapshot: zero records but the page size and flags, `mm_last_pg` 2^64-1, `mm_txnid` `txnid & 1`), synced per `MDB_NOSYNC`/`MDB_NOMETASYNC`, and the previous snapshot is current (`mti_txnid`). Also `MDB_CANT_ROLLBACK` if the previous meta page is not a snapshot or a reader uses `txnid`, and `EACCES` for a read-only environment (differences below). `EINVAL` for NULL or an environment that is not open (C crashes). With `MDB_PREVSNAPSHOT` (before the first commit, `mdb_env_info` reports the previous snapshot, so the txnid to roll back is that plus one) the rollback then ends the flag, which C keeps (row 71). |
 | `mdb_env_set_encrypt` | Not implemented | `EINVAL` if `env`, `func` or `key` is NULL or the environment is open (C 1.0's checks), else `ENOTSUP`; the environment stays plain. |
 | `mdb_env_set_checksum` | Not implemented | `EINVAL` if `env` or `func` is NULL, `size` is 0 or the environment is open (C 1.0's checks), else `ENOTSUP`. |
@@ -527,13 +529,57 @@ same return codes:
   are closed when it ends.
 
 **Thread rule.** A write transaction must be committed or aborted on the
-thread that began it, as in C: it holds the writer lock, which on Linux is
-a process-shared robust pthread mutex owned by the locking thread (on macOS
-a POSIX semaphore). Other threads beginning a write transaction wait for
-it; a second `mdb_txn_begin` for writing on the same thread deadlocks, as
-in C (with `MDB_NOLOCK` also in another handle of the same environment,
-whose writers share the lock). Read transactions are not bound to a thread
-(below).
+thread that began it, as in C: it holds the writer lock, which on Linux,
+FreeBSD and illumos is a process-shared robust pthread mutex and on
+Windows a named mutex, both owned by the locking thread (on Apple's
+systems and the other BSDs a semaphore, on Android a plain mutex that
+any thread may unlock). Other threads beginning a write transaction wait for it. In
+between, other threads may use it one at a time (`mdb_put`, `mdb_get`,
+cursors), as in C. Two mistakes that make C wait for ever are refused
+instead; the library looks at the thread only when a top-level write
+transaction begins and when it ends:
+
+* `mdb_txn_begin` for writing (no parent) on a thread that has a write
+  transaction of the same handle open returns `EDEADLK`. C waits for
+  ever; with `MDB_NOLOCK` it returns the open transaction's handle again.
+  Read-only and nested transactions begin as before. Two `MDB_NOLOCK`
+  handles of one file share the writer lock: a write transaction in each
+  on one thread still waits for ever.
+* Where the writer lock belongs to a thread (Linux, FreeBSD, Windows) and
+  the environment has a lock file, only the thread that began a
+  top-level write transaction can release its lock. C ends such a
+  transaction on any thread, but the lock stays held, and the next
+  writer of any process waits for ever. On another thread:
+  * `mdb_txn_commit` returns `EPERM` and ends the transaction without
+    committing it, as every failed commit does: the changes are
+    discarded, the handle and its cursors are freed (`lmdb.h`: "The
+    transaction handle is freed"; programs forget it whatever the commit
+    returned). The writer lock stays held by the thread that began the
+    transaction, as in C. That thread's next write transaction in the
+    same handle gets `EDEADLK` (above) instead of waiting for ever;
+    other threads, other handles and other processes wait for the lock,
+    as in C, until that thread exits: then the lock reports its dead
+    owner, and the next writer takes it over.
+  * `mdb_txn_prepare` returns `EPERM` and changes nothing: the
+    transaction stays open for its own thread. (After a failed prepare,
+    C keeps the handle for the `mdb_txn_commit` or `mdb_txn_abort` that
+    follows.)
+  * `mdb_txn_abort` cannot return an error: the process aborts with
+    `lmdb: mdb_txn_abort called on another thread than the one that began
+    the write transaction (only that thread can release its writer lock);
+    aborting`.
+
+  On Apple's systems, Android, the other BSDs and with `MDB_NOLOCK`,
+  another thread may end
+  the transaction, as in C. Nested transactions hold no lock of their own
+  and end on any thread.
+
+The two codes are named constants in `src/txn.rs`
+(`WRITE_TXN_OPEN_ON_THIS_THREAD`, `WRITE_TXN_OF_OTHER_THREAD`). On Windows
+`mdb_strerror` gives them the texts they have on Unix ("Resource deadlock
+avoided", "Operation not permitted"), also for the system's error codes
+with the same numbers, 36 and 1, whose own messages it gave before. Read
+transactions are not bound to a thread (below).
 
 ## Differences from C LMDB 0.9.37
 
@@ -549,7 +595,7 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | `mdb_strerror` of LMDB 1.0's codes (-30779 .. -30769) | "Invalid error code". | 1.0's messages. |
 | `mdb_env_set_maxdbs` with more than 1,048,576 | Taken; the environment breaks above about 35 million databases (`KNOWN_C_BUGS.md` row 54). | `EINVAL` (`MAX_DBS_LIMIT` in `rlmdb::consts`; every transaction allocates a slot per database). |
 | `mdb_env_set_maxreaders` with more than 1,048,576 | Taken; a new lock file holds 64 bytes per slot, 256 GiB at `(unsigned)-1` (`KNOWN_C_BUGS.md` row 60). | `EINVAL` (`MAX_READERS_LIMIT` in `rlmdb::consts`; 64 MiB of lock file at the limit). An existing lock file with a larger table is attached to with its size, as in C. |
-| Threads | Without `MDB_NOTLS` a thread may hold one read transaction at a time (`MDB_BAD_RSLOT` otherwise) and a read transaction is tied to its thread. | Always behaves like `MDB_NOTLS`: any number of read transactions per thread, usable from any thread (one at a time). `MDB_NOTLS` is accepted. A superset of C. |
+| Threads | Without `MDB_NOTLS` a thread may hold one read transaction at a time (`MDB_BAD_RSLOT` otherwise) and a read transaction is tied to its thread. | Always behaves like `MDB_NOTLS`: any number of read transactions per thread. A read transaction and its cursors may be used from any thread, one call at a time: handed from one thread to the next, or with the program's own lock around the calls. Calls at the same moment are not supported (see "Undefined behaviour that remains"). `MDB_NOTLS` is accepted. A superset of C. |
 | Opening one environment twice in a process | Allowed but unsafe (setting the lock file up again re-initialises the reader table under the first handle's readers; closing one handle drops the other's locks). | `mdb_env_open` fails with `EBUSY`, also under another name (a symlink, hard links of its files, a bind mount) and before it touches the lock file, except under `MDB_NOLOCK`, where handles share one in-process reader table and writer lock (see "Several handles and `dlopen`"). |
 | Read transactions with `MDB_NOLOCK` | Not tracked: a write transaction of the same process reuses pages a live read transaction still reads (`lmdb.h` asks the caller to prevent that), and writers of different handles are not serialised. | Tracked in memory (`../KNOWN_C_BUGS.md` row 35), in one table for all `MDB_NOLOCK` handles of the environment in the process, which also share a writer lock: writers of the process never reuse pages its readers read. `mdb_env_info` (`me_numreaders` 0), `mdb_reader_list` (`(no reader locks)`) and `mdb_reader_check` (none cleared) report what C reports. Other processes remain the caller's job, as in C. |
 | `MDB_PREVSNAPSHOT` (LMDB 1.0's, see "Data-file formats") | 0.9: unknown, `EINVAL`. C 1.0: the first commit after the open publishes the older meta page's txnid in the lock file, so the commit is invisible and the next one overwrites it (`../KNOWN_C_BUGS.md` row 67); a read-only handle next to other processes publishes it there too, and their next commit overwrites the latest one (row 68); a plain copy keeps the latest commit's meta page but not its pages (row 69); a handle that closes holding the exclusive lock (read-only, or a writer without a commit) leaves the older txnid to the processes that waited, whose next commit overwrites the latest one (row 70); `mdb_env_rollback` while the flag lasts keeps the flag, which then picks the page the rollback wrote: `mdb_env_info` and `mdb_env_stat` report txnid 0 and an empty main DB until the next commit, and without a lock file its transactions read that page (C 1.0's read aborts on an assertion) (row 71). Two `MDB_NOLOCK` handles of one file may use it, uncoordinated. | For both formats. The commit's txnid stays published; a read-only handle next to other processes copies the older meta page holding the writer mutex for a moment and pins it in its reader slot, leaving `mti_txnid` alone; a plain copy is a copy of the previous snapshot; a handle that closes holding the exclusive lock publishes the newest txnid first; `mdb_env_rollback` while the flag lasts is C's, then ends the flag (the data file and `mti_txnid` are C's; the handle reports the snapshot that is now the newest). An `MDB_NOLOCK` handle with the flag has the file to itself in the process until its first commit (until it is closed, read-only): `EBUSY` for its open while the process has the file open, and for other opens meanwhile. |
@@ -557,15 +603,16 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | `MDB_FIXEDMAP`, `MDB_MAPASYNC`, `MDB_NOMEMINIT` | Honoured. | Accepted and ignored (`mdb_env_get_flags` reports them). A new environment records map address 0 (`KNOWN_C_BUGS.md` row 9); a C-created `MDB_FIXEDMAP` environment's recorded address is reported by `mdb_env_info`. |
 | Handles of existing databases opened in a transaction | Visible to other transactions only after that transaction commits; closed if it aborts (read or write transaction). | Published at once and kept after commit or abort. Handles of databases *created* by a write transaction follow C (published at commit, closed on abort). |
 | A parent transaction while its nested child is active | Most functions return `MDB_BAD_TXN`, but some check the DBI first (`EINVAL` for a bad one) and `mdb_dbi_flags`, `mdb_cmp`, `mdb_dcmp` still work. | Every function on the parent returns `MDB_BAD_TXN` (`mdb_txn_id`, `mdb_txn_env` work). |
+| `mdb_txn_begin` with a parent of another environment | Begins a child that takes its records, pages and writer state from the parent and its limits from the other environment. | `EINVAL`. |
 | `MDB_MULTIPLE` that fails after storing some items | `data[1].mv_size` = items stored, `data[0].mv_data` advanced to the failing one. | `data[1].mv_size` = 0, `data[0].mv_data` unchanged. Failures there leave the transaction unusable anyway. |
 | Keys and data that point into the transaction's own dirty pages | Read while the page is being changed (works in common cases, garbage or use-after-free in others). | Keys (up to the environment's maximum key size) and data up to 16 KiB, and `MDB_MULTIPLE` arrays up to 32 KiB (what `MDB_GET_MULTIPLE` returns), are copied before the write, so they are always read intact; in an LMDB 1.0 environment with 64 KiB pages the data limits are 32 and 64 KiB (half a page, a page). Names given to `mdb_dbi_open` in a write transaction are copied too (a 1.0 key of the main DB ends with the name's NUL). Larger data must not point into the transaction's pages (see "Undefined behaviour" below). |
-| A C comparison function that calls back into the library with the transaction being written | Reads inconsistent state. | `EINVAL`. |
-| A C comparison function that frees a handle the running operation uses (`mdb_txn_abort`/`mdb_txn_commit` of its transaction or an ancestor, `mdb_cursor_close` of the cursor) | Use after free. | The process aborts with a message (`lmdb: ... called on a handle that is in use`). `mdb_txn_reset` there does nothing, `mdb_txn_renew` returns `EINVAL`. |
+| A C comparison function that calls back into the library with the transaction being written (also the main database's, which `mdb_txn_commit` calls for the records of named databases) | Reads inconsistent state. | Mostly `EINVAL`, but not for every call: comparison functions must not call the library (see "Undefined behaviour that remains"). |
+| A C comparison function that frees a handle the running operation uses (`mdb_txn_abort`/`mdb_txn_commit` of its transaction or an ancestor, `mdb_cursor_close` of the cursor) | Use after free. | For these calls the process aborts with a message (`lmdb: <function> called on a handle that is in use (by another thread, or by the operation whose callback made this call); aborting`). `mdb_txn_reset` there does nothing, `mdb_txn_renew` returns `EINVAL`. This is a safety net, not a promise for every call (see "Undefined behaviour that remains"). |
 | A callback that throws a C++ exception (comparison functions, the `mdb_reader_list` message function) | Unwinds through the library's C frames, leaving locks held and state half-changed. | The process aborts where the library called the callback, before any frame is unwound (the callback types are `extern "C-unwind"`, every call of one is wrapped in `catch_unwind`, `src/callback.rs`): after a Rust panic with `rlmdb: <callback> unwound into the library; aborting`, for a C++ exception with std's `Rust cannot catch foreign exceptions`. |
 | `mdb_set_compare` / `mdb_set_dupsort` with NULL | Stores NULL, crashes on the next comparison. | Restores the default order. At most 64 distinct comparison functions per process (`ENOMEM` beyond). |
 | `mdb_dbi_open(txn, NULL, flags)` in a read transaction | ORs `flags` into the transaction's copy of the main DB record and resets a custom comparator of the main DB. | Ignores `flags`; keeps the comparator. |
 | `mdb_cmp` / `mdb_dcmp` | Return the comparator's raw value. | Built-in orders return exactly -1, 0 or 1 (C functions installed by the program are called directly). Return 0 for invalid arguments. |
-| Cursor of a reset transaction after `mdb_txn_renew` without `mdb_cursor_renew` | Keeps stale page pointers (undefined). | Starts over unpositioned. |
+| Using a cursor of a reset read transaction (other than `mdb_cursor_renew`/`mdb_cursor_close`, the only uses `lmdb.h` allows) | `MDB_BAD_TXN` (`mdb_cursor_put`: `EACCES`); after `mdb_txn_renew` no error, the cursor searches from a page of the old snapshot (undefined). `mdb_cursor_txn` returns the transaction. | The reset detaches the cursor: `EINVAL`, also after `mdb_txn_renew`, until `mdb_cursor_renew`; `mdb_cursor_txn` returns NULL, `mdb_cursor_dbi` the database handle. No state is shared between the cursor and the transaction afterwards, so one thread may renew it onto another transaction while another thread renews or resets the old one. |
 | Using a cursor after its read transaction was committed or aborted (other than `mdb_cursor_renew`/`mdb_cursor_close`) | Use after free. | `EINVAL`; `mdb_cursor_txn` returns NULL. |
 | `mdb_txn_commit` or `mdb_txn_abort` after an `mdb_txn_prepare` that ended the transaction (it had nothing to write, or the prepare failed) | Frees the environment's preallocated write transaction: the next `mdb_txn_begin` uses freed memory, `mdb_env_close` frees it twice; `mdb_txn_commit` returns `MDB_BAD_TXN` (`../KNOWN_C_BUGS.md` row 61). | Frees the handle. `mdb_txn_commit` returns 0 after an empty prepare (nothing was to be written), `MDB_BAD_TXN` after a failed one (as C). A second `mdb_txn_prepare` returns `MDB_BAD_TXN`, as C's. |
 | Cursors of a transaction after `mdb_txn_prepare` | Freed (use after free). | `EINVAL` (`mdb_cursor_renew` too); `mdb_cursor_close` frees them; the transaction's end frees those still open. |
@@ -578,9 +625,12 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | `mdb_env_incr_loadfd` of a cut or malformed dump, or from an unusable descriptor | Success at a short header read, a read error or an unusable descriptor (half a restore from a pipe that delivers a header in two pieces); loops for ever when the input ends inside a page; overruns its buffer for `mp_pages` 0; writes pages wherever their number says (`../KNOWN_C_BUGS.md` row 66). | `EIO` for an input that ends inside a page, the read error, `MDB_CORRUPTED` for `mp_pages` 0 and for a page past the larger of the map size, the file's size and the map size of the dump's meta pages. |
 | `mdb_env_incr_dumpfd` after an overflow run was freed and partly reused | Steps from header to header through free pages: dumps the old value's bytes as pages (under page numbers the bytes give, which `mdb_env_incr_loadfd` writes there or fails on), steps over live pages under a stale header, or fails: `EFAULT` after part of a stale "run", `SIGBUS` on a page past the file's end, an endless loop for a stale `mp_pages` of 0 (`../KNOWN_C_BUGS.md` row 72). | Looks at every page position: a record only for a page whose header names its own position, with an `mp_txnid` above `txnid` and up to the snapshot's (meta pages too), and a run only if it ends by the snapshot's end and the file's. Every page of the snapshot written since `txnid` is dumped, and C 1.0 loads the dump to the source; no error. Elsewhere C's bytes. A short write of a meta page is retried (C takes it for whole, row 73). |
 | `mdb_env_incr_dump` | Sets `MDB_NOSUBDIR` in the handle's flags for good (`../KNOWN_C_BUGS.md` row 74). | The flags stay as they were; the path names the file. |
+| An `MDB_val` whose size is larger than its buffer, or above `isize::MAX` | A put refuses an empty key, a key above the maximum key size and data above 4 GiB - 1 (`MAXDATASIZE`; with `MDB_DUPSORT` above the maximum key size) with `MDB_BAD_VALSIZE`, after its other checks, without reading the bytes. Elsewhere it reads them. | The same refusals, without reading the bytes, also for a NULL `mv_data`, in the same order with one exception: data above `MAXDATASIZE` with a NULL `mv_data` or a size above `isize::MAX` is refused before the checks of the database handle, the flags and the transaction's state, so a put that is also wrong in one of these ways returns `MDB_BAD_VALSIZE` where C returns `EINVAL` or `MDB_BAD_TXN`. (A transaction with an active child is still refused first.) Data of an `MDB_DUPSORT` database up to half a page is copied before it is refused (see "Keys and data that point into the transaction's own dirty pages"). A size above `isize::MAX`, which no buffer can have, gives `EINVAL` where nothing refuses it (`mdb_get`, `mdb_del`, `mdb_cursor_get`, `mdb_cursor_put` with an `MDB_MULTIPLE` array of more than `isize::MAX` bytes); `mdb_cmp` and `mdb_dcmp` return 0. |
 | NULL handles and outputs where C would crash (`mdb_txn_begin(NULL, …)`, `mdb_dbi_open(…, NULL)`, `mdb_cursor_put(…, NULL data, …)`, `mdb_env_copy2(NULL, …)`, `mdb_cursor_dbi(NULL)`, `mdb_env_stat` before open, …) | Crash. | `EINVAL` (or 0/NULL for functions without an error result). |
 | `mdb_env_open` after a failed open on the same handle | Not allowed (`mdb_env_close` only). | Allowed. |
 | `mdb_env_set_mapsize` on an open environment | No transaction may be active in the process. | Read transactions may be active (they keep their old map); `EINVAL` while a write transaction is active, as in C. |
+| A second write transaction (no parent) on a thread that has one of the handle open | Waits for ever. With `MDB_NOLOCK` starts over in the open transaction's handle and returns it again: the first transaction's changes are lost. | `EDEADLK` (see "Thread rule"). |
+| A top-level write transaction committed or aborted on another thread than the one that began it, with a lock file | Linux, FreeBSD, illumos, Windows: the transaction ends, but the writer lock stays held: the next writer of any process waits for ever. Apple's systems, Android, the other BSDs: works. | Linux, FreeBSD, illumos, Windows: `mdb_txn_commit` returns `EPERM` and ends the transaction without committing it; the lock stays held by its thread, whose next write transaction gets `EDEADLK`. `mdb_txn_prepare` returns `EPERM` and leaves the transaction open for its thread. `mdb_txn_abort` aborts the process with a message (see "Thread rule"). Elsewhere, and with `MDB_NOLOCK`: as C. |
 | A thread that exits with its write transaction still open (a bug in the program) | Linux: the writer mutex reports its dead owner (`EOWNERDEAD`); the next `mdb_txn_begin` for writing in the same process returns `MDB_PANIC` and the environment is unusable, other processes recover and go on. macOS: every writer waits forever (semaphores are not robust). | Every later writer in the same process waits forever, on Linux too (write transactions of one process are also serialised by an in-process lock, which the abandoned transaction still holds). Other processes behave as with C. |
 | `mdb_env_set_assert` | Calls the function on internal assertion failures. | Stored, never called: the Rust core returns errors instead of asserting. |
 | `mdb_set_relfunc` / `mdb_set_relctx` | Stored, never called. | Validated and ignored. |
@@ -598,8 +648,33 @@ the safe Rust core cannot be used to break them:
   of a write transaction after the transaction ended (it is freed with
   it), using a transaction after `mdb_txn_commit`/`mdb_txn_abort`.
 * Using one transaction (or its cursors) from two threads at the same
-  time; ending a write transaction on another thread than the one that
-  began it.
+  time, without a lock of the program around the calls. This holds for
+  read-only transactions too: C LMDB happens to survive plain reads that
+  way, rlmdb returns `EINVAL` from some of the calls and may abort the
+  process. Ending a transaction or closing a cursor while another thread
+  uses it may abort the process with the message `lmdb: <function>
+  called on a handle that is in use (by another thread, …); aborting`.
+  One call at a time, a read transaction may move between threads (see
+  "Threads" in the table above).
+* Ending a write transaction on another thread than the one that began
+  it where the library lets it (macOS, the other BSDs, `MDB_NOLOCK`; see
+  "Thread rule"): it works there as in C, but `lmdb.h` forbids it.
+* A comparison function that calls the library. Most such calls return
+  `EINVAL` or end in the abort with the "handle in use" message (see the
+  table above), but that is not promised for every call: `mdb_dbi_open`
+  can wait for ever when the main database's comparison function calls
+  back into the library, and `mdb_cursor_renew` from a comparison
+  function ends in a Rust panic and an abort.
+* Handles inherited through `fork()` (`lmdb.h`: "Use an MDB_env* in the
+  process which opened it, not after fork()"). A child may close an
+  inherited environment with `mdb_env_close`: as in C, it clears only its
+  own reader slots, so the parent's read transactions keep their
+  snapshots. The child can then open the environment again as its own;
+  without the close, that open returns `EBUSY` (C opens it a second
+  time). Everything else a child does with inherited handles is not
+  supported. In particular, a child that ends or resets an inherited
+  read transaction releases the parent's reader slot, as in C: the
+  parent's snapshot is then no longer protected from writers.
 * A callback that leaves the library with `longjmp` (it skips Rust
   frames).
 * Data larger than 16 KiB (half of 1.0's 64 KiB page in such an
@@ -727,9 +802,9 @@ C library and against the Rust `librlmdb.a`:
   rules (environment outlives transactions, cursors are dropped before
   their read transaction ends, a parent is not used while its child lives).
 * C read-only transactions do not own their cursors; here each transaction
-  keeps a list of the cursors bound to it and drops their Rust state before
-  it resets or ends, leaving the C handles valid for `mdb_cursor_renew` and
-  `mdb_cursor_close`. Cursors of write transactions are the core's tracked
+  keeps a list of the cursors bound to it and detaches them (drops their
+  Rust state and forgets them) before it resets or ends, leaving the C
+  handles valid for `mdb_cursor_renew` and `mdb_cursor_close`. Cursors of write transactions are the core's tracked
   cursor handles (`CursorId`), adjusted by every change in the
   transaction as C adjusts `mt_cursors`; the transaction frees their C
   handles when it ends.
@@ -748,6 +823,7 @@ C library and against the Rust `librlmdb.a`:
 ```sh
 cargo test -p rlmdb-capi                         # macOS / host
 scripts/linux-test.sh test -p rlmdb-capi         # Linux in Docker
+scripts/sanitizer-test.sh                        # Linux in Docker, under ASan and TSan
 WINDOWS_HOST=<ssh host> scripts/windows-test.sh cargo test -p rlmdb-capi
 ```
 
@@ -762,6 +838,14 @@ written for LMDB 0.9, which run against C 0.9 too, are built for
 the 1.0 programs on the 1.0 stub, with `include` alone (`Lib::RustApi`,
 `Lib::Rust10`). `capi_dlopen` and
 `capi_artifacts` load the shared builds instead.
+`scripts/sanitizer-test.sh` runs these tests with the Rust code built
+with AddressSanitizer and then ThreadSanitizer (a pinned nightly
+toolchain, `-Zbuild-std`) in the Linux container, as the nightly CI does:
+the C programs built against the Rust library link the sanitizer's
+runtime (`RLMDB_TEST_SANITIZER`, `tests/common/mod.rs`), and a report
+from any process fails the run. The C code is not instrumented. The
+header of `scripts/linux-test.sh` (`LINUX_TEST_SANITIZER`) says more.
+
 Each test process works in its own directory under `target/tmp/capi/`
 (see `tests/common/mod.rs`): several test runs may share a target directory
 at once (`scripts/linux-test.sh` mounts one Docker volume as `target/` for
@@ -915,6 +999,12 @@ environments.
   C build, the Rust result in the Rust build); `DEVIATION()` marks
   deliberate differences where C would corrupt data (`KNOWN_C_BUGS.md`),
   checked in the Rust build only.
+* `tests/capi_valsize.rs`: `tests/c/capi_valsize.c`, keys and data whose
+  size a put refuses (`MDB_BAD_VALSIZE`), with sizes far beyond their
+  buffer, up to `SIZE_MAX`, and without a buffer, against C LMDB 0.9 and
+  1.0 and the Rust libraries of both formats; a parent transaction with
+  an active child is still refused first, and the transaction stays
+  usable.
 * `tests/capi_nolock.rs`: `tests/c/capi_nolock.c`, read transactions in
   `MDB_NOLOCK` environments against both libraries: a reader holds values
   while commits rewrite every page (C changes them, Rust keeps them), in
@@ -945,6 +1035,37 @@ environments.
   three times and reruns the threads. The same binary runs with the C and
   the Rust shared library; the traces must be identical, and the Rust
   library must stay loaded after `dlclose`.
+* `tests/capi_misuse.rs`: `tests/c/capi_misuse.c`, programs that misuse
+  the API, one case per process, against `librlmdb` on 0.9 and 1.0
+  environments: NULL handles and arguments, an environment used before
+  `mdb_env_open`, read cursors after their transaction ended or was reset,
+  a second `mdb_env_open` of an open environment (`EBUSY`, also on the
+  same handle and after a failed open), `mdb_env_set_mapsize` with an
+  active transaction, closed and reused database handles, `MDB_INTEGERKEY`
+  keys of the wrong size, transactions moved between threads (write
+  transactions ended on the wrong thread, a second one on one thread),
+  threads opening databases at once, and comparison functions that call back
+  into the library (`EINVAL`, or the abort with its message). The table
+  in the test pins rlmdb's result of each case, and C 0.9's where C does
+  not crash (the C build runs those). Cases whose result is undefined
+  today ("Undefined behaviour that remains") and cases that show a known
+  defect are in the program and the table with the reason, but not run;
+  the test's documentation says how to run one by hand.
+* `tests/capi_txn_threads.rs`: the "Thread rule" of write transactions,
+  called from Rust through the library's functions, on 0.9 and 1.0
+  environments, with and without `MDB_NOLOCK`: a second write transaction
+  on one thread (`EDEADLK`; read-only and nested ones begin; another
+  thread waits; a new one after the first ended, also by an
+  `mdb_txn_prepare` with nothing to write), `mdb_txn_commit` and
+  `mdb_txn_prepare` on another thread (else 0): where the lock belongs
+  to the thread, `EPERM`; the commit ends the transaction, also a
+  prepared one or one with a cursor and a child, and the lock stays with
+  the transaction's thread (`EDEADLK` there, another thread waits until
+  that thread exits, then takes the lock over); the prepare leaves the
+  transaction usable on its own thread; nested
+  and read-only transactions ended on another thread, and the codes'
+  `mdb_strerror` texts. `capi_misuse.rs` has `mdb_txn_abort` on the wrong
+  thread.
 * `tests/mtest.rs`: the acceptance tests above.
 * `tests/concurrency.rs`: `tests/c/capi_snapshot.c` holds read transactions
   while writers (the fixed-seed `mtest`, `tests/c/fixture.c`) commit to the

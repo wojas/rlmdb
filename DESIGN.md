@@ -403,6 +403,7 @@ side either way.
   COMPATIBILITY.md    the compatibility contract and what verifies it
   KNOWN_C_BUGS.md     C 0.9.37 bugs not ported (or ported on purpose)
   scripts/            linux-test.sh (cargo in Docker), check-all.sh,
+                      sanitizer-test.sh (the C API's tests under ASan, TSan),
                       update-c-sources.sh (re-creates tests/lmdb-c)
   tests/lmdb-c/       the C reference sources (LMDB 0.9 and 1.0), vendored
   rlmdb/          the library (package `rlmdb`, lib `rlmdb`)

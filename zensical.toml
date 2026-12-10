@@ -37,6 +37,9 @@ nav = [
     { "Use rlmdb in a C program" = "getting-started/c-program.md" },
     { "Use rlmdb in Rust" = "getting-started/rust.md" },
   ] },
+  { "C API" = [
+    { "What happens when a program misuses the C API" = "c-api/mistakes.md" },
+  ] },
   { "Locking" = [
     "locking/index.md",
     { "Lock implementations by platform" = "locking/platforms.md" },

@@ -2,8 +2,9 @@
 # pull request CI runs it on Linux x86-64 only and the platform suite
 # elsewhere, RLMDB_TEST_SCOPE=platform), the long tests that are
 # #[ignore]d in the normal runs (a randomised differential run, a
-# full-size spill comparison with C, soak tests) in release mode, and the
-# suites on a big-endian host.
+# full-size spill comparison with C, soak tests) in release mode, the
+# suites on a big-endian host, and the tests of the C API under
+# AddressSanitizer and ThreadSanitizer.
 #
 # The whole suite runs with the tests' environments on the runner's disk
 # (no RLMDB_TEST_SCRATCH): the pull request CI has them in memory. On
@@ -111,3 +112,26 @@ jobs:
         run: LINUX_TEST_TARGET=s390x-unknown-linux-gnu scripts/linux-test.sh test -p rlmdb-capi
       - name: test -p rlmdb-interop
         run: LINUX_TEST_TARGET=s390x-unknown-linux-gnu scripts/linux-test.sh test -p rlmdb-interop
+
+  sanitizers:
+    # The tests of the C API (rlmdb-capi) with the Rust code built with
+    # AddressSanitizer or ThreadSanitizer. They check the unsafe code of
+    # the FFI layer above all.
+    #
+    # scripts/sanitizer-test.sh runs them in the Linux container and holds
+    # the run to 2 GB. The same command reproduces a failure locally.
+    # scripts/linux-test.sh (LINUX_TEST_SANITIZER) says how a run works: a
+    # pinned nightly toolchain with -Zbuild-std, the sanitizer's runtime
+    # linked into the C test programs, and the reports of every process
+    # collected.
+    name: Sanitizer (${{ matrix.sanitizer }}, Linux x86-64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, thread]
+    steps:
+      - uses: actions/checkout@v5
+      - name: test -p rlmdb-capi
+        run: scripts/sanitizer-test.sh ${{ matrix.sanitizer }}

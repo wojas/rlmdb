@@ -152,8 +152,10 @@ Use a table to look something up: a few rows, a few words per cell.
 - Three columns at most, about six rows at most.
 - No sentences that wrap over several lines in a cell. If the content
   needs explaining, write a list or a section with headings.
-- Do not use a table to compare C and rlmdb case by case. That belongs
-  in the reference.
+- A table that compares C LMDB and rlmdb case by case is hard to read.
+  Use one only on a page whose purpose is that detailed comparison, such
+  as `c-api/mistakes.md`. On other pages, say the difference in a
+  sentence and link to that page or to the reference.
 
 ## Callouts
 

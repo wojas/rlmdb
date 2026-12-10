@@ -1,14 +1,22 @@
 //! Robustness of the C API's handle rules, called from Rust through the
 //! `rlmdb_capi` rlib (the same functions C programs link against).
 //!
-//! * A read cursor outlives its transaction safely: after commit/abort it
-//!   is detached (`EINVAL`, `mdb_cursor_txn` NULL) until renewed or
-//!   closed; after `mdb_txn_reset` it reports `MDB_BAD_TXN`.
+//! * A read cursor outlives its transaction safely. After a reset, commit
+//!   or abort of the transaction, the cursor is detached: its operations
+//!   return `EINVAL` and `mdb_cursor_txn` returns NULL. It stays so until
+//!   it is renewed or closed, also after `mdb_txn_renew` of the reset
+//!   transaction.
+//! * `mdb_txn_begin` with a parent of another environment returns
+//!   `EINVAL`.
 //! * A comparison function that calls back into the library with the
 //!   transaction being written gets `EINVAL`, and the operation completes.
+//! * The same holds for the comparison function that `mdb_txn_commit`
+//!   calls. That is the main database's, when the commit writes the
+//!   records of named databases.
 //! * A comparison function that frees a handle the running operation uses
 //!   (`mdb_txn_abort`, `mdb_txn_commit`, `mdb_cursor_close`) aborts the
-//!   process with a message instead of a use after free.
+//!   process with a message. Without that, the handle would be used
+//!   after it was freed. This also holds during `mdb_txn_commit`.
 //! * A callback that unwinds (a Rust panic here, standing in for a C++
 //!   exception: the callback types are `extern "C-unwind"`) aborts the
 //!   process where the library called it, with rlmdb's message and the
@@ -26,7 +34,7 @@ use std::ffi::CString;
 use std::os::raw::{c_int, c_void};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 
 use rlmdb::consts::*;
 use rlmdb_capi::cursor::*;
@@ -117,6 +125,13 @@ impl Drop for Fixture {
 static TXN: AtomicPtr<MDB_txn> = AtomicPtr::new(ptr::null_mut());
 static CURSOR: AtomicPtr<MDB_cursor> = AtomicPtr::new(ptr::null_mut());
 static REENTRANT_RC: AtomicI32 = AtomicI32::new(0);
+/// A test sets this to make a comparison function call back into the
+/// library once. The functions below that check it are also called before
+/// the operation under test, and must not call back then.
+static ARMED: AtomicBool = AtomicBool::new(false);
+/// The two return codes `cmp_reenters_commit` got back: from `mdb_stat`,
+/// and from the `mdb_txn_begin` of a child.
+static COMMIT_RCS: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 
 fn order(a: *const MDB_val, b: *const MDB_val) -> c_int {
     // SAFETY: the library passes two valid values.
@@ -142,6 +157,52 @@ unsafe extern "C-unwind" fn cmp_aborts_txn(a: *const MDB_val, b: *const MDB_val)
     // SAFETY: deliberately wrong: frees the transaction being written.
     unsafe { mdb_txn_abort(TXN.load(Ordering::SeqCst)) };
     order(a, b)
+}
+
+unsafe extern "C-unwind" fn cmp_reenters_commit(a: *const MDB_val, b: *const MDB_val) -> c_int {
+    if ARMED.swap(false, Ordering::SeqCst) {
+        let txn = TXN.load(Ordering::SeqCst);
+        // SAFETY: TXN is a live handle while the test runs.
+        unsafe {
+            let mut st = std::mem::zeroed();
+            COMMIT_RCS[0].store(mdb_stat(txn, MAIN_DBI, &mut st), Ordering::SeqCst);
+            let (env, mut child) = (mdb_txn_env(txn), ptr::null_mut());
+            COMMIT_RCS[1].store(mdb_txn_begin(env, txn, 0, &mut child), Ordering::SeqCst);
+        }
+    }
+    order(a, b)
+}
+
+unsafe extern "C-unwind" fn cmp_aborts_armed_txn(a: *const MDB_val, b: *const MDB_val) -> c_int {
+    if ARMED.swap(false, Ordering::SeqCst) {
+        // SAFETY: deliberately wrong: frees the transaction being
+        // committed.
+        unsafe { mdb_txn_abort(TXN.load(Ordering::SeqCst)) };
+    }
+    order(a, b)
+}
+
+/// Begins a write transaction of `f` whose commit calls `cmp`.
+///
+/// `cmp` becomes the comparison function of the main database. The
+/// transaction creates a named database with one item. Its commit then
+/// writes the record of that database into the main database, and for
+/// that it calls `cmp`.
+///
+/// # Safety
+///
+/// `cmp` must be a valid comparison function for the main database.
+unsafe fn txn_comparing_at_commit(f: &Fixture, cmp: rlmdb_capi::MDB_cmp_func) -> *mut MDB_txn {
+    let txn = f.begin(0);
+    let (mut dbi, name) = (0, CString::new("x").unwrap());
+    let (mut k, mut d) = (val(b"k"), val(b"v"));
+    // SAFETY: lmdb.h contract.
+    unsafe {
+        assert_eq!(mdb_set_compare(txn, MAIN_DBI, Some(cmp)), 0);
+        assert_eq!(mdb_dbi_open(txn, name.as_ptr(), MDB_CREATE, &mut dbi), 0);
+        assert_eq!(mdb_put(txn, dbi, &mut k, &mut d, 0), 0);
+    }
+    txn
 }
 
 unsafe extern "C-unwind" fn cmp_commits_txn(a: *const MDB_val, b: *const MDB_val) -> c_int {
@@ -181,11 +242,17 @@ fn robust_read_cursor_outlives_its_transaction() {
         let mut c = ptr::null_mut();
         assert_eq!(mdb_cursor_open(txn, f.dbi, &mut c), 0);
         assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_FIRST), 0);
-        // Reset: the cursor reports MDB_BAD_TXN.
+        // Reset: the cursor is detached (C: MDB_BAD_TXN).
         mdb_txn_reset(txn);
-        assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_NEXT), MDB_BAD_TXN);
-        // Renewed: the cursor starts over.
+        assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_NEXT), libc::EINVAL);
+        assert!(mdb_cursor_txn(c).is_null());
+        assert_eq!(mdb_cursor_dbi(c), f.dbi);
+        // Renewed: the cursor stays detached until mdb_cursor_renew.
         assert_eq!(mdb_txn_renew(txn), 0);
+        assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_FIRST), libc::EINVAL);
+        assert!(mdb_cursor_txn(c).is_null());
+        assert_eq!(mdb_cursor_renew(txn, c), 0);
+        assert_eq!(mdb_cursor_txn(c), txn);
         assert_eq!(mdb_cursor_get(c, &mut k, &mut d, MDB_FIRST), 0);
         // Ended: detached, EINVAL everywhere, no transaction.
         assert_eq!(mdb_txn_commit(txn), 0);
@@ -215,6 +282,37 @@ fn robust_read_cursor_outlives_its_transaction() {
 }
 
 #[test]
+fn robust_parent_of_another_environment_is_refused() {
+    let (f1, f2) = (
+        Fixture::new("parent1", &[b"a"]),
+        Fixture::new("parent2", &[b"b"]),
+    );
+    // SAFETY: lmdb.h contract, apart from the parent of another
+    // environment, which is refused.
+    unsafe {
+        let parent = f1.begin(0);
+        for flags in [0, MDB_RDONLY] {
+            let mut child = ptr::null_mut();
+            assert_eq!(
+                mdb_txn_begin(f2.env, parent, flags, &mut child),
+                libc::EINVAL
+            );
+            assert!(child.is_null());
+        }
+        // The parent is still usable and has no child; the other
+        // environment's writer lock is free.
+        let (mut k, mut d) = (val(b"k"), val(b"v"));
+        assert_eq!(mdb_put(parent, f1.dbi, &mut k, &mut d, 0), 0);
+        let mut child = ptr::null_mut();
+        assert_eq!(mdb_txn_begin(f1.env, parent, 0, &mut child), 0);
+        assert_eq!(mdb_txn_commit(child), 0);
+        assert_eq!(mdb_txn_commit(parent), 0);
+        let other = f2.begin(0);
+        mdb_txn_abort(other);
+    }
+}
+
+#[test]
 fn robust_reentrant_read_gets_einval() {
     let f = Fixture::new("reentrant", &[b"k1", b"k3"]);
     // SAFETY: lmdb.h contract.
@@ -235,6 +333,30 @@ fn robust_reentrant_read_gets_einval() {
     }
 }
 
+#[test]
+fn robust_reentrant_call_during_commit_gets_einval() {
+    let f = Fixture::new("reentrant-commit", &[b"k1"]);
+    // SAFETY: lmdb.h contract.
+    unsafe {
+        let txn = txn_comparing_at_commit(&f, cmp_reenters_commit);
+        TXN.store(txn, Ordering::SeqCst);
+        ARMED.store(true, Ordering::SeqCst);
+        assert_eq!(mdb_txn_commit(txn), 0);
+        assert!(!ARMED.load(Ordering::SeqCst), "the commit compared nothing");
+        TXN.store(ptr::null_mut(), Ordering::SeqCst);
+        // mdb_stat and a child's begin from the comparison function.
+        assert_eq!(COMMIT_RCS[0].load(Ordering::SeqCst), libc::EINVAL);
+        assert_eq!(COMMIT_RCS[1].load(Ordering::SeqCst), libc::EINVAL);
+        // The commit is complete.
+        let rtxn = f.begin(MDB_RDONLY);
+        let (mut dbi, name) = (0, CString::new("x").unwrap());
+        assert_eq!(mdb_dbi_open(rtxn, name.as_ptr(), 0, &mut dbi), 0);
+        let (mut k, mut d) = (val(b"k"), empty());
+        assert_eq!(mdb_get(rtxn, dbi, &mut k, &mut d), 0);
+        mdb_txn_abort(rtxn);
+    }
+}
+
 /// The aborting scenarios, run in a child process.
 fn child_scenario(name: &str) {
     let f = Fixture::new(name, &[b"a", b"c"]);
@@ -247,6 +369,12 @@ fn child_scenario(name: &str) {
                 TXN.store(txn, Ordering::SeqCst);
                 assert_eq!(mdb_set_compare(txn, f.dbi, Some(cmp_aborts_txn)), 0);
                 mdb_put(txn, f.dbi, &mut k, &mut d, 0);
+            }
+            "txn_abort_in_commit" => {
+                let txn = txn_comparing_at_commit(&f, cmp_aborts_armed_txn);
+                TXN.store(txn, Ordering::SeqCst);
+                ARMED.store(true, Ordering::SeqCst);
+                mdb_txn_commit(txn);
             }
             "txn_commit_read" => {
                 let txn = f.begin(MDB_RDONLY);
@@ -366,6 +494,7 @@ fn abort_signal(status: &std::process::ExitStatus) -> Option<i32> {
 fn robust_callback_freeing_its_handle_aborts() {
     for name in [
         "txn_abort",
+        "txn_abort_in_commit",
         "txn_commit_read",
         "write_cursor_close",
         "read_cursor_close",
@@ -373,7 +502,10 @@ fn robust_callback_freeing_its_handle_aborts() {
         let child = run_child(name);
         assert_eq!(child.signal, Some(libc::SIGABRT), "{child}");
         assert!(
-            child.stderr.contains("called on a handle that is in use"),
+            child.stderr.contains(
+                "called on a handle that is in use (by another thread, \
+                 or by the operation whose callback made this call); aborting"
+            ),
             "{child}"
         );
     }
