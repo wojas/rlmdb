@@ -629,3 +629,110 @@ fn robust_lockfile_header_checked() {
         assert!(holder.finish(), "holder failed");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A lock file that is not one
+// ---------------------------------------------------------------------------
+
+/// Opens the environment in `dir` read-write and read-only, each alone
+/// (so exclusively), and returns both results.
+fn open_both(dir: &Path, format: Format) -> [rlmdb::Result<()>; 2] {
+    let rw = open_env(dir, format).and_then(|env| {
+        let mut txn = env.begin_rw_txn()?;
+        txn.put(Dbi::MAIN, &key(1000), b"after", WriteFlags::empty())?;
+        txn.commit()?;
+        let txn = env.begin_ro_txn()?;
+        assert_eq!(txn.get(Dbi::MAIN, &key(1000))?, Some(&b"after"[..]));
+        Ok(())
+    });
+    let ro = Environment::builder()
+        .max_readers(MAX_READERS)
+        .flags(EnvironmentFlags::READ_ONLY)
+        .open(dir)
+        .and_then(|env| {
+            let txn = env.begin_ro_txn()?;
+            assert!(txn.get(Dbi::MAIN, &key(0))?.is_some());
+            Ok(())
+        });
+    [rw, ro]
+}
+
+/// The exclusive opener sets up the lock file only if the file is empty,
+/// starts with the lock file's magic (of either version) or has a header
+/// of zeros. Any other file is refused with `MDB_INVALID` and is not
+/// changed, also when `lock.mdb` is a symlink to it (KNOWN_C_BUGS.md
+/// row 80).
+#[test]
+fn robust_lockfile_not_a_lock_file() {
+    for format in [Format::V09, Format::V10] {
+        let tmp = common::tempdir();
+        let dir = tmp.path().join("env");
+        std::fs::create_dir(&dir).unwrap();
+        create(&dir, format);
+        let lock = dir.join("lock.mdb");
+        let other_content: Vec<u8> = b"precious, not a lock file\n".repeat(400);
+        let refused = |what: &str, target: &Path, content: &[u8]| {
+            for (i, r) in open_both(&dir, format).into_iter().enumerate() {
+                let mode = ["read-write", "read-only"][i];
+                assert!(
+                    matches!(r, Err(Error::Mdb(MdbError::Invalid))),
+                    "{format:?} {what} ({mode}): {r:?}"
+                );
+                let now = std::fs::read(target).unwrap();
+                assert!(now == content, "{format:?} {what} ({mode}): file changed");
+            }
+        };
+        let works = |what: &str| {
+            for (i, r) in open_both(&dir, format).into_iter().enumerate() {
+                let mode = ["read-write", "read-only"][i];
+                assert!(r.is_ok(), "{format:?} {what} ({mode}): {r:?}");
+            }
+        };
+
+        // (b) A plain file with other content, also a short one.
+        for content in [&other_content[..], &[1u8][..], &b"\0\0\0\0\0x"[..]] {
+            std::fs::write(&lock, content).unwrap();
+            refused("other file", &lock, content);
+        }
+
+        // (c) Empty, all zeros of the full size, all zeros shorter than
+        // the header (the magic was never written).
+        for len in [0usize, 8192 * 4, 40, 3] {
+            std::fs::write(&lock, vec![0u8; len]).unwrap();
+            works(&format!("{len} zero bytes"));
+        }
+
+        // (e) A lock file of the other format that nobody uses.
+        let other_format = match format {
+            Format::V09 => Format::V10,
+            Format::V10 => Format::V09,
+        };
+        let other_env = tmp.path().join("other");
+        std::fs::create_dir(&other_env).unwrap();
+        create(&other_env, other_format);
+        std::fs::copy(other_env.join("lock.mdb"), &lock).unwrap();
+        works("lock file of the other format");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // (a) A symlink to a file with other content.
+            let victim = tmp.path().join("victim");
+            std::fs::write(&victim, &other_content).unwrap();
+            std::fs::remove_file(&lock).unwrap();
+            symlink(&victim, &lock).unwrap();
+            refused("symlink to another file", &victim, &other_content);
+
+            // (d) A symlink to a valid lock file of another environment,
+            // and to an empty file.
+            std::fs::remove_file(&lock).unwrap();
+            symlink(other_env.join("lock.mdb"), &lock).unwrap();
+            works("symlink to another environment's lock file");
+            let empty = tmp.path().join("empty");
+            std::fs::write(&empty, b"").unwrap();
+            std::fs::remove_file(&lock).unwrap();
+            symlink(&empty, &lock).unwrap();
+            works("symlink to an empty file");
+        }
+    }
+}
