@@ -2,15 +2,20 @@
  *
  *   capi_valsize <scratch-dir>
  *
- * Built against C LMDB 0.9 and 1.0 (the oracles) and against rlmdb's 0.9
- * and 1.0 libraries (-DLMDB_RUST); each library creates environments of
- * its own format. Every build must pass the same checks.
+ * The program is built four times: against C LMDB 0.9 and 1.0, the
+ * oracles, and against rlmdb's 0.9 and 1.0 libraries (-DLMDB_RUST). Each
+ * library creates environments of its own format. Every build must pass
+ * the same checks.
  *
- * C refuses a key that is empty or longer than mdb_env_get_maxkeysize,
- * and data longer than MAXDATASIZE (0xffffffff), with MDB_BAD_VALSIZE,
- * after its other checks and without reading the bytes. The values here
- * claim sizes far larger than their 8-byte buffer, up to SIZE_MAX, and
- * some have no buffer at all: the library must not look at them either.
+ * What C refuses with MDB_BAD_VALSIZE:
+ *
+ *   - a key that is empty or longer than mdb_env_get_maxkeysize;
+ *   - data longer than MAXDATASIZE (0xffffffff).
+ *
+ * C refuses them after its other checks, and without reading the bytes.
+ * The values here claim sizes far larger than their 8-byte buffer, up to
+ * SIZE_MAX, and some have no buffer at all. So the library under test
+ * must not read them either.
  *
  * Prints "capi_valsize: N checks, F failures" and exits 1 on failures.
  */
@@ -130,8 +135,9 @@ int main(int argc, char **argv)
 		RC(mdb_cursor_put(cf, &k, m, MDB_MULTIPLE), MDB_BAD_VALSIZE);
 	}
 
-	/* The other checks come first: a parent with a child is blocked.
-	 * (Its cursors are not: they act in the child.) */
+	/* The other checks come first. A parent with an active child is
+	 * blocked, so a put in it fails before the size is looked at. The
+	 * parent's cursors are not blocked: they act in the child. */
 	OK(mdb_txn_begin(env, txn, 0, &child));
 	k = bv(buf, SIZE_MAX);
 	d = one;

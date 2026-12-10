@@ -7,11 +7,15 @@
  * oracle: every expectation below must hold for C LMDB 0.9.37) and against
  * the Rust library with -DLMDB_RUST. GAP() marks C behaviour the Rust
  * implementation does not have yet; in the Rust build it reports the gap,
- * and fails if the gap has closed (so the list stays accurate). DIFFERS()
- * checks a documented difference (DETAILS.md): C's result in the C build,
- * rlmdb's in the Rust build; DEVIATION() runs checks of the Rust build
- * only (of what C leaves undefined) and counts them as one check in the C
- * build.
+ * and fails if the gap has closed (so the list stays accurate).
+ *
+ * Two more macros mark where the two builds differ on purpose:
+ *
+ *   - DIFFERS() checks a documented difference (DETAILS.md). It expects
+ *     C's result in the C build and rlmdb's result in the Rust build.
+ *   - DEVIATION() is for behaviour that C leaves undefined. It runs its
+ *     check in the Rust build only. In the C build it only counts as
+ *     one check.
  *
  * Prints "capi_read: N checks, F failures" and exits 1 on failures.
  */
@@ -747,8 +751,8 @@ static void test_reads(MDB_env *env, const char *path)
 	CHECK(strstr(b.s, expect) != NULL);
 	k = sv("b");
 	RC(mdb_get(txn, dups, &k, &d), EINVAL);
-	/* The reset detaches the transaction's cursors (DETAILS.md): lmdb.h
-	 * allows only mdb_cursor_renew and mdb_cursor_close on them. */
+	/* The reset detaches the cursors of the transaction (DETAILS.md).
+	 * lmdb.h allows only mdb_cursor_renew and mdb_cursor_close on them. */
 	DIFFERS(mdb_cursor_get(dc, &k, &d, MDB_FIRST), MDB_BAD_TXN, EINVAL);
 	DIFFERS(mdb_cursor_count(dc, &cnt), MDB_BAD_TXN, EINVAL);
 	RC(mdb_cursor_open(txn, dups, &c2), EINVAL);
@@ -767,8 +771,9 @@ static void test_reads(MDB_env *env, const char *path)
 	CHECK(mdb_cursor_dbi(dc) == dups);
 	OK(mdb_txn_renew(txn));
 	RC(mdb_txn_renew(txn), EINVAL);
-	/* Without mdb_cursor_renew, C searches from a page of the old
-	 * snapshot; here the cursor stays detached. */
+	/* The transaction was renewed, but the cursor was not. C searches
+	 * from a page of the old snapshot. In rlmdb the cursor stays
+	 * detached. */
 	DEVIATION(RC(mdb_cursor_get(dc, &k, &d, MDB_FIRST), EINVAL));
 	DEVIATION(CHECK(mdb_cursor_txn(dc) == NULL));
 	OK(mdb_cursor_renew(txn, dc));

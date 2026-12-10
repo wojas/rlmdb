@@ -1,40 +1,54 @@
-//! `tests/c/capi_misuse.c`: C programs that misuse the C API, one case
-//! per process, against the Rust library (on LMDB 0.9 and on 1.0
-//! environments) and against C LMDB 0.9 where C's result is defined.
+//! Runs `tests/c/capi_misuse.c`: C programs that misuse the C API, one
+//! case per process.
 //!
-//! The cases are those of a safety review of `rlmdb-capi`: NULL handles
-//! and arguments, handles used after they ended, a second `mdb_env_open`
-//! of one environment, stale database handles, keys of the wrong size,
-//! transactions moved between threads, comparison functions that call
-//! back into the library. [`CASES`] is the table, one entry per case:
+//! Each case runs against the Rust library, on LMDB 0.9 and on LMDB 1.0
+//! environments. Where C's result is defined, it also runs against C LMDB
+//! 0.9.
 //!
-//! * what rlmdb does today, where rlmdb defines it: the lines the case
-//!   prints (one result per misused call, see `capi_misuse.c`), after
-//!   which the environment must still work; or an abort (`SIGABRT`) with
-//!   a message. The test runs these and checks the result exactly.
-//! * or why the case is not run: what it does is undefined today (a
-//!   handle used after it was freed, two threads in one transaction, a
-//!   wait for ever), or it shows a known defect. Such a case is still in
-//!   the program, so that the change that defines it or fixes the defect
-//!   only has to edit its entry.
-//! * C LMDB 0.9's result, for the cases where C does not crash or read
-//!   freed memory: the same, or what C prints instead. Where C crashes
-//!   there is no oracle, and the entry pins rlmdb's own result
-//!   (`DETAILS.md`, "Differences from C LMDB 0.9.37", lists them).
+//! The cases are mistakes a C program can make: NULL handles and
+//! arguments, handles used after they ended, a second `mdb_env_open` of
+//! one environment, stale database handles, keys of the wrong size,
+//! transactions moved between threads, and comparison functions that call
+//! back into the library.
 //!
-//! The sanitizer runs (`scripts/sanitizer-test.sh`) run this test too:
-//! there, a case that rlmdb defines must also leave no sanitizer report
-//! (`linux-test.sh` collects the reports of every process).
+//! # The table
 //!
-//! To run one case by hand, also one that is not run by default, against
-//! the Rust library, and see how it ends:
+//! [`CASES`] has one entry per case. An entry says two things.
+//!
+//! **What the case does with rlmdb** ([`Rlmdb`]):
+//!
+//! * Either the case has a defined result. It prints given lines, one per
+//!   misused call (see `capi_misuse.c`), and the environment still works
+//!   afterwards. Or it aborts (`SIGABRT`) with a given message. The test
+//!   runs these cases and checks the result exactly.
+//! * Or the case is not run, and the entry gives the reason. Its
+//!   behaviour is undefined (a handle used after it was freed, two threads
+//!   in one transaction, a wait for ever), or it shows a known defect.
+//!   Such a case stays in the program. A change that defines the
+//!   behaviour or fixes the defect then only has to edit the entry.
+//!
+//! **What the case does with C LMDB 0.9** ([`C`]), where C does not crash
+//! or read freed memory: the same as rlmdb, or other given lines. Where C
+//! crashes there is no oracle, and the entry pins rlmdb's own result.
+//! `DETAILS.md` lists those cases under "Differences from C LMDB 0.9.37".
+//!
+//! # Sanitizer runs
+//!
+//! `scripts/sanitizer-test.sh` runs this test too. There, a case with a
+//! defined result must also leave no sanitizer report. `linux-test.sh`
+//! collects the reports of every process.
+//!
+//! # Running one case by hand
+//!
+//! This runs a case against the Rust library and prints how it ended. It
+//! also works for the cases that are not run by default:
 //!
 //! ```sh
 //! CAPI_MISUSE_CASE=read_txn_double_abort cargo test -p rlmdb-capi \
 //!     --test capi_misuse -- --nocapture run_named_case
 //! ```
 //!
-//! (`CAPI_MISUSE_FORMAT=10` for an LMDB 1.0 environment.) A case that
+//! `CAPI_MISUSE_FORMAT=10` runs it on an LMDB 1.0 environment. A case that
 //! does not end within [`TIMEOUT`] is killed.
 
 mod common;
@@ -46,19 +60,19 @@ use std::time::{Duration, Instant};
 
 use common::*;
 
-/// What a case does with the Rust library today.
+/// What a case does with the Rust library.
 #[derive(Debug, Clone, Copy)]
 enum Rlmdb {
-    /// Runs to its end and prints these lines (`"; "` between them),
-    /// after which the environment still works.
+    /// Runs to its end and prints these lines, written here with `"; "`
+    /// between them. The environment still works afterwards.
     Prints(&'static str),
     /// The process aborts (`SIGABRT`) with this text on stderr.
     Aborts(&'static str),
-    /// Not run: undefined today, for this reason.
+    /// Not run, because the behaviour is undefined. The text says why.
     Undefined(&'static str),
-    /// Not run: a known defect, this one.
+    /// Not run, because the case shows a known defect. The text names it.
     Defect(&'static str),
-    /// A case of the review that the program leaves out, for this reason.
+    /// A case that the program leaves out. The text says why.
     Omitted(&'static str),
 }
 
@@ -69,7 +83,8 @@ enum C {
     Same,
     /// Runs to its end and prints these lines.
     Prints(&'static str),
-    /// Not run: C crashes, reads freed memory or is undefined otherwise.
+    /// Not run: C crashes, reads freed memory, or its behaviour is
+    /// undefined in another way.
     None,
 }
 
@@ -88,7 +103,7 @@ macro_rules! cases {
 
 use Rlmdb::{Aborts, Defect, Omitted, Undefined};
 
-/// `Rlmdb::Prints`.
+/// Short for [`Rlmdb::Prints`], to keep the table narrow.
 const fn prints(lines: &'static str) -> Rlmdb {
     Rlmdb::Prints(lines)
 }
@@ -97,12 +112,16 @@ const IN_USE_ABORT: &str = "lmdb: mdb_txn_abort called on a handle that is in us
                             thread, or by the operation whose callback made this call); aborting";
 const IN_USE_CLOSE: &str = "lmdb: mdb_cursor_close called on a handle that is in use (by another \
                             thread, or by the operation whose callback made this call); aborting";
-/// Where the writer lock of an environment with a lock file belongs to
-/// the thread that took it, so that only that thread can end its write
-/// transaction (rlmdb-capi's `handles::WRITER_LOCK_BELONGS_TO_THREAD`,
-/// stated here again): the robust pthread mutex everywhere but on the
-/// platforms that use semaphores and on Android (a plain mutex that any
-/// thread may unlock), and Windows' named mutex.
+/// Whether the writer lock of an environment with a lock file belongs to
+/// the thread that took it. Only that thread can then end its write
+/// transaction.
+///
+/// True on Windows (a named mutex) and on the Unix systems that use a
+/// robust pthread mutex. False on the systems that use semaphores, and on
+/// Android, whose plain mutex any thread may unlock.
+///
+/// This repeats `rlmdb_capi::handles::WRITER_LOCK_BELONGS_TO_THREAD` on
+/// purpose, so that the test does not depend on the constant it checks.
 const LOCK_OF_THREAD: bool = cfg!(any(
     windows,
     all(
@@ -153,15 +172,16 @@ const CASES: &[Case] = cases! {
     dbi_closed_then_new_txn: prints("mdb_get(closed handle): EINVAL"), c: C::Same;
     dbi_closed_under_txn: prints("mdb_get before the close: 0 named1-val; mdb_get after the close: MDB_BAD_DBI"), c: C::Prints("mdb_get before the close: 0 named1-val; mdb_get after the close: 0 named1-val");
     dbi_number_reused: prints("old txn: mdb_get before the close: 0 named1-val; named2 has the old number: 1; old txn: mdb_get(old number): MDB_BAD_DBI; new txn: mdb_get(old number): 0 named2-val"), c: C::Prints("old txn: mdb_get before the close: 0 named1-val; named2 has the old number: 1; old txn: mdb_get(old number): 0 named1-val; new txn: mdb_get(old number): 0 named2-val");
-    // Keys and items of the wrong size (C reads past the 3-byte key).
+    // Keys and items of the wrong size. C reads past the 3-byte key.
     intkey_bad_size: prints("mdb_put(3-byte key): 0; mdb_get(3-byte key): 0; mdb_put(5-byte key): 0; mdb_get(5-byte key): 0; mdb_put(4-byte key at an odd address): 0; mdb_get(4-byte key at an odd address): 0; mdb_put(4-byte item): 0; mdb_put(another 4-byte item): 0; mdb_put(3-byte item): MDB_BAD_VALSIZE; mdb_txn_commit: 0"), c: C::None;
     // Threads.
     read_txn_across_threads: prints("thread B: mdb_get: 0; thread B: value ok: 1; thread C: mdb_txn_abort: returned"), c: C::Same;
     write_txn_used_on_other_thread: prints("thread 2: 0 put errors; main: mdb_txn_commit: 0; main: 200 of 200 values are thread 2's"), c: C::Same;
     dbi_open_concurrent: prints("errors 0, wrong values 0"), c: C::None;
-    // Write transactions on the wrong thread. C waits for ever at a second
-    // write transaction on one thread, and, where the writer lock belongs
-    // to a thread, at the next one after an end on another thread.
+    // Write transactions on the wrong thread. C waits for ever in two
+    // cases: at a second write transaction on one thread, and, where the
+    // writer lock belongs to a thread, at the next write transaction
+    // after one was ended on another thread.
     write_txn_commit_on_other_thread: if LOCK_OF_THREAD {
         prints("thread 2: mdb_txn_commit: EPERM; thread 1: mdb_txn_begin: EDEADLK; extra committed: 0")
     } else {
@@ -189,10 +209,10 @@ const CASES: &[Case] = cases! {
     cmp_calls_mdb_cmp_during_dbi_open: Defect(DBI_OPEN), c: C::None;
     cmp_begins_txn_during_dbi_open: Defect(DBI_OPEN), c: C::None;
     cmp_reads_txn_during_dbi_create: Defect(DBI_OPEN), c: C::None;
-    // Cursors renewed across threads, sizes no buffer has.
+    // Cursors renewed across threads. Sizes that no buffer has.
     cursor_renew_race: prints(""), c: C::Same;
     huge_val_size: prints("mdb_put(key size SIZE_MAX): MDB_BAD_VALSIZE; mdb_put(data size SIZE_MAX): MDB_BAD_VALSIZE"), c: C::Same;
-    // Undefined today: handles used after they ended.
+    // Undefined: handles used after they ended.
     read_txn_double_abort: Undefined(FREED), c: C::None;
     write_txn_double_abort: Undefined(FREED), c: C::None;
     write_txn_abort_after_commit: Undefined(FREED), c: C::None;
@@ -216,10 +236,10 @@ const CASES: &[Case] = cases! {
     val_after_env_close: Undefined("a value read after the environment was closed: the map is gone"), c: C::None;
     write_through_val: Undefined("a write into the read-only map: SIGSEGV or SIGBUS"), c: C::None;
     write_through_val_writemap: Undefined("a write into the map, read-only also with MDB_WRITEMAP: SIGSEGV or SIGBUS"), c: C::None;
-    // Undefined today: threads.
+    // Undefined: threads.
     read_txn_shared_gets: Undefined(THREADS), c: C::None;
     read_txn_shared_cursors: Undefined(THREADS), c: C::None;
-    // A parent of another environment (C mixes the two environments).
+    // A parent of another environment. C mixes the two environments.
     parent_of_other_env: prints("mdb_txn_begin(env2, parent of env): EINVAL"), c: C::None;
     // Processes: not in the program.
     fork_child_closes_env: Omitted(FORK), c: C::None;
@@ -228,14 +248,14 @@ const CASES: &[Case] = cases! {
     fork_child_writes: Omitted(FORK), c: C::None;
 };
 
-/// How long a case may run: a case that hangs is killed. Generous, for
-/// the sanitizer runs.
+/// How long a case may run. A case that hangs is killed after this time.
+/// The limit is generous because the sanitizer runs are slow.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How a run of a case ended.
 struct Run {
     name: String,
-    /// `None`: killed after [`TIMEOUT`].
+    /// `None` if the case was killed after [`TIMEOUT`].
     status: Option<ExitStatus>,
     stdout: String,
     stderr: String,
@@ -255,16 +275,17 @@ impl std::fmt::Display for Run {
 }
 
 impl Run {
-    /// The lines before `done`, joined with `"; "`, if the case ran to
-    /// its end.
+    /// The lines the case printed before `done`, joined with `"; "`.
+    /// `None` if the case did not run to its end.
     fn printed(&self) -> Option<String> {
         let lines: Vec<&str> = self.stdout.lines().collect();
         let (last, before) = lines.split_last()?;
         (*last == "done").then(|| before.join("; "))
     }
 
-    /// The signal that ended the process (`SIGABRT` for Rust's abort on
-    /// Windows, which fails fast with `STATUS_STACK_BUFFER_OVERRUN`).
+    /// The signal that ended the process. On Windows, Rust's abort fails
+    /// fast with `STATUS_STACK_BUFFER_OVERRUN`. That counts as `SIGABRT`
+    /// here.
     fn signal(&self) -> Option<i32> {
         let status = self.status?;
         #[cfg(unix)]
@@ -277,8 +298,8 @@ impl Run {
         }
     }
 
-    /// The first line of a sanitizer report on stderr, if any (where the
-    /// reports do not go to files).
+    /// The first line of a sanitizer report on stderr, if there is one.
+    /// This matters where the reports do not go to files.
     fn sanitizer_report(&self) -> Option<&str> {
         self.stderr
             .lines()
@@ -333,8 +354,8 @@ fn run(exe: &Path, name: &str, tag: &str, format: Option<u32>) -> Run {
     }
 }
 
-/// Runs `cases` (in parallel, a few at a time) and returns the failures:
-/// for each a description with the run's output.
+/// Runs `cases` in parallel, a few at a time. Returns the failures: for
+/// each one a description with the output of the run.
 fn run_all<'a>(
     cases: &[&'a Case],
     check: impl Fn(&'a Case, &Run) -> Result<(), String> + Sync,
@@ -358,8 +379,8 @@ fn run_all<'a>(
     failures.into_inner().unwrap()
 }
 
-/// Checks `run` against `expected` (a [`Rlmdb::Prints`] or
-/// [`Rlmdb::Aborts`]).
+/// Checks `run` against `expected`, which is a [`Rlmdb::Prints`] or an
+/// [`Rlmdb::Aborts`].
 fn check(expected: Rlmdb, run: &Run) -> Result<(), String> {
     if let Some(line) = run.sanitizer_report() {
         return Err(format!("sanitizer report: {line}"));
@@ -387,7 +408,7 @@ fn check(expected: Rlmdb, run: &Run) -> Result<(), String> {
     }
 }
 
-/// The cases rlmdb defines.
+/// The cases with a defined result for rlmdb.
 fn defined() -> Vec<&'static Case> {
     CASES
         .iter()
@@ -424,8 +445,8 @@ fn misuse_rlmdb_10() {
     rlmdb_cases(10);
 }
 
-/// The cases with a C result, against C LMDB 0.9 (the C library is not
-/// instrumented in the sanitizer runs; it is the oracle).
+/// Runs the cases that have a C result against C LMDB 0.9, the oracle.
+/// The C library is not instrumented in the sanitizer runs.
 #[test]
 fn misuse_c_oracle() {
     let exe = builder().test_program("capi_misuse", Lib::C);
@@ -445,8 +466,8 @@ fn misuse_c_oracle() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// The table and the program list the same cases, in the same order
-/// (the omitted ones aside), and every reason is given.
+/// The table and the program list the same cases in the same order,
+/// apart from the omitted ones. Every reason is given.
 #[test]
 fn misuse_table_matches_program() {
     let exe = builder().test_program("capi_misuse", Lib::Rust);
@@ -469,9 +490,10 @@ fn misuse_table_matches_program() {
     }
 }
 
-/// `CAPI_MISUSE_CASE=<name>`: runs that case against the Rust library
-/// (`CAPI_MISUSE_FORMAT`, default 9) and prints how it ended; checks
-/// nothing. Does nothing without the variable.
+/// Runs the case named in `CAPI_MISUSE_CASE` against the Rust library
+/// and prints how it ended. It checks nothing. `CAPI_MISUSE_FORMAT`
+/// chooses the format (default 9). Without `CAPI_MISUSE_CASE` the test
+/// does nothing.
 #[test]
 fn run_named_case() {
     let Ok(name) = std::env::var("CAPI_MISUSE_CASE") else {

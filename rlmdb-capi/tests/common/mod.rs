@@ -478,10 +478,13 @@ pub fn rust_native_libs() -> &'static [&'static str] {
     }
 }
 
-/// The sanitizer the Rust code of this test run is instrumented with:
-/// `$RLMDB_TEST_SANITIZER` (`address` or `thread`), which
-/// `scripts/linux-test.sh` sets for the runs it builds with `-Zsanitizer`
-/// (`scripts/sanitizer-test.sh`); `None` in a plain run. Linux and macOS.
+/// The sanitizer that the Rust code of this test run was built with:
+/// `address`, `thread`, or `None` in a plain run.
+///
+/// The value comes from `$RLMDB_TEST_SANITIZER`. `scripts/linux-test.sh`
+/// sets it for the runs it builds with `-Zsanitizer`, which
+/// `scripts/sanitizer-test.sh` starts. Sanitizer runs exist for Linux and
+/// macOS only.
 pub fn sanitizer() -> Option<&'static str> {
     static S: OnceLock<Option<&'static str>> = OnceLock::new();
     *S.get_or_init(|| {
@@ -499,20 +502,31 @@ pub fn sanitizer() -> Option<&'static str> {
     })
 }
 
-/// The arguments that link the sanitizer runtime of [`sanitizer`] into a C
-/// program that links an instrumented Rust library (empty in a plain
-/// run). The instrumented `librlmdb.a` calls the runtime, which rustc links
-/// only into the Rust executables it builds: the C programs take it from
-/// the toolchain, `librustc-nightly_rt.<asan|tsan>` in the sysroot of
-/// `rustc` (the nightly the build used: cargo and rustup pass it on in
-/// `$RUSTUP_TOOLCHAIN`). On Linux the static runtime is linked whole, so
-/// that its interceptors (`malloc`, `pthread_mutex_lock`, ...) replace the
-/// C library's, `-rdynamic` exports it to the shared libraries a program
-/// loads (an instrumented `librlmdb.so` calls it too), and the system
-/// libraries it needs follow it; macOS has a shared runtime only. The C
-/// code itself is not instrumented: these runs check the Rust code (the
-/// unsafe code of `rlmdb-capi` above all), and the runtime still sees
-/// every allocation and lock of the C code.
+/// The linker arguments that add the runtime of [`sanitizer`] to a C
+/// program. Empty in a plain run.
+///
+/// A C test program links a Rust library that was built with a sanitizer.
+/// That library calls the sanitizer's runtime. rustc links the runtime
+/// only into the Rust executables it builds, so the C programs have to
+/// link it themselves.
+///
+/// **Where the runtime is.** It is `librustc-nightly_rt.<asan|tsan>` in
+/// the sysroot of `rustc`. That must be the nightly toolchain the build
+/// used; cargo and rustup pass it on in `$RUSTUP_TOOLCHAIN`.
+///
+/// **On Linux** the runtime is a static library:
+///
+/// * It is linked whole, so that its versions of `malloc`,
+///   `pthread_mutex_lock` and other functions replace the C library's.
+/// * `-rdynamic` makes it visible to the shared libraries the program
+///   loads. A `librlmdb.so` built with a sanitizer calls it too.
+/// * The system libraries the runtime needs follow it.
+///
+/// **On macOS** the runtime is a shared library, found through an rpath.
+///
+/// The C code itself is not built with the sanitizer. These runs check
+/// the Rust code, above all the unsafe code of `rlmdb-capi`. The runtime
+/// still sees every allocation and every lock of the C code.
 pub fn sanitizer_link_args() -> &'static [String] {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
     ARGS.get_or_init(|| {

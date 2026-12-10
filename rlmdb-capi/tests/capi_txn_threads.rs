@@ -1,26 +1,35 @@
-//! Write transactions and threads in the C API, called from Rust through
-//! the `rlmdb_capi` rlib (the functions C programs link against), on
-//! LMDB 0.9 and 1.0 environments, with and without `MDB_NOLOCK`:
+//! Write transactions and threads in the C API.
 //!
-//! * a second write transaction on a thread that has one open in the same
-//!   handle: `mdb_txn_begin` returns `EDEADLK` (C waits for ever), while a
-//!   read-only or nested one is begun, and a write transaction on another
-//!   thread waits for the first as before; after the first ends, also by
-//!   an `mdb_txn_prepare` with nothing to write, the thread may begin
-//!   another;
-//! * `mdb_txn_commit` of a top-level write transaction on another thread
-//!   than its own returns `EPERM` where the writer lock belongs to the
-//!   thread (Linux, FreeBSD, Windows, with a lock file) and ends the
-//!   transaction, as every failed commit does: nothing is committed, and
-//!   the lock stays held by the transaction's thread, whose next write
-//!   transaction gets `EDEADLK`, while other threads wait until it exits;
-//!   `mdb_txn_prepare` there returns `EPERM` and the transaction stays
-//!   open for its own thread; both work elsewhere (macOS, the other BSDs,
-//!   `MDB_NOLOCK`), as in C; nested transactions end on any thread;
-//! * `mdb_strerror` of both codes.
+//! The tests call the C API from Rust through the `rlmdb_capi` rlib, which
+//! holds the functions C programs link against. They run on LMDB 0.9 and
+//! 1.0 environments, with and without `MDB_NOLOCK`.
 //!
-//! `mdb_txn_abort` on the wrong thread, which aborts the process where the
-//! lock belongs to the thread, is a case of `capi_misuse.rs`.
+//! **A second write transaction on one thread.** A thread has a write
+//! transaction open and begins another one in the same environment handle.
+//!
+//! * `mdb_txn_begin` returns `EDEADLK`. C waits for ever.
+//! * A read-only transaction and a nested one still begin.
+//! * A write transaction on another thread waits for the first, as before.
+//! * Once the first transaction has ended, the thread may begin another.
+//!   An `mdb_txn_prepare` with nothing to write also ends it.
+//!
+//! **A write transaction ended on another thread.** This is refused where
+//! the writer lock belongs to the thread that took it (`LOCK_OF_THREAD`),
+//! in an environment with a lock file.
+//!
+//! * `mdb_txn_commit` returns `EPERM` and ends the transaction, as every
+//!   failed commit does. Nothing is committed. The lock stays held by the
+//!   thread that began the transaction. That thread's next write
+//!   transaction gets `EDEADLK`, and other threads wait until it exits.
+//! * `mdb_txn_prepare` returns `EPERM`, and the transaction stays open for
+//!   its own thread.
+//! * On the other systems and with `MDB_NOLOCK`, both calls work, as in C.
+//! * Nested transactions end on any thread.
+//!
+//! **The texts** that `mdb_strerror` returns for both codes.
+//!
+//! One case is in `capi_misuse.rs` instead: `mdb_txn_abort` on the wrong
+//! thread, which aborts the process where the lock belongs to the thread.
 
 mod common;
 
@@ -41,12 +50,16 @@ use rlmdb_capi::{MDB_env, MDB_txn, MDB_val, Profile};
 
 use common::builder;
 
-/// Where the writer lock of an environment with a lock file belongs to
-/// the thread that took it (stated here again, independently of
-/// `rlmdb_capi::handles::WRITER_LOCK_BELONGS_TO_THREAD`): robust pthread
-/// mutexes everywhere but on the platforms that use semaphores and on
-/// Android (a plain mutex that any thread may unlock), and the
-/// named mutexes of Windows.
+/// Whether the writer lock of an environment with a lock file belongs to
+/// the thread that took it. Only that thread can then end its write
+/// transaction.
+///
+/// True on Windows (a named mutex) and on the Unix systems that use a
+/// robust pthread mutex. False on the systems that use semaphores, and on
+/// Android, whose plain mutex any thread may unlock.
+///
+/// This repeats `rlmdb_capi::handles::WRITER_LOCK_BELONGS_TO_THREAD` on
+/// purpose, so that the test does not depend on the constant it checks.
 const LOCK_OF_THREAD: bool = cfg!(any(
     windows,
     all(
@@ -61,8 +74,8 @@ const LOCK_OF_THREAD: bool = cfg!(any(
     )
 ));
 
-/// A handle that the test moves to another thread (the C API allows
-/// that; the C types are not `Send`).
+/// A handle that a test moves to another thread. The C API allows that,
+/// but the C types are not `Send`.
 struct Moved<T>(*mut T);
 impl<T> Clone for Moved<T> {
     fn clone(&self) -> Self {
@@ -74,8 +87,8 @@ impl<T> Copy for Moved<T> {}
 unsafe impl<T> Send for Moved<T> {}
 
 impl<T> Moved<T> {
-    /// The handle (a method, so that a closure captures the whole
-    /// `Moved`, not the pointer in it).
+    /// The handle. This is a method so that a closure captures the whole
+    /// `Moved`, not only the pointer inside it.
     fn ptr(self) -> *mut T {
         self.0
     }
@@ -212,18 +225,20 @@ fn second_write_txn_on_one_thread_is_refused() {
 fn second_write_txn_after_an_ending_prepare() {
     each_env("prepare", |env, _| {
         // A prepare with nothing to write ends the transaction and
-        // releases the writer lock; its handle stays until the commit.
+        // releases the writer lock. Its handle stays until the commit.
         let ended = env.begin(0);
         // SAFETY: live handle.
         assert_eq!(unsafe { mdb_txn_prepare(ended) }, 0);
         let t2 = env.begin(0);
         put(t2, b"k", b"2");
-        // Freeing the ended handle leaves the new transaction's record:
-        // a third one on this thread is still refused.
+        // Freeing the handle of the ended transaction must not clear the
+        // record of the new one. A third write transaction on this thread
+        // is still refused.
         // SAFETY: live handle, not used afterwards.
         assert_eq!(unsafe { mdb_txn_commit(ended) }, 0);
         assert_eq!(env.try_begin(ptr::null_mut(), 0), Err(libc::EDEADLK));
-        // A prepare that keeps the lock keeps the refusal.
+        // After a prepare that keeps the writer lock, a second write
+        // transaction is still refused.
         // SAFETY: live handle.
         assert_eq!(unsafe { mdb_txn_prepare(t2) }, 0);
         assert_eq!(env.try_begin(ptr::null_mut(), 0), Err(libc::EDEADLK));
@@ -272,7 +287,7 @@ fn write_txn_ended_on_another_thread() {
         assert_eq!(WRITE_TXN_OF_OTHER_THREAD, libc::EPERM);
 
         if refused {
-            // The commit ends the transaction; the lock stays with its
+            // The commit ends the transaction. The lock stays with its
             // thread until that thread exits.
             commit_ends_txn_of_other_thread(env, false);
         } else {
@@ -285,8 +300,8 @@ fn write_txn_ended_on_another_thread() {
         }
 
         // mdb_txn_prepare is refused, and the transaction stays open for
-        // its own thread (C 1.0 keeps the handle of a failed prepare for
-        // the commit or abort that follows).
+        // its own thread. C 1.0 also keeps the handle after a failed
+        // prepare, for the commit or abort that follows.
         let t2 = Moved(env.begin(0));
         put(t2.0, b"k", b"2");
         // SAFETY: live handle.
@@ -314,7 +329,7 @@ fn write_txn_ended_on_another_thread() {
             assert_eq!(env.get(b"k").as_deref(), Some(&b"3"[..]));
         }
 
-        // Nested transactions hold no lock: they end on any thread.
+        // Nested transactions hold no lock, so they end on any thread.
         let parent = env.begin(0);
         let child = Moved(env.try_begin(parent, 0).unwrap());
         put(child.0, b"k", b"4");
@@ -339,7 +354,8 @@ fn write_txn_ended_on_another_thread() {
             0
         );
 
-        // The environment works on: a writer on this thread and another.
+        // The environment still works: a writer on this thread, then one
+        // on another thread.
         let t = env.begin(0);
         // SAFETY: live handle, not used afterwards.
         assert_eq!(unsafe { mdb_txn_commit(t) }, 0);
@@ -355,15 +371,20 @@ fn write_txn_ended_on_another_thread() {
     });
 }
 
-/// Where the writer lock belongs to the thread: a thread ("the owner")
-/// begins a write transaction with a cursor and a nested transaction (or
-/// prepares it, if `prepared`), and this thread commits it. The commit
-/// returns `EPERM` and ends the transaction: nothing is committed, the
-/// handles are freed (the sanitizer runs check that). The lock stays held
-/// by the owner: its next write transaction is refused with `EDEADLK`, a
-/// read-only one begins, and a writer on a third thread waits until the
-/// owner exits, when the lock reports its dead owner and the writer takes
-/// it over.
+/// A commit on the wrong thread, where the writer lock belongs to the
+/// thread.
+///
+/// A thread, "the owner", begins a write transaction with a cursor and a
+/// nested transaction. With `prepared`, it prepares the transaction
+/// instead. Then this thread commits it. The test checks:
+///
+/// * The commit returns `EPERM` and ends the transaction. Nothing is
+///   committed, and the handles are freed. The sanitizer runs check the
+///   freeing.
+/// * The lock stays held by the owner. The owner's next write transaction
+///   is refused with `EDEADLK`, and a read-only one begins.
+/// * A writer on a third thread waits until the owner exits. Then the lock
+///   reports its dead owner, and the writer takes it over.
 fn commit_ends_txn_of_other_thread(env: &Env, prepared: bool) {
     let e = Moved(env.env);
     let (handed, txn) = std::sync::mpsc::channel();
@@ -408,7 +429,7 @@ fn commit_ends_txn_of_other_thread(env: &Env, prepared: bool) {
     assert!(began_rx.recv_timeout(Duration::from_millis(300)).is_err());
     go.send(()).unwrap();
     owner.join().unwrap();
-    // The owner has exited: the writer takes the lock over.
+    // The owner has exited, so the writer takes the lock over.
     assert_eq!(began_rx.recv_timeout(Duration::from_secs(60)), Ok(0));
     writer.join().unwrap();
     let after: &[u8] = if prepared { b"2" } else { b"1" };

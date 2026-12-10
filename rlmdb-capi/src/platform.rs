@@ -2,19 +2,26 @@
 //! argument is read, what an `mdb_filehandle_t` is, the OS page size, and
 //! the text of system error codes.
 //!
-//! On Windows the library follows C LMDB's `_WIN32` paths: a path is UTF-8
-//! (`mdb_fname_init` converts it to UTF-16 with `MultiByteToWideChar`, and
-//! invalid sequences become U+FFFD), `mdb_filehandle_t` is a `HANDLE`, and
-//! `mdb_strerror` gives the C runtime's text for the `errno` values LMDB
-//! uses and the system's message for every other code (a `GetLastError`
-//! value), except for the codes only rlmdb returns, which get the text
-//! they have on Unix: `ENOTSUP` (LMDB 1.0's functions it does not
-//! implement), "Operation not supported", where the system's message for
-//! its value, 129, is an unrelated one ("The %1 application cannot be run
-//! in Win32 mode"); `EPERM` and `EDEADLK` (a write transaction on the
-//! wrong thread, `crate::txn`), "Operation not permitted" and "Resource
-//! deadlock avoided", where the system's messages for 1 and 36 are
-//! "Incorrect function." and one about sharing buffers.
+//! On Windows the library follows C LMDB's `_WIN32` paths:
+//!
+//! * A path is UTF-8. `mdb_fname_init` converts it to UTF-16 with
+//!   `MultiByteToWideChar`, and invalid sequences become U+FFFD.
+//! * `mdb_filehandle_t` is a `HANDLE`.
+//! * `mdb_strerror` gives the C runtime's text for the `errno` values
+//!   LMDB uses, and the system's message for every other code (a
+//!   `GetLastError` value).
+//!
+//! Three codes are the exception. Only rlmdb returns them, and as system
+//! error codes their numbers mean something unrelated. `mdb_strerror`
+//! gives them the text they have on Unix:
+//!
+//! * `ENOTSUP` (129), for LMDB 1.0's functions that rlmdb does not
+//!   implement: "Operation not supported". The system's message for 129
+//!   is "The %1 application cannot be run in Win32 mode".
+//! * `EPERM` (1) and `EDEADLK` (36), for the two thread mistakes with
+//!   write transactions (see `crate::txn`): "Operation not permitted" and
+//!   "Resource deadlock avoided". The system's messages for 1 and 36 are
+//!   "Incorrect function." and one about sharing buffers.
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -142,10 +149,12 @@ pub(crate) fn system_strerror(err: i32) -> *mut std::os::raw::c_char {
 /// the C runtime's text for `ENOENT`, `EIO`, `ENOMEM`, `EACCES`, `EBUSY`,
 /// `EINVAL` and `ENOSPC`, else the system's message ([`rlmdb::strerror`]).
 /// C formats the message into a buffer on its stack; here each code's text
-/// is made once and kept for the life of the process. `ENOTSUP`, which C
-/// never returns, is "Operation not supported" (see the module
-/// documentation; the C runtimes say "not supported" or "Unknown error"),
-/// `EPERM` and `EDEADLK` have the texts of the C runtimes and of Unix.
+/// is made once and kept for the life of the process.
+///
+/// Three codes get a fixed text (see the module documentation):
+/// `ENOTSUP` is "Operation not supported", where the C runtimes say "not
+/// supported" or "Unknown error". `EPERM` and `EDEADLK` have the texts of
+/// the C runtimes, which are also the Unix texts.
 #[cfg(windows)]
 pub(crate) fn system_strerror(err: i32) -> *mut std::os::raw::c_char {
     match err {

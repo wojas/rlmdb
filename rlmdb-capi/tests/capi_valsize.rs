@@ -1,10 +1,17 @@
-//! `tests/c/capi_valsize.c`: keys and data whose size a put refuses
-//! (`MDB_BAD_VALSIZE`), with sizes far beyond their buffer, up to
-//! `SIZE_MAX`, and without a buffer. The program runs against C LMDB 0.9
-//! and 1.0 (the oracles) and against the Rust libraries of both formats
-//! (the 0.9 build is `librlmdb`, the 1.0 build the LMDB 1.0 stub); all must
-//! report no failures. Built with debug assertions, the Rust library would
-//! abort on a slice built over such a size.
+//! Runs `tests/c/capi_valsize.c`: puts with keys and data whose size a
+//! put refuses with `MDB_BAD_VALSIZE`.
+//!
+//! The sizes are far larger than the buffer behind them, up to
+//! `SIZE_MAX`, and some values have no buffer at all. A Rust library
+//! built with debug assertions would abort if it built a slice over such
+//! a size.
+//!
+//! The program runs against four libraries, and all must report no
+//! failures:
+//!
+//! * C LMDB 0.9 and 1.0, the oracles.
+//! * The Rust libraries of both formats: `librlmdb` for 0.9, the LMDB 1.0
+//!   stub for 1.0.
 
 mod common;
 

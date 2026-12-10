@@ -514,8 +514,8 @@ impl PreparedTxn<'_> {
     /// reuses the pages. Same as dropping it.
     pub fn abort(self) {}
 
-    /// [`RwTxn::abort_leaving_writer_mutex`] of a prepared transaction: for
-    /// the C API only, not part of the API.
+    /// The same as [`RwTxn::abort_leaving_writer_mutex`], for a prepared
+    /// transaction. For the C API only; not part of the API.
     #[doc(hidden)]
     pub fn abort_leaving_writer_mutex(self) {
         if let Some(txn) = self.txn {

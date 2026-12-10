@@ -163,11 +163,17 @@ unsafe fn key_input<'a>(key: *const MDB_val) -> Result<&'a [u8], c_int> {
     unsafe { input(key) }.map(Option::unwrap_or_default)
 }
 
-/// The key of a put. A put refuses an empty key and one longer than
-/// `max_key` (`MDB_BAD_VALSIZE`, after its other checks) without reading
-/// it, as C does (`_mdb_cursor_put`: `key->mv_size-1 >= ENV_MAXKEY`): such
-/// a key is replaced by an empty one, which the core refuses at the same
-/// point, and no slice is built over it. Otherwise as [`key_input`].
+/// The key of a put, as a slice.
+///
+/// A put refuses an empty key and a key longer than `max_key` with
+/// `MDB_BAD_VALSIZE`. C refuses them after its other checks and without
+/// reading the key (`_mdb_cursor_put`: `key->mv_size-1 >= ENV_MAXKEY`).
+///
+/// To do the same, this function returns an empty key in place of such a
+/// key. The core refuses the empty key at the point where C refuses the
+/// original. No slice is ever built over a key of a wrong size.
+///
+/// Every other key is handled as in [`key_input`].
 ///
 /// # Safety
 ///
@@ -181,21 +187,26 @@ unsafe fn put_key_input<'a>(key: *const MDB_val, max_key: usize) -> Result<&'a [
     if v.mv_data.is_null() {
         return Err(EINVAL);
     }
-    // SAFETY: non-NULL, at most max_key bytes (checked above) and, per
-    // this function's contract, covers mv_size readable bytes.
+    // SAFETY: mv_data is not NULL and mv_size is at most max_key (both
+    // checked above). Per this function's contract, mv_data covers
+    // mv_size readable bytes.
     Ok(unsafe { std::slice::from_raw_parts(v.mv_data as *const u8, v.mv_size) })
 }
 
-/// The data of a put without `MDB_RESERVE` or `MDB_MULTIPLE`.
+/// The data of a put without `MDB_RESERVE` or `MDB_MULTIPLE`, as a slice.
 ///
-/// C refuses data longer than `MAXDATASIZE` with `MDB_BAD_VALSIZE`
-/// without reading it (`_mdb_cursor_put`). Such data normally goes to the
-/// core as a slice, which the core refuses by its length at C's point. A
-/// slice cannot be built over data without a buffer or with a size above
-/// `isize::MAX`: that data is refused here, before the core checks the
-/// database handle, the flags and the transaction's state, which C checks
-/// first. A put that is wrong in two ways may so report another error
-/// than C; the size is refused either way.
+/// C refuses data longer than `MAXDATASIZE` with `MDB_BAD_VALSIZE` and
+/// does not read it (`_mdb_cursor_put`). Here there are two cases:
+///
+/// * Usually such data goes to the core as a slice. The core looks only
+///   at its length and refuses it at the point where C does.
+/// * Rust cannot build a slice over data that has no buffer, or whose
+///   size is above `isize::MAX`. That data is refused here.
+///
+/// The second case comes earlier than in C. The core has not yet checked
+/// the database handle, the flags and the transaction's state, which C
+/// checks first. So a put that is also wrong in one of those ways returns
+/// `MDB_BAD_VALSIZE` where C returns the other error.
 ///
 /// # Safety
 ///
@@ -203,15 +214,15 @@ unsafe fn put_key_input<'a>(key: *const MDB_val, max_key: usize) -> Result<&'a [
 unsafe fn put_data_input<'a>(data: *const MDB_val) -> Result<&'a [u8], c_int> {
     // SAFETY: per this function's contract.
     let v = unsafe { &*data };
-    // C refuses every size above MAXDATASIZE without reading the data.
-    // Rust cannot build a slice over these two kinds at all.
+    // The second case of the doc comment: the data is too long, and no
+    // slice can be built over it.
     if v.mv_size > MAXDATASIZE && (v.mv_data.is_null() || v.mv_size > isize::MAX as usize) {
         return Err(MdbError::BadValSize.to_err_code());
     }
-    // SAFETY: per this function's contract. The caller's mv_size is
+    // SAFETY: per this function's contract. The size the caller gives is
     // trusted, as every size is: the library cannot know how large the
-    // caller's buffer really is. Data above MAXDATASIZE is only measured
-    // (the core refuses it by its length), never read.
+    // caller's buffer really is. Data longer than MAXDATASIZE is never
+    // read. The core refuses it by its length.
     unsafe { input(data) }.map(Option::unwrap_or_default)
 }
 
@@ -455,21 +466,22 @@ pub unsafe extern "C" fn mdb_cursor_put(
         let db = Dbi::from_raw(c.dbi());
         if let Some((size, count)) = multiple {
             if size.wrapping_sub(1) >= limits.key {
-                // C goes on to its size checks: MDB_BAD_VALSIZE for empty
-                // duplicates and for duplicates longer than the maximum
-                // key size (after MDB_BAD_TXN and the key checks), without
-                // reading the items. Empty data fails the same checks.
+                // The items are empty, or longer than the maximum key size.
+                // C refuses both with MDB_BAD_VALSIZE in its size checks,
+                // which come after MDB_BAD_TXN and the key checks, and it
+                // does not read the items. A put of empty data fails the
+                // same checks, so that is what runs here.
                 let flags = WriteFlags::from_bits_retain(flags & !MDB_MULTIPLE);
                 return w.cursor_put(id, k, &[], flags).map_err(|e| e.to_err_code());
             }
-            // No buffer holds more than isize::MAX bytes: C would read past
-            // the caller's.
+            // No buffer holds more than isize::MAX bytes. C would read
+            // past the caller's buffer here.
             if value.mv_data.is_null() || size * count > isize::MAX as usize {
                 return Err(EINVAL);
             }
-            // SAFETY: data[0] covers count items of size bytes (lmdb.h);
-            // the product does not overflow (checked above) and is at most
-            // isize::MAX.
+            // SAFETY: data[0] covers count items of size bytes (lmdb.h).
+            // The product does not overflow and is at most isize::MAX
+            // (both checked above).
             let items =
                 unsafe { std::slice::from_raw_parts(value.mv_data as *const u8, size * count) };
             // The items may be what MDB_GET_MULTIPLE returned from a dirty

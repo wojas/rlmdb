@@ -114,13 +114,16 @@ jobs:
         run: LINUX_TEST_TARGET=s390x-unknown-linux-gnu scripts/linux-test.sh test -p rlmdb-interop
 
   sanitizers:
-    # The tests of the C API (rlmdb-capi, the FFI layer's unsafe code above
-    # all) with the Rust code built with AddressSanitizer or
-    # ThreadSanitizer: a pinned nightly toolchain with -Zbuild-std, the
-    # sanitizer's runtime linked into the C test programs, every report of
-    # every process collected (scripts/linux-test.sh, LINUX_TEST_SANITIZER).
-    # In the Linux container of scripts/sanitizer-test.sh, the command that
-    # reproduces a failure locally, which also holds the run to 2 GB.
+    # The tests of the C API (rlmdb-capi) with the Rust code built with
+    # AddressSanitizer or ThreadSanitizer. They check the unsafe code of
+    # the FFI layer above all.
+    #
+    # scripts/sanitizer-test.sh runs them in the Linux container and holds
+    # the run to 2 GB. The same command reproduces a failure locally.
+    # scripts/linux-test.sh (LINUX_TEST_SANITIZER) says how a run works: a
+    # pinned nightly toolchain with -Zbuild-std, the sanitizer's runtime
+    # linked into the C test programs, and the reports of every process
+    # collected.
     name: Sanitizer (${{ matrix.sanitizer }}, Linux x86-64)
     runs-on: ubuntu-latest
     timeout-minutes: 90

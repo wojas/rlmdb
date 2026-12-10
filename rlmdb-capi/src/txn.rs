@@ -6,22 +6,26 @@
 //! from begin to abort, as with `MDB_NOTLS` in C.
 //!
 //! Write transactions follow C's thread rule: a write transaction must be
-//! committed or aborted on the thread that began it, because it holds the
-//! environment's writer lock, which on Linux is a process-shared pthread
-//! mutex owned by the locking thread (on macOS a POSIX semaphore, which
-//! tolerates another thread, but programs must not rely on that). Only
-//! one write transaction exists per environment at a time, across all
-//! processes: `mdb_txn_begin` waits for the lock.
+//! committed or aborted on the thread that began it. The reason is the
+//! environment's writer lock, which the transaction holds. On Linux that
+//! lock is a process-shared pthread mutex owned by the thread that locked
+//! it. On macOS it is a POSIX semaphore, which accepts another thread, but
+//! programs must not rely on that. Only one write transaction exists per
+//! environment at a time, across all processes: `mdb_txn_begin` waits for
+//! the lock.
 //!
-//! Two thread mistakes that make C wait for ever are refused (see
-//! "Threads of write transactions" in `crate::handles`): a second write
-//! transaction on a thread that has one open in the same handle
-//! ([`WRITE_TXN_OPEN_ON_THIS_THREAD`]), and, where the writer lock belongs
-//! to a thread, `mdb_txn_commit` or `mdb_txn_prepare` of a top-level write
-//! transaction on another thread ([`WRITE_TXN_OF_OTHER_THREAD`]; the
-//! commit ends the transaction all the same, and `mdb_txn_abort` aborts
-//! the process). Both are checked only when a write transaction begins or
-//! ends.
+//! Two thread mistakes make C wait for ever. Here they return an error:
+//!
+//! * A second write transaction on a thread that already has one open in
+//!   the same environment handle: [`WRITE_TXN_OPEN_ON_THIS_THREAD`].
+//! * `mdb_txn_commit` or `mdb_txn_prepare` of a top-level write
+//!   transaction on another thread than the one that began it, where the
+//!   writer lock belongs to a thread: [`WRITE_TXN_OF_OTHER_THREAD`]. The
+//!   commit still ends the transaction. `mdb_txn_abort` cannot return an
+//!   error and aborts the process.
+//!
+//! Both are checked only when a write transaction begins or ends. The
+//! details are under "Threads of write transactions" in `crate::handles`.
 
 use std::os::raw::{c_int, c_uint};
 use std::ptr::{self, NonNull};
@@ -34,23 +38,31 @@ use crate::SUCCESS;
 
 const EINVAL: c_int = libc::EINVAL;
 
-/// What `mdb_txn_begin` of a write transaction (no parent) returns on a
-/// thread that has a write transaction of the same handle open: the wait
-/// for the writer lock, which that thread holds, would never end (C waits
-/// for ever, and with `MDB_NOLOCK` returns the open transaction's handle
-/// again). `EDEADLK`, "Resource deadlock avoided".
+/// What `mdb_txn_begin` returns for a write transaction without a parent
+/// when the calling thread already has a write transaction open in the
+/// same environment handle: `EDEADLK`, "Resource deadlock avoided".
+///
+/// That thread holds the writer lock, so waiting for it would never end.
+/// C waits for ever. With `MDB_NOLOCK`, C returns the handle of the open
+/// transaction a second time.
 pub const WRITE_TXN_OPEN_ON_THIS_THREAD: c_int = libc::EDEADLK;
 
-/// What `mdb_txn_commit` and `mdb_txn_prepare` of a top-level write
-/// transaction return on another thread than the one that began it, where
-/// the writer lock belongs to that thread
-/// ([`crate::handles::WRITER_LOCK_BELONGS_TO_THREAD`], with a lock file).
-/// The commit ends the transaction without committing it, as a failed
-/// commit does, and the lock stays held by its thread; the prepare leaves
-/// the transaction open for its own thread. (C commits, but the lock stays
-/// held and the next writer, in any process, waits for ever.) `EPERM`,
-/// "Operation not permitted", which `pthread_mutex_unlock` itself returns
-/// to a thread that does not own the mutex.
+/// What `mdb_txn_commit` and `mdb_txn_prepare` return for a top-level
+/// write transaction on another thread than the one that began it:
+/// `EPERM`, "Operation not permitted". `pthread_mutex_unlock` returns the
+/// same code to a thread that does not own the mutex.
+///
+/// This applies where the writer lock belongs to a thread
+/// ([`crate::handles::WRITER_LOCK_BELONGS_TO_THREAD`]) and the
+/// environment has a lock file.
+///
+/// * The commit ends the transaction without committing it, as a failed
+///   commit does. The lock stays held by the thread that began the
+///   transaction.
+/// * The prepare leaves the transaction open for its own thread.
+///
+/// C commits in this case, but the lock stays held, and the next writer
+/// of any process waits for ever.
 pub const WRITE_TXN_OF_OTHER_THREAD: c_int = libc::EPERM;
 
 /// `MDB_TXN_BEGIN_FLAGS` in 0.9.37: the only flag `mdb_txn_begin` uses.
@@ -62,17 +74,19 @@ const TXN_BEGIN_FLAGS: c_uint = MDB_RDONLY;
 /// transaction (waiting for the writer lock; `EACCES` in a read-only
 /// environment). Other flags are ignored, as in C. A write transaction must
 /// end on the thread that began it (see the module documentation).
-/// [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`) for a write transaction on
-/// a thread that has one of this handle open, where C waits for ever.
+/// On a thread that already has a write transaction of this handle open,
+/// a second one returns [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`). C
+/// waits for ever there.
 ///
 /// With a `parent`, a nested write transaction: it sees the parent's
 /// changes, its own become the parent's when it commits and are discarded
 /// when it aborts. While it is active the parent cannot be used
 /// (`MDB_BAD_TXN`), so a parent has at most one child. `EINVAL` for a
 /// read-only parent; `MDB_BAD_TXN` with `MDB_RDONLY` or a blocked parent,
-/// as in C. `EINVAL` for a parent of another environment (C makes a child
-/// that mixes the two). Cursors of the parent (and further ancestors) work through the
-/// child while it is active, as in C: `mdb_cursor_txn` returns the child,
+/// as in C. `EINVAL` for a parent that belongs to another environment; C
+/// begins a child that mixes the two environments. Cursors of the parent
+/// (and further ancestors) work through the child while it is active, as
+/// in C: `mdb_cursor_txn` returns the child,
 /// they keep the position the child leaves them at when it commits and get
 /// their old one back when it aborts, and `mdb_cursor_close` ignores them.
 #[no_mangle]
@@ -117,7 +131,8 @@ pub unsafe extern "C" fn mdb_txn_begin(
     }
     let begun = if flags & MDB_RDONLY == 0 {
         if e.writer_is_this_thread() {
-            // The writer lock is this thread's: waiting would never end.
+            // This thread holds the writer lock. Waiting for it would
+            // never end.
             return WRITE_TXN_OPEN_ON_THIS_THREAD;
         }
         let lock_file = open.flags().bits() & MDB_NOLOCK == 0;
@@ -162,12 +177,16 @@ pub unsafe extern "C" fn mdb_txn_id(txn: *mut MDB_txn) -> usize {
 /// hit an error that left it unusable (`MDB_MAP_FULL`, `MDB_TXN_FULL`,
 /// `MDB_PAGE_FULL`, I/O errors, ...) returns `MDB_BAD_TXN`. For a read-only
 /// transaction (active or reset) this ends it; database handles opened in
-/// it stay valid. [`WRITE_TXN_OF_OTHER_THREAD`] (`EPERM`) for a top-level
-/// write transaction on another thread than its own where its writer lock
-/// belongs to that thread: the transaction ends without being committed,
-/// and its writer lock stays held by that thread, whose next write
-/// transaction in this handle gets [`WRITE_TXN_OPEN_ON_THIS_THREAD`]
-/// (`EDEADLK`); other threads wait for the lock until that thread exits.
+/// it stay valid.
+///
+/// A top-level write transaction on the wrong thread returns
+/// [`WRITE_TXN_OF_OTHER_THREAD`] (`EPERM`). The wrong thread is any thread
+/// but the one that began the transaction, on systems where the writer
+/// lock belongs to that thread. The transaction ends without being
+/// committed, and its thread keeps the writer lock. That thread's next
+/// write transaction in this handle returns
+/// [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`). Other threads wait for
+/// the lock until that thread exits.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_commit(txn: *mut MDB_txn) -> c_int {
     if txn.is_null() {
@@ -180,10 +199,11 @@ pub unsafe extern "C" fn mdb_txn_commit(txn: *mut MDB_txn) -> c_int {
 /// `mdb_txn_abort`: abandon all the operations of the transaction and free
 /// the handle. NULL is ignored. Cursors of a write transaction are closed
 /// (freed) with it; cursors of a read-only transaction stay allocated until
-/// `mdb_cursor_close` (or can be renewed), as in C. On another thread than
-/// the one that began a top-level write transaction whose writer lock
-/// belongs to that thread, the process aborts with a message: the lock
-/// would stay held.
+/// `mdb_cursor_close` (or can be renewed), as in C.
+///
+/// On the wrong thread, the process aborts with a message. This applies
+/// to a top-level write transaction on systems where the writer lock
+/// belongs to the thread that began it: the lock would stay held.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_abort(txn: *mut MDB_txn) {
     if !txn.is_null() {

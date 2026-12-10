@@ -1,19 +1,22 @@
 //! Robustness of the C API's handle rules, called from Rust through the
 //! `rlmdb_capi` rlib (the same functions C programs link against).
 //!
-//! * A read cursor outlives its transaction safely: after reset, commit or
-//!   abort it is detached (`EINVAL`, `mdb_cursor_txn` NULL) until renewed
-//!   or closed, also after `mdb_txn_renew` of a reset transaction.
+//! * A read cursor outlives its transaction safely. After a reset, commit
+//!   or abort of the transaction, the cursor is detached: its operations
+//!   return `EINVAL` and `mdb_cursor_txn` returns NULL. It stays so until
+//!   it is renewed or closed, also after `mdb_txn_renew` of the reset
+//!   transaction.
 //! * `mdb_txn_begin` with a parent of another environment returns
 //!   `EINVAL`.
 //! * A comparison function that calls back into the library with the
 //!   transaction being written gets `EINVAL`, and the operation completes.
-//! * So does one that `mdb_txn_commit` calls (the main database's, for
-//!   the records of named databases).
+//! * The same holds for the comparison function that `mdb_txn_commit`
+//!   calls. That is the main database's, when the commit writes the
+//!   records of named databases.
 //! * A comparison function that frees a handle the running operation uses
 //!   (`mdb_txn_abort`, `mdb_txn_commit`, `mdb_cursor_close`) aborts the
-//!   process with a message instead of a use after free, also during
-//!   `mdb_txn_commit`.
+//!   process with a message. Without that, the handle would be used
+//!   after it was freed. This also holds during `mdb_txn_commit`.
 //! * A callback that unwinds (a Rust panic here, standing in for a C++
 //!   exception: the callback types are `extern "C-unwind"`) aborts the
 //!   process where the library called it, with rlmdb's message and the
@@ -122,10 +125,12 @@ impl Drop for Fixture {
 static TXN: AtomicPtr<MDB_txn> = AtomicPtr::new(ptr::null_mut());
 static CURSOR: AtomicPtr<MDB_cursor> = AtomicPtr::new(ptr::null_mut());
 static REENTRANT_RC: AtomicI32 = AtomicI32::new(0);
-/// Set to make the comparison functions below that check it call back
-/// once (they are also called before the operation under test).
+/// A test sets this to make a comparison function call back into the
+/// library once. The functions below that check it are also called before
+/// the operation under test, and must not call back then.
 static ARMED: AtomicBool = AtomicBool::new(false);
-/// What `cmp_reenters_commit` got back: `mdb_stat`, the child's begin.
+/// The two return codes `cmp_reenters_commit` got back: from `mdb_stat`,
+/// and from the `mdb_txn_begin` of a child.
 static COMMIT_RCS: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 
 fn order(a: *const MDB_val, b: *const MDB_val) -> c_int {
@@ -177,9 +182,12 @@ unsafe extern "C-unwind" fn cmp_aborts_armed_txn(a: *const MDB_val, b: *const MD
     order(a, b)
 }
 
-/// A write transaction of `f` with `cmp` as the main database's
-/// comparison function and a new named database holding one item, so
-/// that its commit writes a record into the main database: it calls `cmp`.
+/// Begins a write transaction of `f` whose commit calls `cmp`.
+///
+/// `cmp` becomes the comparison function of the main database. The
+/// transaction creates a named database with one item. Its commit then
+/// writes the record of that database into the main database, and for
+/// that it calls `cmp`.
 ///
 /// # Safety
 ///

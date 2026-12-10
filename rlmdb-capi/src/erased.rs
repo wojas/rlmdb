@@ -218,9 +218,9 @@ impl ErasedRwTxn {
         self.txn.commit()
     }
 
-    /// Aborts the transaction but leaves the lock file's writer mutex
-    /// locked ([`RwTxn::abort_leaving_writer_mutex`]): `mdb_txn_commit` on
-    /// another thread than the one that owns that mutex.
+    /// Aborts the transaction but leaves the writer mutex of the lock file
+    /// locked. Used when `mdb_txn_commit` runs on another thread than the
+    /// one that owns that mutex. See [`RwTxn::abort_leaving_writer_mutex`].
     pub(crate) fn abort_leaving_writer_mutex(self) {
         (*self.txn).abort_leaving_writer_mutex();
     }
@@ -254,8 +254,8 @@ impl ErasedPreparedTxn {
         self.txn.commit()
     }
 
-    /// As [`ErasedRwTxn::abort_leaving_writer_mutex`], for a prepared
-    /// transaction.
+    /// The same as [`ErasedRwTxn::abort_leaving_writer_mutex`], for a
+    /// prepared transaction.
     pub(crate) fn abort_leaving_writer_mutex(self) {
         (*self.txn).abort_leaving_writer_mutex();
     }

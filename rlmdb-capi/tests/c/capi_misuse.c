@@ -3,29 +3,36 @@
  *   capi_misuse <case> <dir> [9|10]    run one case in the empty <dir>
  *   capi_misuse list                   print the names of the cases
  *
- * The cases are the misuses of the C API that a safety review of
- * rlmdb-capi tried: NULL handles and arguments, handles used after they
- * ended, a second mdb_env_open of one environment, stale database
- * handles, keys of the wrong size, transactions moved between threads,
- * comparison functions that call back into the library. The harness,
- * tests/capi_misuse.rs, holds the table of cases: for each the result
- * rlmdb gives today, or why it is not run (undefined today, or a known
- * defect), and C LMDB 0.9's result where C does not crash. Its module
- * documentation says how to run a case by hand.
+ * The cases are mistakes a C program can make: NULL handles and
+ * arguments, handles used after they ended, a second mdb_env_open of one
+ * environment, stale database handles, keys of the wrong size,
+ * transactions moved between threads, and comparison functions that call
+ * back into the library.
  *
- * Output, on stdout: one line per misused call, "<call>: <result>", where
- * the result is a return code by name (0, EINVAL, MDB_BAD_TXN, ...) or a
- * value; then "done" if the case ran to its end, which includes a correct
- * use of the environment after the misuse (followup()), checked here. A
- * setup step or a follow-up that fails prints a message on stderr and
+ * The harness, tests/capi_misuse.rs, holds the table of cases. For each
+ * case the table has the result with rlmdb, or the reason why the case is
+ * not run (its behaviour is undefined, or it shows a known defect). It
+ * also has the result with C LMDB 0.9 where C does not crash. The module
+ * documentation of the harness says how to run one case by hand.
+ *
+ * Output, on stdout:
+ *
+ *   - One line per misused call: "<call>: <result>". The result is a
+ *     return code by name (0, EINVAL, MDB_BAD_TXN, ...) or a value.
+ *   - Then "done", if the case ran to its end. The end includes a correct
+ *     use of the environment after the misuse (followup()), which this
+ *     program checks.
+ *
+ * A setup step or a follow-up that fails prints a message on stderr and
  * exits with status 2. Output is flushed after every line, so a case that
  * crashes keeps what it printed before.
  *
- * The optional format (Rust builds only) asks for LMDB 0.9 or 1.0
- * environments (rlmdb_env_set_format).
+ * The optional format asks for LMDB 0.9 or 1.0 environments, through
+ * rlmdb_env_set_format. It exists in the Rust builds only.
  *
- * Written for LMDB 0.9's lmdb.h; built against C LMDB 0.9 (the cases
- * whose C result the table has) and against librlmdb.
+ * The program is written for LMDB 0.9's lmdb.h. It is built against
+ * librlmdb, and against C LMDB 0.9 for the cases that have a C result in
+ * the table.
  */
 #include <errno.h>
 #include <stdarg.h>
@@ -60,8 +67,8 @@ static void say(const char *fmt, ...)
 static const char *rc_name(int rc)
 {
 	static char buf[32];
-	/* A path whose directory does not exist: ENOENT, the system's code
-	 * on Windows (as C LMDB). */
+	/* A path whose directory does not exist gives ENOENT. On Windows it
+	 * gives the system's code instead, as with C LMDB. */
 	if (rc == COMPAT_ENOENT_DIR)
 		return "ENOENT";
 	switch (rc) {
@@ -149,8 +156,8 @@ static MDB_env *create_env(int maxdbs)
 	return env;
 }
 
-/* Opens dir. C sets the main database's order only in mdb_dbi_open, so
- * the main database is opened once here (rlmdb does not need it). */
+/* Opens dir, and opens the main database once. C sets the order of the
+ * main database only in mdb_dbi_open. rlmdb does not need the call. */
 static MDB_env *open_env(unsigned flags, int maxdbs)
 {
 	MDB_env *env = create_env(maxdbs);
@@ -203,8 +210,8 @@ static void check_key(MDB_env *env, int i, int gen)
 	mdb_txn_abort(txn);
 }
 
-/* After the misuse, the environment must still work: it reads
- * generation gen, writes another one, reads that, and closes. */
+/* Checks that the environment still works after the misuse. Reads
+ * generation gen, writes another generation, reads that, and closes. */
 static void followup(MDB_env *env, int gen)
 {
 	check_key(env, 7, gen);
@@ -394,8 +401,8 @@ static void read_cursor_after_end(int commit)
 static void read_cursor_after_abort(void) { read_cursor_after_end(0); }
 static void read_cursor_after_commit(void) { read_cursor_after_end(1); }
 
-/* A read cursor of a reset transaction, and after mdb_txn_renew without
- * mdb_cursor_renew. */
+/* A read cursor of a reset transaction. Then the same cursor after
+ * mdb_txn_renew, without mdb_cursor_renew. */
 static void read_cursor_after_reset(void)
 {
 	MDB_env *env = setup(0);
@@ -482,8 +489,9 @@ static void set_mapsize_with_read_txn(void) { set_mapsize_with_txn(MDB_RDONLY); 
 /* Database handles                                                    */
 /* ------------------------------------------------------------------ */
 
-/* Named databases "named1" and "named2" with a value each under "key";
- * the environment reopened, with "named1" open (its handle in *dbi1). */
+/* Makes the named databases "named1" and "named2", each with one value
+ * under "key". Then reopens the environment and opens "named1". Its
+ * handle is returned in *dbi1. */
 static MDB_env *named_setup(MDB_dbi *dbi1)
 {
 	MDB_env *env = open_env(0, 8);
@@ -546,8 +554,8 @@ static void dbi_closed_under_txn(void)
 	followup(env, 0);
 }
 
-/* A closed handle's number, given to another database, used by an old
- * transaction and by a new one. */
+/* The number of a closed handle is given to another database. Then an
+ * old transaction and a new one use that number. */
 static void dbi_number_reused(void)
 {
 	MDB_dbi dbi, dbi2;
@@ -584,9 +592,9 @@ static void put_get(MDB_txn *txn, MDB_dbi dbi, const char *what, const void *kp,
 	rc_line(line, mdb_get(txn, dbi, &k, &out));
 }
 
-/* MDB_INTEGERKEY keys of 3 and 5 bytes and at an odd address, an
- * MDB_INTEGERDUP item of 3 bytes. The keys are in buffers of their exact
- * size (malloc), so that a sanitizer sees a read past them. */
+/* MDB_INTEGERKEY keys of 3 and 5 bytes, one at an odd address, and an
+ * MDB_INTEGERDUP item of 3 bytes. Each key is in a malloc buffer of its
+ * exact size, so that a sanitizer sees a read past it. */
 static void intkey_bad_size(void)
 {
 	MDB_env *env = open_env(0, 4);
@@ -666,8 +674,8 @@ static void run_thread(void *(*fn)(void *), void *arg)
 	ENSURE(pthread_join(th, NULL) == 0);
 }
 
-/* A read transaction begun on thread A, used on B and aborted on C, one
- * after the other. */
+/* A read transaction is begun on thread A, used on thread B and aborted
+ * on thread C, one after the other. */
 static void read_txn_across_threads(void)
 {
 	g_env = setup(0);
@@ -695,8 +703,8 @@ static void *put_all(void *arg)
 	return NULL;
 }
 
-/* A write transaction begun and committed on the main thread, written on
- * another while the main thread waits. */
+/* A write transaction is begun and committed on the main thread. In
+ * between, another thread writes in it while the main thread waits. */
 static void write_txn_used_on_other_thread(void)
 {
 	MDB_txn *txn;
@@ -745,8 +753,8 @@ static void *open_and_read(void *arg)
 	return NULL;
 }
 
-/* Threads that open named databases in their own read transactions at
- * the same time (lmdb.h forbids it; C's handles get freed twice). */
+/* Threads open named databases at the same time, each in its own read
+ * transaction. lmdb.h forbids it. In C, handles get freed twice. */
 static void dbi_open_concurrent(void)
 {
 	MDB_txn *txn;
@@ -783,10 +791,13 @@ static void dbi_open_concurrent(void)
 	followup(g_env, 0);
 }
 
-/* Write transactions on the wrong thread. rlmdb checks the thread only
- * where a top-level write transaction begins and ends; where its writer
- * lock belongs to the thread that took it (a pthread mutex on Linux and
- * FreeBSD, a mutex on Windows), only that thread can commit or abort it. */
+/* Write transactions on the wrong thread.
+ *
+ * rlmdb looks at the thread only when a top-level write transaction
+ * begins and when it ends. On some systems the writer lock belongs to the
+ * thread that took it: a robust pthread mutex on Linux and FreeBSD, a
+ * mutex on Windows. There only that thread can commit or abort the
+ * transaction. */
 
 static MDB_txn *g_child;
 
@@ -818,8 +829,9 @@ static int has_extra(MDB_env *env)
 	return rc == 0;
 }
 
-/* Thread 1 of write_txn_commit_other_thread: begins a write transaction,
- * has thread 2 commit it, then tries to begin another one. */
+/* Thread 1 of write_txn_commit_other_thread. It begins a write
+ * transaction, has thread 2 commit it, and then tries to begin another
+ * one. */
 static void *begin_commit_elsewhere(void *arg)
 {
 	MDB_val k = val("extra", 5), d = val("x", 1);
@@ -833,12 +845,16 @@ static void *begin_commit_elsewhere(void *arg)
 	return NULL;
 }
 
-/* A write transaction committed on another thread than its own. Where
- * the writer lock belongs to the thread that began the transaction, the
- * commit fails, but it ends the transaction (C frees the handle of a
- * failed commit): nothing is committed. The lock stays held by thread 1,
- * whose next write transaction is refused, until thread 1 exits; then
- * the main thread's write transactions (the follow-up) get it. */
+/* A write transaction is committed on another thread than its own.
+ *
+ * Where the writer lock belongs to the thread that began the transaction:
+ *
+ *   - The commit fails and commits nothing. It still ends the
+ *     transaction, because C frees the handle of a failed commit.
+ *   - The lock stays held by thread 1. The next write transaction of
+ *     thread 1 is refused.
+ *   - When thread 1 exits, the next writer takes the lock over. That is
+ *     the follow-up, which writes on the main thread. */
 static void write_txn_commit_other_thread(unsigned flags)
 {
 	g_env = setup(flags);
@@ -878,9 +894,10 @@ static void *abort_child(void *arg)
 	return NULL;
 }
 
-/* Nested transactions ended on another thread than their parent's: they
- * hold no lock of their own. The first child's put is kept, the second's
- * ("extra" deleted) undone. */
+/* Nested transactions are ended on another thread than their parent's.
+ * That works, because they hold no lock of their own. The first child
+ * commits a put, which is kept. The second child deletes "extra" and
+ * aborts, which undoes the delete. */
 static void nested_txn_ended_on_other_thread(void)
 {
 	MDB_val k = val("extra", 5), d = val("x", 1);
@@ -897,8 +914,9 @@ static void nested_txn_ended_on_other_thread(void)
 	followup(g_env, 0);
 }
 
-/* A second write transaction on the thread that has one; a read-only one
- * is fine. (C with MDB_NOLOCK hands out the open transaction again.) */
+/* A thread that has a write transaction open begins a second one. A
+ * read-only transaction is fine there. With MDB_NOLOCK, C hands out the
+ * open transaction a second time. */
 static void write_txn_twice(unsigned flags)
 {
 	MDB_env *env = setup(flags);
@@ -1018,8 +1036,8 @@ static void cmp_reads_txn_during_put(void)
 	followup(g_env, 0);
 }
 
-/* The comparison function of mdb_get (in a read transaction) does
- * `action` with that transaction or its cursor. */
+/* mdb_get runs in a read transaction. Its comparison function does
+ * `action` with that transaction or with its cursor. */
 static void cmp_during_read(int action, int use_cursor)
 {
 	MDB_dbi dbi = cmp_setup();
@@ -1041,9 +1059,9 @@ static void cmp_closes_cursor_during_get(void) { cmp_during_read(CMP_CURSOR_CLOS
 static void cmp_resets_txn_during_get(void) { cmp_during_read(CMP_RESET_RENEW, 0); }
 static void cmp_renews_cursor_during_get(void) { cmp_during_read(CMP_CURSOR_RENEW, 1); }
 
-/* The main database's comparison function does `action` with the write
- * transaction during its mdb_txn_commit (which writes the record of the
- * named database "a" into the main database). */
+/* mdb_txn_commit writes the record of the named database "a" into the
+ * main database, and calls the main database's comparison function for
+ * it. That function does `action` with the transaction being committed. */
 static void cmp_during_commit(int action)
 {
 	MDB_dbi a;
@@ -1061,9 +1079,10 @@ static void cmp_aborts_txn_during_commit(void) { cmp_during_commit(CMP_ABORT); }
 static void cmp_stats_txn_during_commit(void) { cmp_during_commit(CMP_STAT); }
 static void cmp_begins_child_during_commit(void) { cmp_during_commit(CMP_CHILD); }
 
-/* The main database's comparison function does `action` while
- * mdb_dbi_open searches the main database for a named database (in a
- * read transaction, or creating one in a write transaction). */
+/* mdb_dbi_open searches the main database for a named database, and
+ * calls the main database's comparison function for it. That function
+ * does `action`. The open runs in a read transaction, or creates the
+ * database in a write transaction. */
 static void cmp_during_dbi_open(int action, int write)
 {
 	MDB_txn *txn;
@@ -1126,9 +1145,10 @@ static void *renew_cursors(void *arg)
 	return NULL;
 }
 
-/* Thread A resets and renews read transaction T1 and opens cursors on it;
- * thread B renews cursors that were opened on T1 onto its own T2. Each
- * transaction is used by one thread, but the cursors move between them. */
+/* Thread A resets and renews the read transaction T1 and opens cursors
+ * on it. Thread B takes cursors that were opened on T1 and renews them
+ * onto its own transaction T2. Each transaction is used by one thread
+ * only, but the cursors move between the two. */
 static void cursor_renew_race(void)
 {
 	pthread_t a, b;
@@ -1149,8 +1169,9 @@ static void cursor_renew_race(void)
 	followup(g_env, 0);
 }
 
-/* mdb_put with a key size or a data size of SIZE_MAX: the bytes the size
- * claims are not there. C returns MDB_BAD_VALSIZE without reading them. */
+/* mdb_put with a key size or a data size of SIZE_MAX. The bytes that the
+ * size claims do not exist. C returns MDB_BAD_VALSIZE and does not read
+ * them. */
 static void huge_val_size(void)
 {
 	MDB_env *env = setup(0);
@@ -1167,7 +1188,7 @@ static void huge_val_size(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Undefined today: handles used after they ended                      */
+/* Undefined: handles used after they ended                            */
 /* ------------------------------------------------------------------ */
 
 static void read_txn_double_abort(void)
@@ -1372,7 +1393,7 @@ static void write_through_val_default(void) { write_through_val(0); }
 static void write_through_val_writemap(void) { write_through_val(MDB_WRITEMAP); }
 
 /* ------------------------------------------------------------------ */
-/* Undefined today: threads                                            */
+/* Undefined: threads                                                  */
 /* ------------------------------------------------------------------ */
 
 static void *gets_in_shared_txn(void *arg)

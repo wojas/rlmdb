@@ -541,14 +541,20 @@ impl<'env> RwTxn<'env> {
     pub fn abort(self) {}
 
     /// Discards all changes as [`abort`](RwTxn::abort) does, but leaves the
-    /// shared writer mutex of the lock file locked. For the C API only,
-    /// where a top-level write transaction may end on another thread than
-    /// the one that began it: where that mutex belongs to the locking
-    /// thread (a robust pthread mutex, a Windows mutex), no other thread
-    /// may unlock it, so it stays held by the thread that began the
-    /// transaction, as in C after an end on the wrong thread. The
-    /// in-process writer lock of the handle is released. Not part of the
-    /// API: an `RwTxn` is `!Send`, so a Rust program cannot get there.
+    /// writer mutex of the lock file locked. For the C API only; not part
+    /// of the API.
+    ///
+    /// The C API lets a program end a top-level write transaction on
+    /// another thread than the one that began it. On some systems the
+    /// writer mutex belongs to the thread that locked it (a robust pthread
+    /// mutex, a Windows mutex), and no other thread may unlock it. There
+    /// the mutex stays held by the thread that began the transaction, as
+    /// it does in C after an end on the wrong thread.
+    ///
+    /// The writer lock inside the process is released as usual.
+    ///
+    /// A Rust program cannot get into this situation, because an `RwTxn`
+    /// is `!Send`.
     #[doc(hidden)]
     pub fn abort_leaving_writer_mutex(mut self) {
         if let Some(lock) = &mut self.lock {
