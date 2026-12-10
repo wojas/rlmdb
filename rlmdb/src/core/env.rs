@@ -1143,7 +1143,7 @@ impl Environment {
         self.data_map().sync(0, len, asynchronous)?;
         // C: `msync` does not flush the drive's cache on macOS (nor the
         // file's metadata on Windows).
-        if !asynchronous && cfg!(any(target_os = "macos", target_os = "ios", windows)) {
+        if !asynchronous && cfg!(any(target_vendor = "apple", windows)) {
             os::fdatasync(&self.data_file)?;
         }
         Ok(())

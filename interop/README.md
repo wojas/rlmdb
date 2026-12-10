@@ -45,9 +45,10 @@ environment and checking what each sees.
   otherwise.
 
 * `rtools` (`src/bin/rtools.rs`) is the Rust tools of `../rlmdb-tools` in
-  one executable (`rtools mdb_stat -a env` runs `mdb_stat` with `argv[0]`
-  `mdb_stat`): cargo builds a package's binaries for its own tests only,
-  and the C 1.0 tools the Rust ones are compared with are built here.
+  one executable (`rtools mdb_stat -a env` runs what `rlmdb_stat` runs,
+  with `argv[0]` `mdb_stat`): cargo builds a package's binaries for its
+  own tests only, and the C 1.0 tools the Rust ones are compared with are
+  built here.
 
 The C programs are compiled into `$OUT_DIR/bin` (`interop::bins` has the
 paths); `rpeer` and `rtools` are normal `[[bin]]`s of this crate.
@@ -71,6 +72,7 @@ open in one process (`rpeer formats-loop`).
 `RLMDB_TEST_SCOPE=platform` (read at test time, by every crate's tests)
 selects the platform suite, which the CI of macOS, Windows (MSVC) and
 Linux arm64 runs; Linux x86-64's CI, the nightly runs on every platform
+(Android in a Termux container)
 and `scripts/check-all.sh` run everything. The platform suite keeps what
 depends on the platform: of the scenario matrix, every pair at the OS
 page size with the scenarios of `scenarios::PLATFORM_SCENARIOS` (the
@@ -150,7 +152,7 @@ placeholders); or a peer completes a command but prints a
 | `RLMDB_TEST_SCOPE` | `platform`: the platform suite (see "Scope" below); unset: everything |
 | `RLMDB_TEST_SCRATCH` | directory for the environments (a file system in memory in CI); unset: the system's temporary directory. Copy targets stay in `target/tmp` (`TestEnv::derived_on_disk`) |
 | `INTEROP_LOOP_SECS` | duration of `writer-loop`/`reader-loop` runs in the scenarios (default 1.5) |
-| `INTEROP_TIMEOUT_SECS` | a peer running longer is killed and the test fails (default 120) |
+| `INTEROP_TIMEOUT_SECS` | a peer, or a tool that a test runs, is killed when it runs longer, and the test fails with its command line (default 120) |
 | `INTEROP_RPEER` | path of the Rust peer (else found via `CARGO_BIN_EXE_rpeer` or next to the test binary) |
 | `INTEROP_KEEP` | keep the temporary directories (`interop-*`) of the environments, to look at the files after a failure |
 | `INTEROP_NO_ROBUST_MUTEX` | the writer mutex does not recover from a killed owner (QEMU user emulation, which `scripts/linux-test.sh` sets for `LINUX_TEST_TARGET` runs): `killed_writer` expects the next writer to wait, as on macOS |
@@ -211,7 +213,7 @@ sources are vendored in `../tests/lmdb-c/1.0` (`../tests/lmdb-c/README.md`).
   is right (`diff10_dupfixed_1byte_upper_wraps`: `mp_upper` of a
   `P_LEAF2` page wraps on 64 KiB pages; `diff10_write_map`: C 1.0 with
   `MDB_WRITEMAP` asserts at a commit with loose pages, `KNOWN_C_BUGS.md`
-  row 77), and `cpeer10_ndebug`, the 1.0 C peer on that library, which
+  row 78), and `cpeer10_ndebug`, the 1.0 C peer on that library, which
   runs the peer's commands given `--writemap` for the same reason. Not built: `mtest6` (needs `MDB_DEBUG`),
   `mtest_enc2` and `mtest_enc4` (they load the libsodium module
   `crypto.lm`), `mplay` (a log replayer, not a test).
@@ -768,7 +770,7 @@ gen 3 4 --intdup --dups 3   value0=000000005e89d359 value1=010000005f89d359 valu
 | `copy_dump_equal` | plain and compacting copies by both peers and `mdb_copy [-c]`: same dumps, valid page usage, compacted copy has no free pages and txnid 1 |
 | `mvcc_hold_reader` | a reader pins a snapshot, the writer deletes and rewrites everything and commits 2000 more txns; the snapshot still verifies the old data; reader table shows the holder |
 | `concurrent_writers_readers` | two writer loops (one per peer of the pair, synced and `--nosync`) and reader loops of all three peers at once; no lost updates, consistent snapshots |
-| `write_map_writers` | `MDB_WRITEMAP`: a fill with the flag extends the data file to the map size; a reader of the other peer pins that snapshot while two writer loops with the flag (one per peer) and reader loops of all three peers run; the pinned snapshot keeps the old data, no lost updates, page audit. Skipped for C 1.0 at pages smaller than the OS's (`KNOWN_C_BUGS.md` row 78) |
+| `write_map_writers` | `MDB_WRITEMAP`: a fill with the flag extends the data file to the map size; a reader of the other peer pins that snapshot while two writer loops with the flag (one per peer) and reader loops of all three peers run; the pinned snapshot keeps the old data, no lost updates, page audit. Skipped for C 1.0 at pages smaller than the OS's (`KNOWN_C_BUGS.md` row 79) |
 | `freelist_after_writer_loop` | many commits with nested txns and aborts; audit; `mdb_stat -ff` and `stat` agree with the walk |
 | `readers_list` | slots visible across processes both ways, also when the reader peer opened the lock file first; freed on exit |
 | `nested_txns` | `nested-test` twice, checked by both peers |
@@ -832,7 +834,7 @@ gen 3 4 --intdup --dups 3   value0=000000005e89d359 value1=010000005f89d359 valu
   last `fputs` result of `mdb_reader_list` as its error code).
 * **`mdb_load`** loses the DB flags (`dupsort=1`, …) of the *first* database
   in its input: `readhdr()` parses them before the load loop, whose first
-  statement is `flags = 0;` (since ITS#8662, 2017). The Rust `mdb_load`
+  statement is `flags = 0;` (since ITS#8662, 2017). `rlmdb_load`
   should not copy this bug; the scenario avoids it by sorting a flag-less DB
   first.
 * **`mdb_dump -a`** dumps only named DBs (not the main DB's records) and

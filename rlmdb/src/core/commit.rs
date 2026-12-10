@@ -610,7 +610,7 @@ pub(crate) fn write_meta_page(
         _ => env.data_file(),
     };
     let written = os::write_all_at(fd, &buf[META_MAPSIZE..], off).and_then(|()| {
-        if cfg!(any(target_os = "macos", target_os = "ios")) && sync_fd {
+        if cfg!(target_vendor = "apple") && sync_fd {
             // O_DSYNC does not flush the drive cache on macOS.
             if let Some(f) = env.meta_file() {
                 os::fdatasync(f)?;
@@ -700,8 +700,8 @@ fn sync_meta_mapped(env: &Environment, toggle: usize, force_sync: bool) -> std::
     env.data_map().sync(toggle * ps, ps, asynchronous)?;
     // C: `msync` does not flush the drive's cache on macOS. On Windows
     // `FlushViewOfFile` leaves the pages in the file system's cache, which
-    // C 0.9 does not flush there (`KNOWN_C_BUGS.md` row 79).
-    if cfg!(any(target_os = "macos", target_os = "ios")) || (cfg!(windows) && !asynchronous) {
+    // C 0.9 does not flush there (`KNOWN_C_BUGS.md` row 80).
+    if cfg!(target_vendor = "apple") || (cfg!(windows) && !asynchronous) {
         os::fdatasync(env.data_file())?;
     }
     Ok(())
@@ -743,7 +743,7 @@ pub(crate) fn write_duplicate_meta(env: &Environment, meta: &Meta) -> bool {
         }
     } else {
         let written = os::write_all_at(fd, &buf[META_MAPSIZE..], off).and_then(|()| {
-            if cfg!(any(target_os = "macos", target_os = "ios")) && sync_fd {
+            if cfg!(target_vendor = "apple") && sync_fd {
                 if let Some(f) = env.meta_file() {
                     os::fdatasync(f)?;
                 }

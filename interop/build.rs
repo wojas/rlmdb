@@ -358,7 +358,7 @@ fn build_lmdb10(
     exported.push((name, exe));
     // The C peer on that library, for writes with MDB_WRITEMAP: the
     // upstream build asserts at a commit with loose pages before any page
-    // came from the free DB (KNOWN_C_BUGS.md row 77).
+    // came from the free DB (KNOWN_C_BUGS.md row 78).
     let name = "cpeer10_ndebug".to_string();
     let exe = link_with(bin_dir, &name, &peer_objs, &ndebug_lib_objs, dl_libs());
     exported.push((name, exe));
@@ -453,6 +453,12 @@ fn c_build(lmdb_dir: &Path) -> cc::Build {
     }
     if !target_windows() {
         b.flag("-pthread");
+    }
+    // On Android, define `ANDROID`, as Android's build systems do: C 0.9
+    // tests it to build without robust mutexes (bionic has none; mdb.c line
+    // 297).
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        b.define("ANDROID", None);
     }
     b.flag("-W")
         .flag("-Wall")

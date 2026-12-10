@@ -295,15 +295,19 @@ pub fn hold_secs() -> String {
 }
 
 /// Whether the shared writer mutex recovers from a killed owner: robust
-/// process-shared mutexes on Linux and FreeBSD, unless
+/// process-shared mutexes on Linux, FreeBSD, illumos and Solaris, unless
 /// `$INTEROP_NO_ROBUST_MUTEX` is set, and Windows' named mutexes, which the
 /// kernel abandons when their owner dies. QEMU user emulation (`scripts/linux-test.sh` with
 /// `LINUX_TEST_TARGET`, which sets it) does not pass the robust futex list
 /// to the kernel, so a mutex whose owner died is never marked
 /// `EOWNERDEAD`: as with macOS semaphores, the next locker waits.
 pub fn robust_mutexes() -> bool {
-    (cfg!(any(target_os = "linux", target_os = "freebsd"))
-        && std::env::var_os("INTEROP_NO_ROBUST_MUTEX").is_none())
+    (cfg!(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "illumos",
+        target_os = "solaris"
+    )) && std::env::var_os("INTEROP_NO_ROBUST_MUTEX").is_none())
         || cfg!(windows)
 }
 
@@ -1037,12 +1041,13 @@ pub fn delete_verify(pair: Pair) -> Result<()> {
 
 /// `KNOWN_C_BUGS.md` row 34: C 1.0's `mdb_env_set_pagesize` stores the page
 /// size in `me_os_psize`, so a copy by a process that called it opens the
-/// destination with `O_DIRECT` (Linux) and writes multiples of the page
-/// size, which fails with `EINVAL` on file systems that honour `O_DIRECT`
-/// when the page size is below the device's logical block size. `None`,
-/// with a SKIPPED note, when `out` is exactly that failure (the C 1.0 peer
-/// on Linux, a page size below 4 KiB, `mdb_env_copy2` failing with
-/// `EINVAL`); `Some(out)` when the copy succeeded; the error otherwise.
+/// destination with `O_DIRECT` (Linux and Android) and writes multiples of
+/// the page size, which fails with `EINVAL` on file systems that honour
+/// `O_DIRECT` when the page size is below the device's logical block size.
+/// `None`, with a SKIPPED note, when `out` is exactly that failure (the C
+/// 1.0 peer on Linux or Android, a page size below 4 KiB, `mdb_env_copy2`
+/// failing with `EINVAL`); `Some(out)` when the copy succeeded; the error
+/// otherwise.
 pub fn copy_or_skip(
     copier: Peer,
     pair: &Pair,
@@ -1055,7 +1060,7 @@ pub fn copy_or_skip(
     let unbuffered_failure = if cfg!(windows) {
         out.stderr.contains("failed: 87") || out.stderr.contains("parameter is incorrect")
     } else {
-        cfg!(target_os = "linux")
+        cfg!(any(target_os = "linux", target_os = "android"))
             && (out.stderr.contains("Invalid argument") || out.stderr.contains("failed: 22"))
     };
     if copier == Peer::C10
@@ -1329,7 +1334,7 @@ pub fn write_map_writers(pair: Pair) -> Result<()> {
     if small && pair.peers().contains(&Peer::C10) {
         skipped(format_args!(
             "write_map_writers: C 1.0 cannot commit with MDB_WRITEMAP on pages \
-             smaller than the OS's that it was asked for (KNOWN_C_BUGS.md row 78)"
+             smaller than the OS's that it was asked for (KNOWN_C_BUGS.md row 79)"
         ));
         return Ok(());
     }

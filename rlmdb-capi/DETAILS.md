@@ -73,6 +73,7 @@ native-static-libs`):
 | Platform | Link line |
 |---|---|
 | Linux (glibc) | `librlmdb.a -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc` |
+| Android | `librlmdb.a -ldl -llog -lunwind -lm -lc` |
 | macOS | `librlmdb.a` (rustc lists `-liconv -lSystem -lc -lm`; the compiler driver adds the last three) |
 | Windows, MinGW-w64 (`x86_64-pc-windows-gnu`) | `librlmdb.a -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp` |
 | Windows, MSVC (`x86_64-pc-windows-msvc`) | `rlmdb.lib legacy_stdio_definitions.lib kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib` (compile with `cl /MD`: the library uses the dynamic C runtime, `msvcrt`) |
@@ -89,7 +90,9 @@ interop tests link the C peer this way, tested on OpenBSD and FreeBSD, see
 -lprocstat -ldevstat -lpthread -lgcc_s -lc -lm`, NetBSD `-lutil -lrt
 -lexecinfo -lpthread -lgcc_s -lc -lm`, OpenBSD `-lpthread -lc++abi -lc -lm
 -lutil -lexecinfo -lcompiler_rt`, DragonFly `-lrt -lutil -lexecinfo -lkvm
--lpthread -lgcc_pic -lc -lm`.
+-lpthread -lgcc_pic -lc -lm`. On illumos `-lsendfile -llgrp -lsocket
+-lposix4 -lpthread -lresolv -lnsl -lumem -lgcc_s -lc -lm -lrt`, on Solaris
+the same without `-lnsl -lumem`.
 
 Load only one of the three into a process: each is a complete copy of
 the library with its own process-wide state, as two different C
@@ -335,8 +338,9 @@ int rlmdb_env_set_pagesize(MDB_env *env, unsigned size);    /* LMDB 1.0's mdb_en
   (`rlmdb_set_default_format`), else the format the environment variable
   `RLMDB_DEFAULT_FORMAT` names (`0.9` or `1.0`; other values are ignored),
   else the library's: LMDB 0.9 in `librlmdb` and the 0.9 stub, because
-  almost all programs are written for LMDB 0.9 today (and every C release
-  reads its files; this may change in a later release), LMDB 1.0 in the
+  almost all programs are written for LMDB 0.9 today (C LMDB 0.9 and 1.0
+  each open only their own format; this default may change in a later
+  release), LMDB 1.0 in the
   1.0 stub (so that a program built for C 1.0 gets 1.0 files without
   asking). An explicit choice of the program wins over the variable and
   the library. **The variable is experimental**: it may be removed or
@@ -549,7 +553,7 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | Opening one environment twice in a process | Allowed but unsafe (setting the lock file up again re-initialises the reader table under the first handle's readers; closing one handle drops the other's locks). | `mdb_env_open` fails with `EBUSY`, also under another name (a symlink, hard links of its files, a bind mount) and before it touches the lock file, except under `MDB_NOLOCK`, where handles share one in-process reader table and writer lock (see "Several handles and `dlopen`"). |
 | Read transactions with `MDB_NOLOCK` | Not tracked: a write transaction of the same process reuses pages a live read transaction still reads (`lmdb.h` asks the caller to prevent that), and writers of different handles are not serialised. | Tracked in memory (`../KNOWN_C_BUGS.md` row 35), in one table for all `MDB_NOLOCK` handles of the environment in the process, which also share a writer lock: writers of the process never reuse pages its readers read. `mdb_env_info` (`me_numreaders` 0), `mdb_reader_list` (`(no reader locks)`) and `mdb_reader_check` (none cleared) report what C reports. Other processes remain the caller's job, as in C. |
 | `MDB_PREVSNAPSHOT` (LMDB 1.0's, see "Data-file formats") | 0.9: unknown, `EINVAL`. C 1.0: the first commit after the open publishes the older meta page's txnid in the lock file, so the commit is invisible and the next one overwrites it (`../KNOWN_C_BUGS.md` row 67); a read-only handle next to other processes publishes it there too, and their next commit overwrites the latest one (row 68); a plain copy keeps the latest commit's meta page but not its pages (row 69); a handle that closes holding the exclusive lock (read-only, or a writer without a commit) leaves the older txnid to the processes that waited, whose next commit overwrites the latest one (row 70); `mdb_env_rollback` while the flag lasts keeps the flag, which then picks the page the rollback wrote: `mdb_env_info` and `mdb_env_stat` report txnid 0 and an empty main DB until the next commit, and without a lock file its transactions read that page (C 1.0's read aborts on an assertion) (row 71). Two `MDB_NOLOCK` handles of one file may use it, uncoordinated. | For both formats. The commit's txnid stays published; a read-only handle next to other processes copies the older meta page holding the writer mutex for a moment and pins it in its reader slot, leaving `mti_txnid` alone; a plain copy is a copy of the previous snapshot; a handle that closes holding the exclusive lock publishes the newest txnid first; `mdb_env_rollback` while the flag lasts is C's, then ends the flag (the data file and `mti_txnid` are C's; the handle reports the snapshot that is now the newest). An `MDB_NOLOCK` handle with the flag has the file to itself in the process until its first commit (until it is closed, read-only): `EBUSY` for its open while the process has the file open, and for other opens meanwhile. |
-| `MDB_WRITEMAP` | Writes through a writable map; extends the data file to the map size (`ftruncate` in `mdb_env_open` and `mdb_env_set_mapsize`). | The same: dirty pages are pages of a writable map, the meta page is written through it, both are synced with `msync` (`MDB_MAPASYNC`: asynchronously); the data file is extended to the map size, but never shortened (`../KNOWN_C_BUGS.md` row 57). Its limits are C's: `mdb_env_get_flags` reports it, `mdb_env_set_flags` cannot change it (`EINVAL`), `MDB_RDONLY` drops it, nested transactions are refused (`MDB_BAD_TXN`, also in the 1.0 stub, where C 1.0 returns `EINVAL`). The `msync` of the meta page starts on an OS page also with pages smaller than the OS's (C 1.0 fails there, `../KNOWN_C_BUGS.md` row 78). |
+| `MDB_WRITEMAP` | Writes through a writable map; extends the data file to the map size (`ftruncate` in `mdb_env_open` and `mdb_env_set_mapsize`). | The same: dirty pages are pages of a writable map, the meta page is written through it, both are synced with `msync` (`MDB_MAPASYNC`: asynchronously); the data file is extended to the map size, but never shortened (`../KNOWN_C_BUGS.md` row 57). Its limits are C's: `mdb_env_get_flags` reports it, `mdb_env_set_flags` cannot change it (`EINVAL`), `MDB_RDONLY` drops it, nested transactions are refused (`MDB_BAD_TXN`, also in the 1.0 stub, where C 1.0 returns `EINVAL`). The `msync` of the meta page starts on an OS page also with pages smaller than the OS's (C 1.0 fails there, `../KNOWN_C_BUGS.md` row 79). |
 | `MDB_MAPASYNC` | Asynchronous `msync` with `MDB_WRITEMAP`. | The same. |
 | `MDB_FIXEDMAP`, `MDB_NOMEMINIT` | Honoured. | Accepted and ignored (`mdb_env_get_flags` reports them). A new environment records map address 0 (`KNOWN_C_BUGS.md` row 9); a C-created `MDB_FIXEDMAP` environment's recorded address is reported by `mdb_env_info`. |
 | Handles of existing databases opened in a transaction | Visible to other transactions only after that transaction commits; closed if it aborts (read or write transaction). | Published at once and kept after commit or abort. Handles of databases *created* by a write transaction follow C (published at commit, closed on abort). |

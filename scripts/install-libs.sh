@@ -65,7 +65,7 @@ case $triple in
   *-apple-darwin) kind=macos ;;
   *-windows-msvc) kind=msvc ;;
   *-windows-gnu*) kind=mingw ;;
-  *-linux-*|*-freebsd|*-netbsd|*-openbsd|*-dragonfly) kind=elf ;;
+  *-linux-*|*-freebsd|*-netbsd|*-openbsd|*-dragonfly|*-illumos|*-solaris) kind=elf ;;
   *) echo "install-libs.sh: unsupported target $triple" >&2; exit 2 ;;
 esac
 
@@ -84,11 +84,14 @@ fi
 # native-static-libs; rlmdb-capi/DETAILS.md has the table).
 case $triple in
   *-linux-gnu*) syslibs="-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc" ;;
+  *-linux-android*) syslibs="-ldl -llog -lunwind -lm -lc" ;;
   *-apple-darwin) syslibs="-liconv" ;;
   *-freebsd) syslibs="-lrt -lutil -lexecinfo -lkvm -lmemstat -lprocstat -ldevstat -lpthread -lgcc_s -lc -lm" ;;
   *-netbsd) syslibs="-lutil -lrt -lexecinfo -lpthread -lgcc_s -lc -lm" ;;
   *-openbsd) syslibs="-lpthread -lc++abi -lc -lm -lutil -lexecinfo -lcompiler_rt" ;;
   *-dragonfly) syslibs="-lrt -lutil -lexecinfo -lkvm -lpthread -lgcc_pic -lc -lm" ;;
+  *-illumos) syslibs="-lsendfile -llgrp -lsocket -lposix4 -lpthread -lresolv -lnsl -lumem -lgcc_s -lc -lm -lrt" ;;
+  *-solaris) syslibs="-lsendfile -llgrp -lsocket -lposix4 -lpthread -lresolv -lgcc_s -lc -lm -lrt" ;;
   *-windows-gnu*) syslibs="-lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp" ;;
   *-windows-msvc) syslibs="-llegacy_stdio_definitions -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp" ;;
   *) syslibs= ;;
