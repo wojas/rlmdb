@@ -3,9 +3,11 @@
 //! `mdb_env_close0` does: it clears the reader slots of the process that
 //! closes (`getpid()` at the close), not of the process that opened the
 //! environment, so the parent's read transactions keep their snapshots.
-//! The tests fork this test process; the child only closes the
-//! environment and exits. Both formats, as the lock files differ
-//! (versions 1 and 2).
+//! The tests fork this test process; the child closes the environment
+//! and exits, or (the safe way for a child to use the database, as
+//! `lmdb.h` asks not to use a handle after `fork()`) closes it and opens
+//! it again as its own, reads and writes. Both formats, as the lock files
+//! differ (versions 1 and 2).
 //!
 //! The tests of this file run one at a time ([`ONE_AT_A_TIME`]): a fork
 //! while another test thread holds a lock of the library (its registry of
@@ -178,5 +180,194 @@ fn child_close_keeps_parent_prev_snapshot() {
             "{format:?}: after the child's close"
         );
         assert_eq!(env.info().unwrap().last_txnid, 1, "{format:?}");
+    }
+}
+
+/// Writes round `round` of the main database: every value, except that the
+/// odd keys are deleted if `delete_odd`.
+fn write_round(env: &Environment, round: usize, delete_odd: bool) {
+    let mut txn = env.begin_rw_txn().unwrap();
+    for i in 0..KEYS {
+        if delete_odd && i % 2 == 1 {
+            txn.del(Dbi::MAIN, &key(i), None).unwrap();
+        } else {
+            txn.put(Dbi::MAIN, &key(i), &value(round, i), WriteFlags::empty())
+                .unwrap();
+        }
+    }
+    txn.commit().unwrap();
+}
+
+/// The number of keys whose value in `txn` is not round `round`'s:
+/// (changed values, missing keys).
+fn differences(txn: &impl Transaction, round: usize) -> (usize, usize) {
+    let (mut wrong, mut missing) = (0, 0);
+    for i in 0..KEYS {
+        match txn.get(Dbi::MAIN, &key(i)).unwrap() {
+            Some(v) if v == value(round, i).as_slice() => {}
+            Some(_) => wrong += 1,
+            None => missing += 1,
+        }
+    }
+    (wrong, missing)
+}
+
+/// The key the child writes.
+const CHILD_KEY: &[u8] = b"written-by-child";
+
+/// The safe way for a forked child to use the database: it leaves the
+/// inherited transactions alone, closes the inherited environment and
+/// opens it again as its own. Its reopened handle reads what the parent
+/// committed before the fork and writes (round 1 of every value and
+/// [`CHILD_KEY`]); the parent's read transaction, open at the fork, keeps
+/// its slot and its snapshot through the child's commit and through
+/// `parent_rounds` commits of the parent after it.
+fn child_reopens(format: Format, parent_rounds: usize) {
+    let dir = common::tempdir();
+    let env = open(dir.path(), format, EnvironmentFlags::empty());
+    write_round(&env, 0, false);
+    let parent = std::process::id() as i32;
+
+    let rtxn = env.begin_ro_txn().unwrap();
+    let snapshot = rtxn.id();
+    let before = env.reader_list().unwrap();
+    assert_eq!(before.len(), 1, "{format:?}: {before:?}");
+
+    let Some(child) = fork() else {
+        std::mem::forget(rtxn);
+        exit_child(|| {
+            drop(env);
+            let env = open(dir.path(), format, EnvironmentFlags::empty());
+            // The parent's reader is visible and alive (its pid lock
+            // holds), so a stale-reader check leaves it.
+            let readers = env.reader_list().unwrap();
+            assert!(
+                readers
+                    .iter()
+                    .any(|r| r.pid == parent && r.txnid == Some(snapshot)),
+                "{readers:?}"
+            );
+            assert_eq!(env.reader_check().unwrap(), 0);
+            {
+                let txn = env.begin_ro_txn().unwrap();
+                assert_eq!(txn.id(), snapshot);
+                assert_eq!(differences(&txn, 0), (0, 0));
+            }
+            let mut txn = env.begin_rw_txn().unwrap();
+            for i in 0..KEYS {
+                txn.put(Dbi::MAIN, &key(i), &value(1, i), WriteFlags::empty())
+                    .unwrap();
+            }
+            txn.put(Dbi::MAIN, CHILD_KEY, b"1", WriteFlags::empty())
+                .unwrap();
+            txn.commit().unwrap();
+            let txn = env.begin_ro_txn().unwrap();
+            assert_eq!(txn.id(), snapshot + 1);
+            assert_eq!(differences(&txn, 1), (0, 0));
+        })
+    };
+    assert!(child_succeeded(child), "{format:?}: the child failed");
+
+    // The child's slot is gone, the parent's is unchanged.
+    assert_eq!(env.reader_list().unwrap(), before, "{format:?}");
+    assert_eq!(env.reader_check().unwrap(), 0, "{format:?}");
+
+    // A new transaction sees the child's commit.
+    {
+        let txn = env.begin_ro_txn().unwrap();
+        assert_eq!(txn.id(), snapshot + 1, "{format:?}");
+        assert_eq!(differences(&txn, 1), (0, 0), "{format:?}");
+        assert_eq!(
+            txn.get(Dbi::MAIN, CHILD_KEY).unwrap(),
+            Some(&b"1"[..]),
+            "{format:?}"
+        );
+    }
+
+    // The parent still writes: one commit, or `parent_rounds` commits that
+    // replace or delete every value and would reuse the pages of the
+    // parent's snapshot if its slot were gone.
+    let last = 1 + parent_rounds.max(1);
+    for round in 2..=last {
+        write_round(&env, round, parent_rounds > 0 && round == last);
+    }
+    {
+        let txn = env.begin_ro_txn().unwrap();
+        assert_eq!(txn.id(), snapshot + last as u64, "{format:?}");
+        let expected = if parent_rounds > 0 {
+            (0, KEYS / 2)
+        } else {
+            (0, 0)
+        };
+        assert_eq!(differences(&txn, last), expected, "{format:?}");
+    }
+
+    assert_eq!(rtxn.id(), snapshot, "{format:?}");
+    assert_eq!(
+        differences(&rtxn, 0),
+        (0, 0),
+        "{format:?}: the parent's snapshot changed (changed values, missing keys)"
+    );
+    assert_eq!(rtxn.get(Dbi::MAIN, CHILD_KEY).unwrap(), None, "{format:?}");
+}
+
+/// A forked child closes the inherited environment, opens it again, reads
+/// and writes; the parent's open read transaction is unaffected, and the
+/// parent sees the child's commit and writes after it.
+#[test]
+fn child_reopen_reads_and_writes() {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for format in FORMATS {
+        child_reopens(format, 0);
+    }
+}
+
+/// As [`child_reopen_reads_and_writes`], with four commits of the parent
+/// after the child's work: the parent's snapshot is still pinned.
+#[test]
+fn child_reopen_keeps_parent_snapshot_pinned() {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for format in FORMATS {
+        child_reopens(format, 4);
+    }
+}
+
+/// A child that opens the environment again without closing the inherited
+/// handle first gets `EBUSY` (the process-wide registry, copied into the
+/// child, still lists the environment) before any file is touched. Once it
+/// closes the inherited handle, the open succeeds. The parent's read
+/// transaction keeps its slot and its snapshot.
+#[test]
+fn child_open_without_close_is_busy() {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for format in FORMATS {
+        let dir = common::tempdir();
+        let env = open(dir.path(), format, EnvironmentFlags::empty());
+        write_round(&env, 0, false);
+        let rtxn = env.begin_ro_txn().unwrap();
+        let before = env.reader_list().unwrap();
+
+        let Some(child) = fork() else {
+            std::mem::forget(rtxn);
+            exit_child(|| {
+                let again = Environment::builder()
+                    .format(format)
+                    .map_size(64 << 20)
+                    .flags(EnvironmentFlags::NO_SYNC)
+                    .open(dir.path());
+                assert!(matches!(again, Err(rlmdb::Error::EnvAlreadyOpened)));
+                drop(env);
+                let env = open(dir.path(), format, EnvironmentFlags::empty());
+                let txn = env.begin_ro_txn().unwrap();
+                assert_eq!(differences(&txn, 0), (0, 0));
+            })
+        };
+        assert!(child_succeeded(child), "{format:?}: the child failed");
+
+        assert_eq!(env.reader_list().unwrap(), before, "{format:?}");
+        for round in 1..=4 {
+            write_round(&env, round, round == 4);
+        }
+        assert_eq!(differences(&rtxn, 0), (0, 0), "{format:?}");
     }
 }
