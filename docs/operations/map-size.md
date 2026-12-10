@@ -255,7 +255,8 @@ shorter. To get a smaller file, make a compacting copy and use the copy.
 !!! danger "A compacting copy starts again at transaction ID 1"
 
     Do not do this where transaction IDs are used for backups,
-    replication or versions, as with values that have Lightning Stream
+    replication or versions, as with values that have
+    [Lightning Stream](https://doc.powerdns.com/lightningstream/)
     headers. See
     [Make a compacting copy](backups.md#make-a-compacting-copy).
 

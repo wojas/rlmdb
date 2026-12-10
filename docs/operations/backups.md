@@ -54,9 +54,9 @@ A plain copy has the size of the original, free pages included. With
     replication or versions. In particular, do not put a compacting
     copy in place of an environment whose values have
     [Lightning Stream headers](https://doc.powerdns.com/lightningstream/latest/schema-native/),
-    as in a PowerDNS database that is replicated with Lightning Stream.
-    Each value there records the ID of the transaction that last
-    changed it.
+    as in a PowerDNS database that is replicated with
+    [Lightning Stream](https://doc.powerdns.com/lightningstream/). Each
+    value there records the ID of the transaction that last changed it.
 
 ```sh
 mkdir compact
