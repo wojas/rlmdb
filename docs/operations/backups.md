@@ -7,9 +7,9 @@ began.
 This page covers the copy, the compacting copy, a dump as text, and
 incremental backups.
 
-The commands on this page are rlmdb's own `mdb_*` tools. They have the
-names and options of C LMDB's tools, and they work on environments of
-both formats.
+The commands on this page are rlmdb's own tools. Each one takes the
+options of the C LMDB tool named with `mdb_` instead of `rlmdb_`, and
+they work on environments of both formats.
 [The command-line tools](../getting-started/index.md#the-command-line-tools)
 says how to build them.
 
@@ -24,12 +24,12 @@ one of the ways below, which read a snapshot.
 
 ## Copy an environment
 
-`mdb_copy` copies an environment into a directory. The directory must
+`rlmdb_copy` copies an environment into a directory. The directory must
 exist and be empty:
 
 ```sh
 mkdir backup
-mdb_copy data backup
+rlmdb_copy data backup
 ```
 
 The backup is a complete environment. You can open it like any other.
@@ -42,7 +42,7 @@ it keeps old pages alive until it is done.
 ## Make a compacting copy
 
 A plain copy has the size of the original, free pages included. With
-`-c`, `mdb_copy` leaves the free pages out.
+`-c`, `rlmdb_copy` leaves the free pages out.
 
 !!! danger "A compacting copy starts again at transaction ID 1"
 
@@ -60,7 +60,7 @@ A plain copy has the size of the original, free pages included. With
 
 ```sh
 mkdir compact
-mdb_copy -c data compact
+rlmdb_copy -c data compact
 ```
 
 For an environment where most of the data had been deleted, the plain
@@ -68,11 +68,11 @@ copy had 22.1 MB and the compacting copy 2.3 MB. A compacting copy is
 also the way to make a data file smaller: see
 [Make a file smaller](map-size.md#make-a-file-smaller).
 
-Without a destination, `mdb_copy` writes the copy to its standard
+Without a destination, `rlmdb_copy` writes the copy to its standard
 output, which is handy for compressing or sending it:
 
 ```sh
-mdb_copy -c data | gzip > data.mdb.gz
+rlmdb_copy -c data | gzip > data.mdb.gz
 ```
 
 ## Copy from inside a program
@@ -111,24 +111,24 @@ it up again.
 
 ## Dump and load
 
-`mdb_dump` writes the contents of an environment as text, and `mdb_load`
+`rlmdb_dump` writes the contents of an environment as text, and `rlmdb_load`
 reads that text into an environment:
 
 ```sh
-mdb_dump -a data > dump.txt
+rlmdb_dump -a data > dump.txt
 mkdir restored
-mdb_load -f dump.txt restored
+rlmdb_load -f dump.txt restored
 ```
 
 `-a` dumps every named database. A dump is larger and slower than a
 copy, but it does not depend on the file format. Use it to move data:
 
-- **to the other format.** `mdb_load -F 1.0` creates the new environment
+- **to the other format.** `rlmdb_load -F 1.0` creates the new environment
   in format 1.0;
 - **to a machine with the other byte order**, which cannot read the data
   file itself.
 
-When it loads into an environment in format 0.9, `mdb_load` prints
+When it loads into an environment in format 0.9, `rlmdb_load` prints
 `unrecognized keyword ignored: db_pagesize`. That is harmless.
 
 ## Incremental backups
@@ -160,8 +160,8 @@ compacting copy here: it starts its transaction IDs over.
 
 ```console
 $ mkdir base
-$ mdb_copy data base
-$ mdb_stat -e base | grep 'Last transaction'
+$ rlmdb_copy data base
+$ rlmdb_stat -e base | grep 'Last transaction'
   Last transaction ID: 2
 ```
 
@@ -169,15 +169,15 @@ For each later backup, first note the environment's last transaction
 ID, then dump the pages that changed since the ID of the backup before:
 
 ```console
-$ mdb_stat -e data | grep 'Last transaction'
+$ rlmdb_stat -e data | grep 'Last transaction'
   Last transaction ID: 3
-$ mdb_dump -i 2 -f incr1 data
+$ rlmdb_dump -i 2 -f incr1 data
 ```
 
 The next dump then starts from 3:
 
 ```console
-$ mdb_dump -i 3 -f incr2 data
+$ rlmdb_dump -i 3 -f incr2 data
 ```
 
 The output file must not exist yet. In this example the environment had
@@ -190,8 +190,8 @@ Load the dumps, in order, into a copy of the base:
 ```sh
 mkdir restored
 cp base/data.mdb restored/
-mdb_load -i -f incr1 restored
-mdb_load -i -f incr2 restored
+rlmdb_load -i -f incr1 restored
+rlmdb_load -i -f incr2 restored
 ```
 
 Load into a copy, as here, and keep the base until the last load has

@@ -28,9 +28,12 @@ Rust": readers take that to mean a library for Rust programs. Where a
 page lists the parts or the ways to use rlmdb, the C library and the
 stubs come first and the Rust library comes last.
 
-The `mdb_*` commands on the site are rlmdb's own tools. Say what they
-add, such as working on both formats. Do not tell readers to avoid
-C LMDB or its tools.
+The commands on the site are rlmdb's own tools: `rlmdb_stat`,
+`rlmdb_dump`, `rlmdb_load`, `rlmdb_copy` and `rlmdb_drop`. Each takes the
+options of the C LMDB tool named with `mdb_` instead of `rlmdb_`. Use
+the `rlmdb_` names in every command. Say what the tools add, such as
+working on both formats. Do not tell readers to avoid C LMDB or its
+tools.
 
 Where a page has to mention a bug of C LMDB, say in one sentence what
 it means for the reader, with the version it was seen in: "At the time

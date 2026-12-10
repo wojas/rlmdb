@@ -71,15 +71,15 @@ Set it before you open the environment:
 
 The size is stored in the data file with the next commit. A program that
 opens the environment later without naming a size gets the stored one.
-The `mdb_*` tools do that.
+The `rlmdb_*` tools do that.
 
 ## See how full it is
 
-`mdb_stat -ef` shows the map size, the pages in use, and the free pages
+`rlmdb_stat -ef` shows the map size, the pages in use, and the free pages
 among them:
 
 ```console
-$ mdb_stat -ef data
+$ rlmdb_stat -ef data
 Environment Info
   Map address: 0x0
   Map size: 1073741824
@@ -205,7 +205,7 @@ When a file keeps growing while the data does not, look at the readers
 first:
 
 ```sh
-mdb_stat -r data
+rlmdb_stat -r data
 ```
 
 ### Free pages that a write cannot use
@@ -238,7 +238,7 @@ A value of four pages (V) does not fit into the gaps, so the file grows:
   ##.#..##.#.###..#.##.#VVVV
 ```
 
-So a file can grow while `mdb_stat` reports plenty of free pages, and a
+So a file can grow while `rlmdb_stat` reports plenty of free pages, and a
 write can fail with `MDB_MAP_FULL` in a file that is mostly free. In a
 test, a file had 1,090 free pages, about 18 MB. Storing one value of
 128 KB made it 8 pages longer.
@@ -250,20 +250,32 @@ value always needs its pages in a row.
 ## Make a file smaller
 
 Deleting data frees pages inside the file. It does not make the file
-shorter. To get a smaller file, make a compacting copy and use the copy.
+shorter. To get a smaller file, replace it with a compacting copy.
 
-!!! danger "A compacting copy starts again at transaction ID 1"
+!!! danger "Before you replace a data file"
 
-    Do not do this where transaction IDs are used for backups,
-    replication or versions, as with values that have
-    [Lightning Stream](https://doc.powerdns.com/lightningstream/)
-    headers. See
-    [Make a compacting copy](backups.md#make-a-compacting-copy).
+    - **No program may have the environment open**, from the start of
+      the copy until the new file is in place. A commit that is made
+      after the copy began is not in the copy. A program that has the
+      environment open during the swap does not notice it: its later
+      commits can be lost, or they can damage the new file.
+    - **A compacting copy starts again at transaction ID 1.** Do not do
+      this where transaction IDs are used for backups, replication or
+      versions, as with values that have
+      [Lightning Stream](https://doc.powerdns.com/lightningstream/)
+      headers. See
+      [Make a compacting copy](backups.md#make-a-compacting-copy).
 
-```sh
-mkdir compact
-mdb_copy -c data compact
-```
+1. Stop every program that has the environment open.
+2. Make the copy:
 
-The file of the `mdb_stat` example above went from 22.1 MB to 2.3 MB.
+    ```sh
+    mkdir compact
+    rlmdb_copy -c data compact
+    ```
+
+3. Replace `data/data.mdb` with `compact/data.mdb`.
+4. Start the programs again.
+
+The file of the `rlmdb_stat` example above went from 22.1 MB to 2.3 MB.
 [Backups](backups.md) describes copies, and how to put one in place.

@@ -155,11 +155,11 @@ What to do:
 3. Restore your last [backup](backups.md).
 
 If you have no backup, the snapshot before the last commit may still be
-intact. `mdb_copy -v` copies that snapshot into a new environment:
+intact. `rlmdb_copy -v` copies that snapshot into a new environment:
 
 ```sh
 mkdir rescued
-mdb_copy -v data rescued
+rlmdb_copy -v data rescued
 ```
 
-`mdb_dump` can still write out the databases that are readable.
+`rlmdb_dump` can still write out the databases that are readable.
