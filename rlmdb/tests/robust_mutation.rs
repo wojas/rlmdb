@@ -1575,12 +1575,18 @@ fn robust_huge_overflow_counts() {
 /// `mdb_drop` trusts.
 #[test]
 fn robust_overflow_runs_past_file_end() {
+    if cfg!(windows) {
+        // On Windows the file is not shorter than the damaged meta page
+        // claims when the run is checked, so the check cannot fire:
+        //
+        // * A writable 0.9 file is as long as its map.
+        // * A 1.0 file grows as soon as a write transaction takes a page
+        //   from the end of the map. The delete does that when it copies
+        //   the leaf, before it frees the run.
+        eprintln!("SKIPPED robust_overflow_runs_past_file_end: the file covers the claimed pages on Windows");
+        return;
+    }
     for name in ["big", "big10"] {
-        if cfg!(windows) && name == "big" {
-            // A writable 0.9 environment's file is as long as its map on
-            // Windows, so the run does end within the file there.
-            continue;
-        }
         let base = base(name);
         let keys: Vec<Vec<u8>> = {
             let dir = common::tempdir();
