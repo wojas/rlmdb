@@ -1238,3 +1238,51 @@ fn a_failed_sync_after_the_meta_pages_still_publishes_them() {
     w.commit().unwrap();
     assert_eq!(last_txnid(&env), t1 + 1);
 }
+
+/// A load that makes an older snapshot current does not let another
+/// `NO_LOCK` handle of the file reuse pages that a reader of that snapshot
+/// still sees.
+///
+/// A writer remembers the oldest reader it last saw, so that it need not
+/// scan the reader table each time it takes pages from the free list. That
+/// value is only right while transaction ids rise. Here handle `b` writes
+/// up to a high txnid, so it remembers a high value. Handle `a` then loads
+/// a full dump taken at a low txnid, and a reader pins that snapshot. If
+/// `b` still trusted its old value, it would hand out the pages of the
+/// reader's value, and the reader would see them change.
+#[test]
+fn a_load_back_to_an_older_snapshot_keeps_its_readers_pages() {
+    const LEN: usize = 20_000;
+    let dir = tmp();
+    let path = dir.path().join("env");
+    std::fs::create_dir(&path).unwrap();
+    let open = |b: &mut EnvironmentBuilder| b.flags(EnvironmentFlags::NO_LOCK).open(&path).unwrap();
+    let mut a = open(&mut v10(4096));
+    let b = open(Environment::builder().max_dbs(8));
+    let put = |env: &Environment, byte: u8| {
+        let mut w = env.begin_rw_txn().unwrap();
+        w.put(Dbi::MAIN, b"big", &vec![byte; LEN], WriteFlags::empty())
+            .unwrap();
+        w.commit().unwrap();
+    };
+    for byte in 1..=4 {
+        put(&a, byte);
+    }
+    let old = last_txnid(&a);
+    let full = dump(&a, 0);
+    for byte in 5..=30 {
+        put(&b, byte);
+    }
+    assert!(last_txnid(&b) > old + 20);
+
+    a.incr_load(&full[..]).unwrap();
+    let reader = b.begin_ro_txn().unwrap();
+    assert_eq!(reader.id(), old);
+    let seen = reader.get(Dbi::MAIN, b"big").unwrap().unwrap();
+    let unchanged = |seen: &[u8]| seen.len() == LEN && seen.iter().all(|&x| x == 4);
+    assert!(unchanged(seen));
+    for byte in 100..110 {
+        put(&b, byte);
+        assert!(unchanged(seen), "changed by the write of {byte}");
+    }
+}

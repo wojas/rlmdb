@@ -426,7 +426,10 @@ impl<'env> RwTxn<'env> {
             return Err(e);
         }
         core.dirty = spare.dirty;
-        let pg_oldest = lock.state.pg_oldest;
+        let pg_oldest = match env.local_shared() {
+            Some(local) => local.pg_oldest(),
+            None => lock.state.pg_oldest,
+        };
         let pbuf_pad = lock.state.pbuf_pad;
         Ok(RwTxn {
             core,
@@ -510,7 +513,10 @@ impl<'env> RwTxn<'env> {
         self.w.pglast = 0;
         self.w.flags = TXN_FINISHED;
         if let Some(mut lock) = self.lock.take() {
-            lock.state.pg_oldest = self.w.pg_oldest;
+            match self.core.env.local_shared() {
+                Some(local) => local.set_pg_oldest(self.w.pg_oldest),
+                None => lock.state.pg_oldest = self.w.pg_oldest,
+            }
             lock.state.pbuf_pad = self.w.pbuf_pad;
             // The dirty list that is left after a leak keeps no buffers.
             // The next transaction had better start afresh.
