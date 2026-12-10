@@ -229,9 +229,14 @@ number, with both libraries.
 | An `MDB_INTEGERKEY` key that is not 4 or 8 bytes long | Accepted; may read past the end of the key | Accepted; reads only the key's bytes |
 | A value of another size than the other values of its key, in an `MDB_DUPFIXED` database | Stored, copied with the size of the others | `MDB_BAD_VALSIZE` |
 
-Neither library reads the bytes of a key or value that it refuses for its
-size. An `mv_size` that is larger than its buffer, up to `SIZE_MAX`,
-gives the same `MDB_BAD_VALSIZE` with both.
+A put refuses these sizes without reading the bytes, with both
+libraries. An `mv_size` that is larger than its buffer, up to `SIZE_MAX`,
+gives the same `MDB_BAD_VALSIZE` with both. Two exceptions:
+
+- In a database with `MDB_DUPSORT`, rlmdb's C API copies a value of up
+  to half a page before it refuses it.
+- If the put has a second mistake too, such as an invalid database
+  handle, the two libraries may report different errors.
 
 ## Comparison functions
 
