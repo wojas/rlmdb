@@ -185,7 +185,8 @@ pub struct MDB_crypto_funcs {
 /// The bytes an input `MDB_val` describes, or `None` for a NULL pointer.
 ///
 /// `Err(EINVAL)` for a value with a NULL `mv_data` and a non-zero size (C
-/// would crash reading it).
+/// would crash reading it), and for a size above `isize::MAX`, which no
+/// buffer can have (C would read past the caller's buffer).
 ///
 /// # Safety
 ///
@@ -196,14 +197,19 @@ pub(crate) unsafe fn input<'a>(val: *const MDB_val) -> Result<Option<&'a [u8]>, 
     let Some(v) = (unsafe { val.as_ref() }) else {
         return Ok(None);
     };
-    if v.mv_size == 0 {
-        return Ok(Some(&[]));
+    // One comparison for both: an empty value, or a size above isize::MAX.
+    if v.mv_size.wrapping_sub(1) >= isize::MAX as usize {
+        return if v.mv_size == 0 {
+            Ok(Some(&[]))
+        } else {
+            Err(libc::EINVAL)
+        };
     }
     if v.mv_data.is_null() {
         return Err(libc::EINVAL);
     }
-    // SAFETY: non-NULL and, per this function's contract, covers mv_size
-    // readable bytes for 'a.
+    // SAFETY: non-NULL, at most isize::MAX bytes (checked above) and, per
+    // this function's contract, covers mv_size readable bytes for 'a.
     Ok(Some(unsafe {
         std::slice::from_raw_parts(v.mv_data as *const u8, v.mv_size)
     }))

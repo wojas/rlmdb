@@ -152,7 +152,7 @@ const CASES: &[Case] = cases! {
     cmp_reads_txn_during_dbi_create: Defect(DBI_OPEN), c: C::None;
     // Known defects without a comparison function.
     cursor_renew_race: Defect("data race between mdb_cursor_renew onto another transaction and a reset of the old one: probably a documented limit"), c: C::None;
-    huge_val_size: Defect("a slice over mv_size bytes is made before the size check (types.rs, input): a debug build aborts"), c: C::None;
+    huge_val_size: prints("mdb_put(key size SIZE_MAX): MDB_BAD_VALSIZE; mdb_put(data size SIZE_MAX): MDB_BAD_VALSIZE"), c: C::Same;
     // Undefined today: handles used after they ended.
     read_txn_double_abort: Undefined(FREED), c: C::None;
     write_txn_double_abort: Undefined(FREED), c: C::None;

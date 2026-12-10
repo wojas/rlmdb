@@ -30,7 +30,7 @@
 use std::os::raw::{c_char, c_int, c_uint};
 
 use rlmdb::consts::{
-    MDB_APPEND, MDB_APPENDDUP, MDB_CURRENT, MDB_DUPFIXED, MDB_DUPSORT, MDB_MAXKEYSIZE,
+    MAXDATASIZE, MDB_APPEND, MDB_APPENDDUP, MDB_CURRENT, MDB_DUPFIXED, MDB_DUPSORT, MDB_MAXKEYSIZE,
     MDB_MULTIPLE, MDB_NODUPDATA, MDB_NOOVERWRITE, MDB_RESERVE,
 };
 use rlmdb::{Dbi, MdbError, RwTxn, Transaction, WriteFlags};
@@ -163,6 +163,58 @@ unsafe fn key_input<'a>(key: *const MDB_val) -> Result<&'a [u8], c_int> {
     unsafe { input(key) }.map(Option::unwrap_or_default)
 }
 
+/// The key of a put. A put refuses an empty key and one longer than
+/// `max_key` (`MDB_BAD_VALSIZE`, after its other checks) without reading
+/// it, as C does (`_mdb_cursor_put`: `key->mv_size-1 >= ENV_MAXKEY`): such
+/// a key is replaced by an empty one, which the core refuses at the same
+/// point, and no slice is built over it. Otherwise as [`key_input`].
+///
+/// # Safety
+///
+/// `key` points to a valid value.
+unsafe fn put_key_input<'a>(key: *const MDB_val, max_key: usize) -> Result<&'a [u8], c_int> {
+    // SAFETY: per this function's contract.
+    let v = unsafe { &*key };
+    if v.mv_size.wrapping_sub(1) >= max_key {
+        return Ok(&[]);
+    }
+    if v.mv_data.is_null() {
+        return Err(EINVAL);
+    }
+    // SAFETY: non-NULL, at most max_key bytes (checked above) and, per
+    // this function's contract, covers mv_size readable bytes.
+    Ok(unsafe { std::slice::from_raw_parts(v.mv_data as *const u8, v.mv_size) })
+}
+
+/// The data of a put without `MDB_RESERVE` or `MDB_MULTIPLE`.
+///
+/// C refuses data longer than `MAXDATASIZE` with `MDB_BAD_VALSIZE`
+/// without reading it (`_mdb_cursor_put`). Such data normally goes to the
+/// core as a slice, which the core refuses by its length at C's point. A
+/// slice cannot be built over data without a buffer or with a size above
+/// `isize::MAX`: that data is refused here, before the core checks the
+/// database handle, the flags and the transaction's state, which C checks
+/// first. A put that is wrong in two ways may so report another error
+/// than C; the size is refused either way.
+///
+/// # Safety
+///
+/// `data` points to a valid value.
+unsafe fn put_data_input<'a>(data: *const MDB_val) -> Result<&'a [u8], c_int> {
+    // SAFETY: per this function's contract.
+    let v = unsafe { &*data };
+    // C refuses every size above MAXDATASIZE without reading the data.
+    // Rust cannot build a slice over these two kinds at all.
+    if v.mv_size > MAXDATASIZE && (v.mv_data.is_null() || v.mv_size > isize::MAX as usize) {
+        return Err(MdbError::BadValSize.to_err_code());
+    }
+    // SAFETY: per this function's contract. The caller's mv_size is
+    // trusted, as every size is: the library cannot know how large the
+    // caller's buffer really is. Data above MAXDATASIZE is only measured
+    // (the core refuses it by its length), never read.
+    unsafe { input(data) }.map(Option::unwrap_or_default)
+}
+
 /// Turns `Result<(), code>` into a return code.
 fn code(r: Result<(), c_int>) -> c_int {
     r.err().unwrap_or(SUCCESS)
@@ -255,12 +307,12 @@ pub unsafe extern "C" fn mdb_put(
             Ok(()) => bad_txn(),
         };
     }
+    let limits = CopyLimits::of(t.env());
     // SAFETY: key and data point to valid values (lmdb.h).
-    let (key_in, value) = match unsafe { (key_input(key), &mut *data) } {
+    let (key_in, value) = match unsafe { (put_key_input(key, limits.key), &mut *data) } {
         (Ok(k), v) => (k, v),
         (Err(code), _) => return code,
     };
-    let limits = CopyLimits::of(t.env());
     let key_copy = KeyCopy::new(key_in, limits.key);
     let k = key_copy.get(key_in);
     let db = Dbi::from_raw(dbi);
@@ -274,7 +326,7 @@ pub unsafe extern "C" fn mdb_put(
             return unsafe { put_result(w, db, k, flags, data, result) };
         }
         // SAFETY: data points to a valid value (lmdb.h).
-        let d = unsafe { input(data) }?.unwrap_or_default();
+        let d = unsafe { put_data_input(data) }?;
         let d_copy = limits.copy_data(d);
         let result = w.put(db, k, d_copy.as_deref().unwrap_or(d), wflags);
         // SAFETY: data is writable (lmdb.h).
@@ -387,12 +439,12 @@ pub unsafe extern "C" fn mdb_cursor_put(
     if t.is_read_only() {
         return libc::EACCES;
     }
+    let limits = CopyLimits::of(t.env());
     // SAFETY: key and data point to valid values (lmdb.h).
-    let (key_in, value) = match unsafe { (key_input(key), &mut *data) } {
+    let (key_in, value) = match unsafe { (put_key_input(key, limits.key), &mut *data) } {
         (Ok(k), v) => (k, v),
         (Err(code), _) => return code,
     };
-    let limits = CopyLimits::of(t.env());
     let key_copy = KeyCopy::new(key_in, limits.key);
     let k = key_copy.get(key_in);
     let wflags = WriteFlags::from_bits_retain(flags);
@@ -402,17 +454,22 @@ pub unsafe extern "C" fn mdb_cursor_put(
         };
         let db = Dbi::from_raw(c.dbi());
         if let Some((size, count)) = multiple {
-            if size == 0 {
+            if size.wrapping_sub(1) >= limits.key {
                 // C goes on to its size checks: MDB_BAD_VALSIZE for empty
-                // duplicates (after MDB_BAD_TXN and the key checks).
+                // duplicates and for duplicates longer than the maximum
+                // key size (after MDB_BAD_TXN and the key checks), without
+                // reading the items. Empty data fails the same checks.
                 let flags = WriteFlags::from_bits_retain(flags & !MDB_MULTIPLE);
                 return w.cursor_put(id, k, &[], flags).map_err(|e| e.to_err_code());
             }
-            if value.mv_data.is_null() {
+            // No buffer holds more than isize::MAX bytes: C would read past
+            // the caller's.
+            if value.mv_data.is_null() || size * count > isize::MAX as usize {
                 return Err(EINVAL);
             }
             // SAFETY: data[0] covers count items of size bytes (lmdb.h);
-            // the product does not overflow (checked above).
+            // the product does not overflow (checked above) and is at most
+            // isize::MAX.
             let items =
                 unsafe { std::slice::from_raw_parts(value.mv_data as *const u8, size * count) };
             // The items may be what MDB_GET_MULTIPLE returned from a dirty
@@ -443,7 +500,7 @@ pub unsafe extern "C" fn mdb_cursor_put(
             return unsafe { put_result(w, db, k, flags, data, result) };
         }
         // SAFETY: data points to a valid value (lmdb.h).
-        let d = unsafe { input(data) }?.unwrap_or_default();
+        let d = unsafe { put_data_input(data) }?;
         let d_copy = limits.copy_data(d);
         let result = w.cursor_put(id, k, d_copy.as_deref().unwrap_or(d), wflags);
         // SAFETY: data is writable (lmdb.h).
