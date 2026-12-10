@@ -39,6 +39,7 @@ use crate::consts::*;
 use crate::core::dbi::TxnDb;
 use crate::core::txn::TxnCore;
 use crate::error::{Error, MdbError, Result};
+use crate::format::node::{F_BIGDATA, F_DUPDATA, F_SUBDATA};
 use crate::format::{Db, Format, Layout, NodeRef, PageRef};
 
 pub use super::ro_cursor::{CursorOp, RoCursor};
@@ -683,16 +684,7 @@ pub(crate) fn xcursor_init1<'t, const N: usize>(
     } else {
         // A sub-page has the layout of the page it is stored in.
         let fp = PageRef::with_layout(data, node.layout()).ok_or_else(corrupted)?;
-        mx.db = Db {
-            pad: 0,
-            flags: 0,
-            depth: 1,
-            branch_pages: 0,
-            leaf_pages: 1,
-            overflow_pages: 0,
-            entries: fp.num_keys() as u64,
-            root: fp.pgno(),
-        };
+        mx.db = subpage_db(mc.db.flags, fp);
         let fp_bytes = mx.stack_bytes(fp);
         mx.subpage = Some(fp_bytes);
         mx.snum = 1;
@@ -700,20 +692,46 @@ pub(crate) fn xcursor_init1<'t, const N: usize>(
         mx.flags = C_INITIALIZED | C_SUB;
         mx.pg[0] = fp_bytes;
         mx.ki[0] = 0;
-        let parent_flags = u32::from(mc.db.flags);
-        if parent_flags & MDB_DUPFIXED != 0 {
-            mx.db.flags = MDB_DUPFIXED as u16;
-            mx.db.pad = u32::from(fp.pad());
-            if parent_flags & MDB_INTEGERDUP != 0 {
-                mx.db.flags |= MDB_INTEGERKEY as u16;
-            }
+    }
+    mx.cmp = dup_order(mx.cmp, &mx.db);
+    Ok(())
+}
+
+/// The record `mdb_xcursor_init1` makes for the duplicates on sub-page
+/// `fp` of a tree with flags `parent_flags` (`mx_db`).
+#[inline]
+fn subpage_db(parent_flags: u16, fp: PageRef<'_>) -> Db {
+    let mut db = Db {
+        pad: 0,
+        flags: 0,
+        depth: 1,
+        branch_pages: 0,
+        leaf_pages: 1,
+        overflow_pages: 0,
+        entries: fp.num_keys() as u64,
+        root: fp.pgno(),
+    };
+    let parent_flags = u32::from(parent_flags);
+    if parent_flags & MDB_DUPFIXED != 0 {
+        db.flags = MDB_DUPFIXED as u16;
+        db.pad = u32::from(fp.pad());
+        if parent_flags & MDB_INTEGERDUP != 0 {
+            db.flags |= MDB_INTEGERKEY as u16;
         }
     }
-    // `#if UINT_MAX < SIZE_MAX`: 8-byte integer duplicates are size_t's.
-    if mx.cmp.is_int() && mx.db.pad == 8 {
-        mx.cmp = Comparator::Clong;
+    db
+}
+
+/// The duplicate order `mdb_xcursor_init1` leaves for a sub-cursor whose
+/// order was `cmp` and whose record is now `db`: `#if UINT_MAX < SIZE_MAX`,
+/// 8-byte integer duplicates are size_t's.
+#[inline]
+fn dup_order(cmp: Comparator, db: &Db) -> Comparator {
+    if cmp.is_int() && db.pad == 8 {
+        Comparator::Clong
+    } else {
+        cmp
     }
-    Ok(())
 }
 
 /// Before a move enters the sub-cursor `mx` of a main cursor `mc` on
@@ -1035,6 +1053,47 @@ pub(crate) fn single_neighbour_on_page<'t>(
     let kv = per_format!(mc.format, |l| item_in_leaf(&mc, mc.top_page_as(l), ki))?;
     // `ki < NUMKEYS`, so it fits an `indx_t`.
     Some((kv, ki as u16))
+}
+
+/// What a step of the main cursor of a `MDB_DUPSORT` tree onto `node`, a
+/// key whose duplicates are on a sub-page, does to the sub-cursor and
+/// returns, for the write cursor's step in place (`step_in_place`):
+/// [`read_position`] there runs `mdb_xcursor_init1` and then
+/// `cursor_first` (`forward`) or `cursor_last` on the sub-page, which read
+/// nothing but the sub-page. The tree has flags `parent_flags`, the
+/// sub-cursor's order was `cmp`. Returns the sub-cursor's new record, its
+/// order, its index and flags on the sub-page, and the duplicate there; or
+/// `None` if `node` holds no sub-page or the general path would not
+/// return a duplicate from it in place (an empty sub-page, a node on it
+/// that is not a plain duplicate): then the general path does the step.
+#[inline]
+pub(crate) fn enter_subpage<'t>(
+    node: NodeRef<'t>,
+    parent_flags: u16,
+    cmp: Comparator,
+    forward: bool,
+) -> Option<(Db, Comparator, u16, u8, &'t [u8])> {
+    if node.flags() & (F_DUPDATA | F_SUBDATA | F_BIGDATA) != F_DUPDATA {
+        return None;
+    }
+    let fp = PageRef::with_layout(node.inline_data()?, node.layout())?;
+    let db = subpage_db(parent_flags, fp);
+    let ki = if forward {
+        0
+    } else {
+        fp.num_keys().checked_sub(1)?
+    };
+    let flags = if forward {
+        C_INITIALIZED | C_SUB
+    } else {
+        C_INITIALIZED | C_SUB | C_EOF
+    };
+    let mut mx = Cursor::<'t, 1>::unpositioned(db, cmp, flags, fp.layout());
+    mx.pg[0] = mx.stack_bytes(fp);
+    mx.snum = 1;
+    let dup = per_format!(mx.format, |l| item_in_leaf(&mx, mx.top_page_as(l), ki))?;
+    // `ki < NUMKEYS`, so it fits an `indx_t`.
+    Some((db, dup_order(cmp, &db), ki as u16, flags, dup.key))
 }
 
 /// `mdb_cursor_next` for `op` in `Next`, `NextDup`, `NextNoDup`. Inlined

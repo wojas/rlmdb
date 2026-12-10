@@ -68,7 +68,8 @@
 //! on the same page (`MDB_NEXT`, `MDB_PREV` & co. in a scan), runs on the
 //! write cursor's state directly instead ([`step_in_place`]): it reads only
 //! the leaf (and, to the next duplicate of a key, the sub-cursor's page)
-//! and changes only the index that moves, so building read cursors for
+//! and changes only the index that moves (and, into a key's duplicates on
+//! a sub-page, the sub-cursor's few fields), so building read cursors for
 //! the whole stacks and storing them back would be most of its cost. It
 //! uses the read path's own step within a page, on a one-level cursor
 //! over that page, and leaves every other case to the general path.
@@ -87,7 +88,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::cmp::Comparator;
 use crate::consts::*;
 use crate::core::cursor::{
-    corrupted, cursor_first, cursor_last, empty_page, node_read, search_page,
+    corrupted, cursor_first, cursor_last, empty_page, enter_subpage, node_read, search_page,
     single_neighbour_on_page, step_on_page, Cursor, Walk, C_DEL, C_EOF, C_INITIALIZED, C_SUB,
 };
 use crate::core::dbi::{TxnDb, DB_DIRTY, DB_DUPDATA, DB_USRVALID, DB_VALID};
@@ -765,8 +766,9 @@ fn read_item<'t>(
 /// the other levels and the walks back unchanged after such a step.
 /// `None`, with nothing changed, in every other case (a cursor not on an
 /// item, after a delete or past an end, the end of a page, an item on
-/// overflow pages, entering a key's duplicates, …) or if a page cannot be
-/// read: the caller then takes the general path from the same state.
+/// overflow pages, entering a key's duplicates in a sub-DB, …) or if a
+/// page cannot be read: the caller then takes the general path from the
+/// same state.
 ///
 /// In a tree without duplicates the step is the read path's in-page step
 /// (`next_in_page` / `prev_in_page`, see [`step_on_page`]). In a tree with
@@ -776,20 +778,27 @@ fn read_item<'t>(
 ///   forms take the sub-cursor's in-page step to the next or previous
 ///   duplicate (on the sub-page in the leaf node, or on the sub-cursor's
 ///   leaf of a sub-DB), and the `_NODUP` forms move the main cursor to its
-///   neighbour if that has a single data item, leaving the sub-cursor;
+///   neighbour;
 /// * on an item with a single data item, `MDB_NEXT` / `MDB_PREV` and the
-///   `_NODUP` forms move to the neighbour if that has a single data item
-///   too, and mark the sub-cursor unpositioned, as the read path does
-///   (`reset_sub`); the `_DUP` forms take the general path.
+///   `_NODUP` forms move the main cursor to its neighbour; the `_DUP` forms
+///   take the general path.
+///
+/// Such a move of the main cursor is made in place if the neighbour has
+/// a single data item (then the sub-cursor is marked unpositioned, as the
+/// read path does with `reset_sub`, or left alone after an item with
+/// duplicates) or its duplicates on a sub-page (then the sub-cursor is set
+/// up on the sub-page and its first or last duplicate, as `read_position`
+/// does, see [`enter_subpage`]).
 ///
 /// The general path also re-reads the page number of every level of both
 /// stacks from the page headers, and fails if one of those pages cannot
 /// be read. For the pages it steps on this checks the same; the other
-/// levels (and a sub-cursor it only marks unpositioned) it does not read
-/// at all. That can make a difference only in a damaged file: a page
-/// whose header names another page, or a sub-cursor's page that cannot be
-/// read. There this keeps the cursor's page numbers as they are, where
-/// the general path would replace them with what the headers say or fail.
+/// levels (and a sub-cursor it marks unpositioned or sets up anew) it
+/// does not read at all. That can make a difference only in a damaged
+/// file: a page whose header names another page, or a sub-cursor's page
+/// that cannot be read. There this keeps the cursor's page numbers as they
+/// are, where the general path would replace them with what the headers
+/// say or fail.
 ///
 /// `e` is the transaction's view of the cursor's database (`mc_db` and
 /// `mc_dbx` of a main cursor, as `db_and_cmp` reads them). A function of
@@ -869,14 +878,44 @@ pub(crate) fn step_in_place<'t>(
         return None;
     }
     // The main cursor to its neighbour, an item with a single data item.
-    let (kv, ki) = single_neighbour_on_page(leaf, w.ki[top], w.flags, e.db, e.key_cmp, forward)?;
-    if !node.is_dupdata() {
-        // `reset_sub`: the sub-cursor is no longer on an item.
-        x.c.flags &= !(C_INITIALIZED | C_EOF);
+    if let Some((kv, ki)) =
+        single_neighbour_on_page(leaf, w.ki[top], w.flags, e.db, e.key_cmp, forward)
+    {
+        if !node.is_dupdata() {
+            // `reset_sub`: the sub-cursor is no longer on an item.
+            x.c.flags &= !(C_INITIALIZED | C_EOF);
+        }
+        w.ki[top] = ki;
+        w.pg_slot[top] = found;
+        return Some((kv.key, kv.data));
     }
-    w.ki[top] = ki;
+    // Or to its neighbour with duplicates on a sub-page: the sub-cursor to
+    // their first (`forward`) or last one.
+    let ki = if forward {
+        usize::from(w.ki[top]) + 1
+    } else {
+        usize::from(w.ki[top]).checked_sub(1)?
+    };
+    let next = leaf.node(ki)?;
+    let (xdb, xcmp, xki, xflags, dup) = enter_subpage(next, e.db.flags, x.cmp, forward)?;
+    let key = next.key()?;
+    // What `read_position` leaves in the sub-cursor (`mdb_xcursor_init1`,
+    // then `cursor_first` / `cursor_last`) and `write_back` stores; this
+    // replaces the `reset_sub` of a step from an item without duplicates.
+    let xc = &mut x.c;
+    xc.flags = xflags;
+    xc.snum = 1;
+    xc.top = 0;
+    xc.ki[0] = xki;
+    xc.subp = true;
+    xc.pg[0] = SUBPAGE;
+    xc.walk = Walk::default();
+    x.db = xdb;
+    x.cmp = xcmp;
+    // `ki < NUMKEYS`, so it fits an `indx_t`.
+    w.ki[top] = ki as u16;
     w.pg_slot[top] = found;
-    Some((kv.key, kv.data))
+    Some((key, dup))
 }
 
 /// The record and key order of cursor `c`.
@@ -2145,6 +2184,9 @@ mod tests {
         Dups,
         /// `MDB_DUPSORT | MDB_DUPFIXED` with 8-byte items.
         DupFixed,
+        /// `MDB_DUPSORT | MDB_DUPFIXED | MDB_INTEGERDUP` with 8-byte items
+        /// (the sub-cursor's order becomes `Clong`).
+        IntDupFixed,
     }
 
     /// Key `i` of the mixed sequences: 6 to 60 bytes, ordered by `i`.
@@ -2165,7 +2207,7 @@ mod tests {
                 v.resize(8 + rng.below(50) as usize, b'd');
                 v
             }
-            Kind::DupFixed => rng.below(1 << 20).to_be_bytes().to_vec(),
+            Kind::DupFixed | Kind::IntDupFixed => rng.below(1 << 20).to_be_bytes().to_vec(),
         }
     }
 
@@ -2184,6 +2226,11 @@ mod tests {
         same_slots(txn, a, b);
         let walk = |i: usize| format!("{:?}", txn.cur(CRef::main(i)).walk);
         assert_eq!(walk(a), walk(b));
+        let sub_walk = |i: usize| {
+            let x = txn.w.cursors.slot(i).unwrap().x.as_ref();
+            x.map(|x| format!("{:?}", x.c.walk))
+        };
+        assert_eq!(sub_walk(a), sub_walk(b));
     }
 
     /// Gives the cursor of slot `to` the state of the cursor of slot
@@ -2315,7 +2362,7 @@ mod tests {
             (Format::V10, Some(512)),
         ];
         for &(format, page_size) in configs {
-            for kind in [Kind::Plain, Kind::Dups, Kind::DupFixed] {
+            for kind in [Kind::Plain, Kind::Dups, Kind::DupFixed, Kind::IntDupFixed] {
                 mixed_steps_match(format, page_size, kind);
             }
         }
@@ -2337,6 +2384,9 @@ mod tests {
             Kind::Plain => DatabaseFlags::empty(),
             Kind::Dups => DatabaseFlags::DUP_SORT,
             Kind::DupFixed => DatabaseFlags::DUP_SORT | DatabaseFlags::DUP_FIXED,
+            Kind::IntDupFixed => {
+                DatabaseFlags::DUP_SORT | DatabaseFlags::DUP_FIXED | DatabaseFlags::INTEGER_DUP
+            }
         };
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ (kind as u64) ^ (env.page_size() as u64));
         let nkeys = 3000;
