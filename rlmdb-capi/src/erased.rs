@@ -140,7 +140,17 @@ impl ErasedRoCursor {
         data: Option<&[u8]>,
         op: rlmdb::CursorOp,
     ) -> rlmdb::Result<Option<(&'a [u8], &'a [u8])>> {
-        self.cursor.get(key, data, op)
+        // MDB_NEXT and MDB_PREV, the steps of a scan, are the most common
+        // calls. `next` and `prev` do what `get` does for them, but
+        // without the dispatch on the operation.
+        //
+        // The test is here and not in `RoCursor::get`. There it slowed the
+        // other operations down by as much as it saved.
+        match op {
+            rlmdb::CursorOp::Next => self.cursor.next(),
+            rlmdb::CursorOp::Prev => self.cursor.prev(),
+            _ => self.cursor.get(key, data, op),
+        }
     }
 
     /// `mdb_cursor_count`.
