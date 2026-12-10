@@ -1561,6 +1561,117 @@ fn robust_huge_overflow_counts() {
     }
 }
 
+/// An overflow run must not reach past the end of the file, also when a
+/// damaged meta page claims thousands of pages more than the file has
+/// (KNOWN_C_BUGS.md row 78).
+///
+/// A delete, an emptied DB and a dropped DB must then fail with
+/// `MDB_CORRUPTED`. Without the check they would put pages that were
+/// never written on the free list. With a larger claim they would
+/// allocate a free list of that size.
+///
+/// The run length comes from the page (`mp_pages`) in both formats. In
+/// LMDB 1.0 it also comes from the reference (`op_pages`), which
+/// `mdb_drop` trusts.
+#[test]
+fn robust_overflow_runs_past_file_end() {
+    if cfg!(windows) {
+        // On Windows the file is not shorter than the damaged meta page
+        // claims when the run is checked, so the check cannot fire:
+        //
+        // * A writable 0.9 file is as long as its map.
+        // * A 1.0 file grows as soon as a write transaction takes a page
+        //   from the end of the map. The delete does that when it copies
+        //   the leaf, before it frees the run.
+        eprintln!("SKIPPED robust_overflow_runs_past_file_end: the file covers the claimed pages on Windows");
+        return;
+    }
+    for name in ["big", "big10"] {
+        let base = base(name);
+        let keys: Vec<Vec<u8>> = {
+            let dir = common::tempdir();
+            std::fs::write(dir.path().join("data.mdb"), &base.data).unwrap();
+            let env = open_damaged(dir.path());
+            let txn = env.begin_ro_txn().unwrap();
+            let mut c = txn.cursor(Dbi::MAIN).unwrap();
+            let mut keys = Vec::new();
+            let mut op = CursorOp::First;
+            while let Some((k, d)) = c.get(None, None, op).unwrap() {
+                if d.len() > env.page_size() {
+                    keys.push(k.to_vec());
+                }
+                op = CursorOp::Next;
+            }
+            keys
+        };
+        assert!(!keys.is_empty());
+        let extra: u64 = 4096;
+        let damaged = |runs: bool| {
+            let mut img = Img::new(base.data.clone());
+            let last = img.npages() as u64 - 1 + extra;
+            for m in 0..2 {
+                // mm_last_pg, at 120 in MDB_meta.
+                let off = m * img.ps + img.hdr + 120;
+                img.put64(off, last);
+            }
+            if runs {
+                for pg in img.pages_with(|f| f & P_OVERFLOW != 0) {
+                    let off = pg * img.ps + img.f_lower();
+                    img.put32(off, (extra / 2) as u32);
+                }
+                if img.hdr == 24 {
+                    for n in img.leaf_nodes_with(|f| f & F_BIGDATA != 0) {
+                        // MDB_ovpage { op_pgno, op_txnid, op_pages at 16 }.
+                        let d = img.node_data(n);
+                        img.put64(d + 16, extra / 2);
+                    }
+                }
+            }
+            let dir = common::tempdir();
+            std::fs::write(dir.path().join("data.mdb"), &img.buf).unwrap();
+            dir
+        };
+        // Room for the claimed pages and the transaction's own.
+        let open = |dir: &Path| {
+            let used =
+                base.data.len() as u64 + extra * u64::from(Img::new(base.data.clone()).ps as u32);
+            Environment::builder()
+                .max_dbs(16)
+                .map_size(2 * used as usize)
+                .flags(EnvironmentFlags::NO_SYNC)
+                .open(dir)
+                .unwrap()
+        };
+        let corrupted = |r: rlmdb::Result<()>, what: &str| match r {
+            Err(rlmdb::Error::Mdb(rlmdb::MdbError::Corrupted)) => {}
+            r => panic!("{name}: {what}: {r:?}, not MDB_CORRUPTED"),
+        };
+
+        // The meta pages alone: the runs are intact and end within the
+        // file, so a delete and a drop work.
+        let dir = damaged(false);
+        let env = open(dir.path());
+        let mut txn = env.begin_rw_txn().unwrap();
+        assert!(txn.del(Dbi::MAIN, &keys[0], None).unwrap());
+        txn.clear_db(Dbi::MAIN).unwrap();
+        txn.abort();
+        drop(env);
+
+        // And runs that reach past the end of the file.
+        let dir = damaged(true);
+        let env = open(dir.path());
+        let mut txn = env.begin_rw_txn().unwrap();
+        corrupted(txn.del(Dbi::MAIN, &keys[0], None).map(|_| ()), "del");
+        txn.abort();
+        let mut txn = env.begin_rw_txn().unwrap();
+        corrupted(txn.clear_db(Dbi::MAIN), "clear_db");
+        txn.abort();
+        let mut txn = env.begin_rw_txn().unwrap();
+        corrupted(txn.drop_db(Dbi::MAIN), "drop_db");
+        txn.abort();
+    }
+}
+
 /// LMDB 1.0's overflow references carry the run length (`op_pages`), which
 /// `mdb_drop` trusts instead of the page: absurd lengths in every reference
 /// must fail cleanly (checked against the snapshot), not allocate a free
@@ -1590,5 +1701,115 @@ fn robust_huge_overflow_refs_v10() {
             let _ = txn.put(Dbi::MAIN, k, &[9u8; 9000], WriteFlags::empty());
         }
         let _ = txn.commit();
+    }
+}
+
+/// A write transaction refuses a page whose header names another page
+/// number (`mp_pgno`), with `MDB_CORRUPTED` (KNOWN_C_BUGS.md row 79).
+///
+/// A write cursor takes a page's number from its header. Without the
+/// check it would copy and free the page the header names, not the page
+/// the tree references. Read transactions do not use the header's number
+/// and still read every key.
+///
+/// The test damages one leaf, which gets its sibling's number. In a
+/// separate run it damages the root branch page. Both formats.
+#[test]
+fn robust_page_header_names_another_page() {
+    for format in [rlmdb::Format::V09, rlmdb::Format::V10] {
+        let src = common::tempdir();
+        let items: Vec<(Vec<u8>, Vec<u8>)> = (0..1000u32)
+            .map(|i| (format!("key{i:06}").into_bytes(), vec![i as u8; 100]))
+            .collect();
+        {
+            let mut b = Environment::builder();
+            b.map_size(16 << 20).flags(EnvironmentFlags::NO_SYNC);
+            if format == rlmdb::Format::V10 {
+                b.format(format).page_size(4096);
+            }
+            let env = b.open(src.path()).unwrap();
+            let mut txn = env.begin_rw_txn().unwrap();
+            for (k, v) in &items {
+                txn.put(Dbi::MAIN, k, v, WriteFlags::empty()).unwrap();
+            }
+            txn.commit().unwrap();
+        }
+        let data = std::fs::read(src.path().join("data.mdb")).unwrap();
+        let img = Img::new(data.clone());
+        // The main DB's root (`mm_dbs[MAIN_DBI].md_root`, at 112 in
+        // `MDB_meta`) of the newer meta page (`mm_txnid` at 128).
+        let meta_u64 = |m: usize, off: usize| {
+            let o = m * img.ps + img.hdr + off;
+            u64::from_ne_bytes(img.buf[o..o + 8].try_into().unwrap())
+        };
+        let m = usize::from(meta_u64(1, 128) > meta_u64(0, 128));
+        let root = meta_u64(m, 112) as usize;
+        assert!(
+            img.flags(root) & P_BRANCH != 0,
+            "{format:?}: root is not a branch"
+        );
+        let child = |n: usize| {
+            u64::from(img.get16(n + NODE_LO).unwrap())
+                | u64::from(img.get16(n + NODE_HI).unwrap()) << 16
+                | u64::from(img.get16(n + 4).unwrap()) << 32
+        };
+        let kids = img.nodes(root);
+        assert!(kids.len() >= 3, "{format:?}: too few leaves");
+        let leaf = child(kids[1]) as usize;
+        let sibling = child(kids[2]);
+        assert!(img.flags(leaf) & P_LEAF != 0);
+        // A key on that leaf: the key of its first node.
+        let first = img.nodes(leaf)[0];
+        let ks = img.get16(first + 6).unwrap() as usize;
+        let leaf_key = img.buf[first + 8..first + 8 + ks].to_vec();
+
+        for (what, page, value) in [("leaf", leaf, sibling), ("root", root, sibling)] {
+            let mut img = Img::new(data.clone());
+            img.put64(page * img.ps, value);
+            let dir = common::tempdir();
+            std::fs::write(dir.path().join("data.mdb"), &img.buf).unwrap();
+            let env = Environment::builder()
+                .map_size(16 << 20)
+                .flags(EnvironmentFlags::NO_SYNC)
+                .open(dir.path())
+                .unwrap();
+            assert_eq!(env.format(), format);
+            let mut txn = env.begin_rw_txn().unwrap();
+            match txn.put(Dbi::MAIN, &leaf_key, b"new", WriteFlags::empty()) {
+                Err(rlmdb::Error::Mdb(rlmdb::MdbError::Corrupted)) => {}
+                r => panic!("{format:?} {what}: put gave {r:?}, not MDB_CORRUPTED"),
+            }
+            // The failed put leaves the transaction unusable.
+            let r = txn.commit();
+            assert!(
+                r.is_err(),
+                "{format:?} {what}: commit after the error: {r:?}"
+            );
+            let mut txn = env.begin_rw_txn().unwrap();
+            match txn.del(Dbi::MAIN, &leaf_key, None) {
+                Err(rlmdb::Error::Mdb(rlmdb::MdbError::Corrupted)) => {}
+                r => panic!("{format:?} {what}: del gave {r:?}, not MDB_CORRUPTED"),
+            }
+            // A failed delete leaves the transaction usable (as in C); its
+            // commit changes nothing.
+            txn.commit().unwrap();
+            let txn = env.begin_ro_txn().unwrap();
+            for (k, v) in &items {
+                assert_eq!(
+                    txn.get(Dbi::MAIN, k).unwrap(),
+                    Some(&v[..]),
+                    "{format:?} {what}: key {}",
+                    String::from_utf8_lossy(k)
+                );
+            }
+            let mut c = txn.cursor(Dbi::MAIN).unwrap();
+            let mut n = 0;
+            let mut op = CursorOp::First;
+            while c.get(None, None, op).unwrap().is_some() {
+                n += 1;
+                op = CursorOp::Next;
+            }
+            assert_eq!(n, items.len(), "{format:?} {what}");
+        }
     }
 }

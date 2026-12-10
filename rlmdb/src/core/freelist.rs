@@ -403,42 +403,51 @@ impl<'env> RwTxn<'env> {
     }
 
     /// The length of the overflow run at `pgno` (`mp_pages`), checked
-    /// against the pages of the transaction: a corrupt count must not make
-    /// the free list grow by billions of entries (C fails with `ENOMEM` at
-    /// best).
+    /// with [`RwTxn::check_run`]: a corrupt count must not make the free
+    /// list grow by billions of entries (C fails with `ENOMEM` at best;
+    /// `KNOWN_C_BUGS.md` row 78).
     pub(crate) fn overflow_run_pages(&self, pgno: u64) -> Result<usize> {
         let page = self.core.page(pgno)?;
         let n = page.overflow_pages();
-        if !page.is_overflow()
-            || n == 0
-            || pgno
-                .checked_add(u64::from(n))
-                .is_none_or(|end| end > self.core.next_pgno)
-        {
+        if !page.is_overflow() {
             return Err(MdbError::Corrupted.into());
         }
-        Ok(n as usize)
+        self.check_run(pgno, u64::from(n))
     }
 
     /// The length of the overflow run that reference `r` points to, as
     /// `mdb_drop0` frees it: 0.9 reads `mp_pages` from the run's first page
     /// ([`RwTxn::overflow_run_pages`]); 1.0 trusts the reference's
-    /// `op_pages` and does not read the page. Either way the run must lie
-    /// within the transaction's pages.
+    /// `op_pages` and does not read the page. Either way the run is
+    /// checked with [`RwTxn::check_run`].
     pub(crate) fn dropped_run_pages(&self, r: OverflowRef) -> Result<usize> {
         match self.layout().format {
             Format::V09 => self.overflow_run_pages(r.pgno),
-            Format::V10 => {
-                if r.pages == 0
-                    || r.pgno
-                        .checked_add(r.pages)
-                        .is_none_or(|end| end > self.core.next_pgno)
-                {
-                    return Err(MdbError::Corrupted.into());
-                }
-                usize::try_from(r.pages).map_err(|_| MdbError::Corrupted.into())
-            }
+            Format::V10 => self.check_run(r.pgno, r.pages),
         }
+    }
+
+    /// Checks `pages` as the length of the overflow run at `pgno` and
+    /// returns it. The run is `MDB_CORRUPTED` unless all of this holds:
+    ///
+    /// * It is not empty.
+    /// * It ends within the transaction's pages.
+    /// * It ends within the data file, or this transaction or an ancestor
+    ///   wrote it ([`TxnCore::run_written_or_in_file`]).
+    ///
+    /// The last check is needed because a damaged meta page can claim far
+    /// more pages than the file has. A damaged run length would then pass
+    /// the second check.
+    fn check_run(&self, pgno: u64, pages: u64) -> Result<usize> {
+        if pages == 0
+            || pgno
+                .checked_add(pages)
+                .is_none_or(|end| end > self.core.next_pgno)
+            || !self.core.run_written_or_in_file(pgno, pages)
+        {
+            return Err(MdbError::Corrupted.into());
+        }
+        usize::try_from(pages).map_err(|_| MdbError::Corrupted.into())
     }
 
     /// `mdb_ovpage_free`: free the overflow run starting at `pgno`. A run

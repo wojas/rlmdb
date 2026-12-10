@@ -627,6 +627,7 @@ point into the memory map or the transaction's dirty pages (zero copy).
 | `mdb_env_incr_dump` | Sets `MDB_NOSUBDIR` in the handle's flags for good (`../KNOWN_C_BUGS.md` row 74). | The flags stay as they were; the path names the file. |
 | An `MDB_val` whose size is larger than its buffer, or above `isize::MAX` | A put refuses an empty key, a key above the maximum key size and data above 4 GiB - 1 (`MAXDATASIZE`; with `MDB_DUPSORT` above the maximum key size) with `MDB_BAD_VALSIZE`, after its other checks, without reading the bytes. Elsewhere it reads them. | The same refusals, without reading the bytes, also for a NULL `mv_data`, in the same order with one exception: data above `MAXDATASIZE` with a NULL `mv_data` or a size above `isize::MAX` is refused before the checks of the database handle, the flags and the transaction's state, so a put that is also wrong in one of these ways returns `MDB_BAD_VALSIZE` where C returns `EINVAL` or `MDB_BAD_TXN`. (A transaction with an active child is still refused first.) Data of an `MDB_DUPSORT` database up to half a page is copied before it is refused (see "Keys and data that point into the transaction's own dirty pages"). A size above `isize::MAX`, which no buffer can have, gives `EINVAL` where nothing refuses it (`mdb_get`, `mdb_del`, `mdb_cursor_get`, `mdb_cursor_put` with an `MDB_MULTIPLE` array of more than `isize::MAX` bytes); `mdb_cmp` and `mdb_dcmp` return 0. |
 | NULL handles and outputs where C would crash (`mdb_txn_begin(NULL, …)`, `mdb_dbi_open(…, NULL)`, `mdb_cursor_put(…, NULL data, …)`, `mdb_env_copy2(NULL, …)`, `mdb_cursor_dbi(NULL)`, `mdb_env_stat` before open, …) | Crash. | `EINVAL` (or 0/NULL for functions without an error result). |
+| `mdb_env_open` when the lock file (`lock.mdb`, or the `-lock` file with `MDB_NOSUBDIR`) is not one, for example a symlink to another file | The first opener truncates it to the size of the reader table and writes a lock header over it (`../KNOWN_C_BUGS.md` row 80). | `MDB_INVALID`, and the file is not changed. An empty file, one that starts with the lock file's magic (of either format) or whose header is all zeros is set up as in C. |
 | `mdb_env_open` after a failed open on the same handle | Not allowed (`mdb_env_close` only). | Allowed. |
 | `mdb_env_set_mapsize` on an open environment | No transaction may be active in the process. | Read transactions may be active (they keep their old map); `EINVAL` while a write transaction is active, as in C. |
 | A second write transaction (no parent) on a thread that has one of the handle open | Waits for ever. With `MDB_NOLOCK` starts over in the open transaction's handle and returns it again: the first transaction's changes are lost. | `EDEADLK` (see "Thread rule"). |
@@ -688,17 +689,22 @@ the safe Rust core cannot be used to break them:
   the LMDB protocol) while it is mapped: pages of a live snapshot are read
   without copying; a shrunken file raises `SIGBUS`, as in C.
 * Damage that makes writers reuse pages a reader still sees: a free list
-  in the data file that lists a page still in use, or a lock file into
-  which another program wrote a too-high `mti_txnid` or cleared the slot of
-  a live reader. The writer (C's or this one) then rewrites such a page,
-  and values a read transaction returned change under it. This is the one
-  case where a damaged file reaches the Rust core's guarantees too: every
-  access stays bounds-checked, so the result is wrong data or
-  `MDB_CORRUPTED`, never an access outside the map, but formally a value
-  changing under a live Rust reference is undefined behaviour
-  (`os::DataMap` in `rlmdb`). Free-list records that name meta pages or
-  pages past the end are refused; other lock-file damage only yields
-  errors (`rlmdb/tests/robust_lockfile.rs`).
+  in the data file that lists a page still in use, a lock file into which
+  another program wrote a too-high `mti_txnid` or cleared the slot of a
+  live reader, or a data file in which two trees (or two places of one
+  tree) reference the same page. The writer (C's or this one) then
+  rewrites such a page, and values a read transaction returned change
+  under it. A shared page gets there like this: a writer that changes the
+  page through one reference frees it, and it is reused later while the
+  other reference, and a reader using it, still point at it. Finding that
+  would take a walk of the whole database before every write, so it is
+  not checked, as in C. This is the one case where a damaged file reaches
+  the Rust core's guarantees too: every access stays bounds-checked, so
+  the result is wrong data or `MDB_CORRUPTED`, never an access outside the
+  map, but formally a value changing under a live Rust reference is
+  undefined behaviour (`os::DataMap` in `rlmdb`). Free-list records that
+  name meta pages or pages past the end are refused; other lock-file
+  damage only yields errors (`rlmdb/tests/robust_lockfile.rs`).
 * Another process writing an `MDB_NOLOCK` environment while this one reads
   or writes it: `MDB_NOLOCK` drops every cross-process lock, and `lmdb.h`
   leaves keeping processes apart to the caller. This process's read

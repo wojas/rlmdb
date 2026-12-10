@@ -174,11 +174,17 @@ impl LockRegion {
     /// lock below would be granted (record locks do not conflict within a
     /// process) and the table re-initialised under that handle's readers.
     ///
-    /// The exclusive opener writes a fresh table of `layout`'s version,
-    /// whatever the file held. Everyone else validates the table: wrong
-    /// magic is `MDB_INVALID`, a `mti_format` other than
-    /// [`LockLayout::lock_format`] (the other version, or the same version
-    /// built for another platform) is `MDB_VERSION_MISMATCH`.
+    /// The exclusive opener writes a fresh table of `layout`'s version.
+    /// It does so only over a file that may be a lock file
+    /// ([`LockRegion::may_initialise`]). Any other file is refused with
+    /// `MDB_INVALID` and is not changed.
+    ///
+    /// Everyone else validates the table:
+    ///
+    /// * A wrong magic is `MDB_INVALID`.
+    /// * A `mti_format` other than [`LockLayout::lock_format`] is
+    ///   `MDB_VERSION_MISMATCH`. That is the other version, or the same
+    ///   version built for another platform.
     ///
     /// Where the last user of the environment removes the shared locks
     /// (semaphores, [`LockObjects::removed_by_last_user`]), it does so
@@ -253,6 +259,12 @@ impl LockRegion {
         };
 
         let size = os::file_size(&file)? as usize;
+        if exclusive && !Self::may_initialise(&file, size, layout)? {
+            // Not a lock file, so it is not changed. Dropping `file`
+            // releases the lock. The registration gives its claim back
+            // when the open fails, as for the other errors here.
+            return Err(MdbError::Invalid.into());
+        }
         let wanted = layout.file_size(max_readers);
         let (len, max_readers) = if size < wanted && exclusive {
             os::ftruncate(&file, wanted as u64)?;
@@ -306,6 +318,31 @@ impl LockRegion {
             live_reader: Mutex::new(false),
             close_readers: AtomicU32::new(0),
         })))
+    }
+
+    /// Whether the exclusive opener may set up `file`, which is `size`
+    /// bytes long, as a lock file. It may if the file is one of these:
+    ///
+    /// * Empty.
+    /// * A lock file: it starts with the lock file's magic. The version
+    ///   does not matter, because the opener writes a fresh table.
+    /// * All zeros, as far as the header goes. A process that died after
+    ///   it created or extended the file, and before it wrote the magic,
+    ///   leaves such a file.
+    ///
+    /// Anything else is not a lock file and must not be truncated or
+    /// written. An example is another file that `lock.mdb` is a symlink
+    /// to by mistake. C sets up whatever file it finds
+    /// (`KNOWN_C_BUGS.md` row 80).
+    fn may_initialise(file: &File, size: usize, layout: &LockLayout) -> Result<bool> {
+        let n = size.min(layout.readers);
+        if n == 0 {
+            return Ok(true);
+        }
+        let mut head = vec![0u8; n];
+        let n = os::read_at(file, &mut head, 0)?;
+        let head = &head[..n];
+        Ok(head.starts_with(&MDB_MAGIC.to_ne_bytes()) || head.iter().all(|&b| b == 0))
     }
 
     /// `true` if we hold the exclusive lock (we initialised the table).

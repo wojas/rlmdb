@@ -929,11 +929,12 @@ impl Environment {
         self.fatal.store(true, Ordering::SeqCst);
     }
 
-    /// Makes the sync after the next meta page write of this handle fail
-    /// with `errno`, after the page has reached the file: what a failing
-    /// disk does to the `F_FULLFSYNC` after the write on macOS, or to the
-    /// `O_DSYNC` write itself elsewhere. Not part of the API: for this
-    /// crate's tests (including the integration tests).
+    /// Makes the sync after the next meta page write of this handle (by a
+    /// commit or an incremental load) fail with `errno`, after the page
+    /// has reached the file: what a failing disk does to the `F_FULLFSYNC`
+    /// after the write on macOS, or to the `O_DSYNC` write itself
+    /// elsewhere. Not part of the API: for this crate's tests (including
+    /// the integration tests).
     #[doc(hidden)]
     pub fn fail_next_meta_sync(&self, errno: i32) {
         self.meta_sync_fault.store(errno, Ordering::Relaxed);
