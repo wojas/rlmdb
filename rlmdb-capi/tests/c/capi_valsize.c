@@ -50,7 +50,7 @@ int main(int argc, char **argv)
 	MDB_txn *txn, *child;
 	MDB_cursor *cp, *cd, *cf;
 	MDB_dbi plain, dup, fixed;
-	MDB_val small = bv(buf, 1), k, d, m[2];
+	MDB_val one = bv(buf, 1), k, d, m[2];
 	size_t maxkey, i;
 	MDB_stat st;
 
@@ -80,7 +80,7 @@ int main(int argc, char **argv)
 		};
 		for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
 			k = keys[i];
-			d = small;
+			d = one;
 			RC(mdb_put(txn, plain, &k, &d, 0), MDB_BAD_VALSIZE);
 			RC(mdb_put(txn, dup, &k, &d, 0), MDB_BAD_VALSIZE);
 			RC(mdb_put(txn, plain, &k, &d, MDB_RESERVE), MDB_BAD_VALSIZE);
@@ -100,7 +100,7 @@ int main(int argc, char **argv)
 			bv(NULL, SIZE_MAX), bv(NULL, (size_t)1 << 32),
 		};
 		for (i = 0; i < sizeof(data) / sizeof(data[0]); i++) {
-			k = small;
+			k = one;
 			d = data[i];
 			RC(mdb_put(txn, plain, &k, &d, 0), MDB_BAD_VALSIZE);
 			RC(mdb_put(txn, dup, &k, &d, 0), MDB_BAD_VALSIZE);
@@ -115,7 +115,7 @@ int main(int argc, char **argv)
 		/* MDB_MULTIPLE items too long for an MDB_DUPSORT database. */
 		size_t sizes[] = { SIZE_MAX, (size_t)1 << 40, maxkey + 1 };
 		for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-			k = small;
+			k = one;
 			m[0] = bv(buf, sizes[i]);
 			m[1] = bv(NULL, 1);
 			RC(mdb_cursor_put(cf, &k, m, MDB_MULTIPLE), MDB_BAD_VALSIZE);
@@ -134,18 +134,18 @@ int main(int argc, char **argv)
 	 * (Its cursors are not: they act in the child.) */
 	OK(mdb_txn_begin(env, txn, 0, &child));
 	k = bv(buf, SIZE_MAX);
-	d = small;
+	d = one;
 	RC(mdb_put(txn, plain, &k, &d, 0), MDB_BAD_TXN);
 	RC(mdb_put(txn, plain, &k, &d, MDB_RESERVE), MDB_BAD_TXN);
-	k = small;
+	k = one;
 	d = bv(buf, SIZE_MAX);
 	RC(mdb_put(txn, plain, &k, &d, 0), MDB_BAD_TXN);
 	RC(mdb_put(txn, dup, &k, &d, 0), MDB_BAD_TXN);
 	mdb_txn_abort(child);
 
 	/* The refusals change nothing and leave the transaction usable. */
-	k = small;
-	d = small;
+	k = one;
+	d = one;
 	OK(mdb_put(txn, plain, &k, &d, 0));
 	OK(mdb_put(txn, dup, &k, &d, 0));
 	OK(mdb_cursor_put(cf, &k, &d, 0));
