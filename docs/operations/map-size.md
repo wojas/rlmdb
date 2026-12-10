@@ -238,13 +238,10 @@ A value of four pages (V) does not fit into the gaps, so the file grows:
   ##.#..##.#.###..#.##.#VVVV
 ```
 
-!!! warning "Free pages do not always prevent growth"
-
-    A file can grow while `mdb_stat` reports plenty of free pages. A
-    write can fail with `MDB_MAP_FULL` in a file that is mostly free.
-
-In a test, a file had 1,090 free pages, about 18 MB. Storing one value
-of 128 KB made it 8 pages longer.
+So a file can grow while `mdb_stat` reports plenty of free pages, and a
+write can fail with `MDB_MAP_FULL` in a file that is mostly free. In a
+test, a file had 1,090 free pages, about 18 MB. Storing one value of
+128 KB made it 8 pages longer.
 
 The [`split-freelist`](../features/split-freelist.md) feature takes away
 the second case: it stores the freelist record in single pages. A large
@@ -253,7 +250,14 @@ value always needs its pages in a row.
 ## Make a file smaller
 
 Deleting data frees pages inside the file. It does not make the file
-shorter. To get a smaller file, make a compacting copy and use the copy:
+shorter. To get a smaller file, make a compacting copy and use the copy.
+
+!!! danger "A compacting copy starts again at transaction ID 1"
+
+    Do not do this where transaction IDs are used for backups,
+    replication or versions, as with values that have Lightning Stream
+    headers. See
+    [Make a compacting copy](backups.md#make-a-compacting-copy).
 
 ```sh
 mkdir compact

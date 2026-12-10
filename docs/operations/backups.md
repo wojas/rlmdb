@@ -42,7 +42,21 @@ it keeps old pages alive until it is done.
 ## Make a compacting copy
 
 A plain copy has the size of the original, free pages included. With
-`-c`, `mdb_copy` leaves the free pages out:
+`-c`, `mdb_copy` leaves the free pages out.
+
+!!! danger "A compacting copy starts again at transaction ID 1"
+
+    A plain copy keeps the last transaction ID of the original. A
+    compacting copy does not: its last transaction ID is 1, whatever
+    the original had.
+
+    That is not safe where transaction IDs are used for backups,
+    replication or versions. In particular, do not put a compacting
+    copy in place of an environment whose values have
+    [Lightning Stream headers](https://doc.powerdns.com/lightningstream/latest/schema-native/),
+    as in a PowerDNS database that is replicated with Lightning Stream.
+    Each value there records the ID of the transaction that last
+    changed it.
 
 ```sh
 mkdir compact
@@ -79,7 +93,8 @@ the tools must not be used while the program runs.
     env.copy_to_path("backup", true)?; // true: compacting
     ```
 
-The directory must exist and must not hold a `data.mdb` yet.
+The directory must exist and must not hold a `data.mdb` yet. A
+compacting copy made this way starts again at transaction ID 1 too.
 
 ## Restore a copy
 
