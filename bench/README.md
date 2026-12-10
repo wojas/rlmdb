@@ -64,20 +64,16 @@ cargo build --release -p rlmdb-bench && cp target/release/rlmdb-bench /tmp/rlmdb
 cargo run --release -p rlmdb-bench -- --baseline /tmp/rlmdb-bench-old --rounds 3 --reps 3
 ```
 
-To compare `rlmdb` with and without `MDB_WRITEMAP`, make the baseline a
-wrapper script that runs the same binary with the flag. The workers take
-the flag from the environment variable `LMDB_BENCH_WRITEMAP=1`, which
-`--writemap` sets for both sides; the script sets it for its side only:
+`--baseline-writemap` opens the environments of the baseline side
+with `MDB_WRITEMAP` and leaves the other side as it is. With the same
+binary as the baseline, it compares `rlmdb` with and without the flag,
+interleaved ("base" is with the flag, "new" without):
 
 ```sh
 cargo build --release -p rlmdb-bench
-printf '#!/bin/sh\nLMDB_BENCH_WRITEMAP=1 exec %s "$@"\n' \
-    "$PWD/target/release/rlmdb-bench" > /tmp/rlmdb-bench-writemap
-chmod +x /tmp/rlmdb-bench-writemap
-target/release/rlmdb-bench --baseline /tmp/rlmdb-bench-writemap --rounds 3 --reps 3
+target/release/rlmdb-bench --baseline target/release/rlmdb-bench \
+    --baseline-writemap --rounds 3 --reps 3
 ```
-
-Here "base" is `rlmdb` with `MDB_WRITEMAP` and "new" is `rlmdb` without it.
 
 The machine this was developed on was shared with other heavy jobs, so
 interleaved rounds were much more repeatable than two separate runs;

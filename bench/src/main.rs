@@ -52,6 +52,7 @@ usage: lmdb-bench [options]
                      (A/B of two rlmdb versions) instead of with C
   --rounds K         run every group K times per side, alternating (default 1)
   --writemap         open every environment with MDB_WRITEMAP, on both sides
+  --baseline-writemap  the same, on the --baseline side only
   --check-data       check that C and Rust generate the same data, and exit
 groups: seq_put rand_put read overwrite dupsort overflow delete small_txn mixed ls";
 
@@ -68,6 +69,7 @@ struct Options {
     rounds: usize,
     check_data: bool,
     writemap: bool,
+    baseline_writemap: bool,
 }
 
 fn main() {
@@ -101,6 +103,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         rounds: 1,
         check_data: false,
         writemap: false,
+        baseline_writemap: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -128,12 +131,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--rounds" => o.rounds = num(val()?)?.max(1),
             "--check-data" => o.check_data = true,
             "--writemap" => o.writemap = true,
+            "--baseline-writemap" => o.baseline_writemap = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown argument {a}")),
         }
+    }
+    if o.baseline_writemap && o.baseline.is_none() {
+        return Err("--baseline-writemap needs --baseline".into());
     }
     if o.n < 2000 || !(1..=64).contains(&o.reps) {
         return Err("need --n >= 2000 and 1 <= --reps <= 64".into());
@@ -249,10 +256,9 @@ fn driver(o: &Options) {
                         c
                     }
                 };
-                // Set or clear it for every worker, so the shell's value
-                // does not leak in (a `--baseline` wrapper script can still
-                // set it for its own side).
-                if o.writemap {
+                // MDB_WRITEMAP: set or clear the variable for every
+                // worker, so a value in the shell does not leak in.
+                if o.writemap || (is_other && o.baseline_writemap) {
                     cmd.env(workloads::WRITEMAP_VAR, "1");
                 } else {
                     cmd.env_remove(workloads::WRITEMAP_VAR);
@@ -363,7 +369,12 @@ fn print_table(o: &Options, order: &[String], rows: &BTreeMap<String, Row>) {
     );
     if let Some(b) = &o.baseline {
         println!();
-        println!("base = Rust side of {}", b.display());
+        let wm = if o.baseline_writemap && !o.writemap {
+            ", with MDB_WRITEMAP (new: without)"
+        } else {
+            ""
+        };
+        println!("base = Rust side of {}{wm}", b.display());
     }
     println!();
     println!(
@@ -434,6 +445,8 @@ fn print_machine_info(o: &Options) {
     println!("* environments in: {}", o.dir.display());
     if o.writemap {
         println!("* MDB_WRITEMAP: on, both sides");
+    } else if o.baseline_writemap {
+        println!("* MDB_WRITEMAP: on, base side only");
     }
     println!();
 }
