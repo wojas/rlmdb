@@ -1561,6 +1561,111 @@ fn robust_huge_overflow_counts() {
     }
 }
 
+/// An overflow run must not reach past the end of the file, also when a
+/// damaged meta page claims thousands of pages more than the file has
+/// (KNOWN_C_BUGS.md row 78).
+///
+/// A delete, an emptied DB and a dropped DB must then fail with
+/// `MDB_CORRUPTED`. Without the check they would put pages that were
+/// never written on the free list. With a larger claim they would
+/// allocate a free list of that size.
+///
+/// The run length comes from the page (`mp_pages`) in both formats. In
+/// LMDB 1.0 it also comes from the reference (`op_pages`), which
+/// `mdb_drop` trusts.
+#[test]
+fn robust_overflow_runs_past_file_end() {
+    for name in ["big", "big10"] {
+        if cfg!(windows) && name == "big" {
+            // A writable 0.9 environment's file is as long as its map on
+            // Windows, so the run does end within the file there.
+            continue;
+        }
+        let base = base(name);
+        let keys: Vec<Vec<u8>> = {
+            let dir = common::tempdir();
+            std::fs::write(dir.path().join("data.mdb"), &base.data).unwrap();
+            let env = open_damaged(dir.path());
+            let txn = env.begin_ro_txn().unwrap();
+            let mut c = txn.cursor(Dbi::MAIN).unwrap();
+            let mut keys = Vec::new();
+            let mut op = CursorOp::First;
+            while let Some((k, d)) = c.get(None, None, op).unwrap() {
+                if d.len() > env.page_size() {
+                    keys.push(k.to_vec());
+                }
+                op = CursorOp::Next;
+            }
+            keys
+        };
+        assert!(!keys.is_empty());
+        let extra: u64 = 4096;
+        let damaged = |runs: bool| {
+            let mut img = Img::new(base.data.clone());
+            let last = img.npages() as u64 - 1 + extra;
+            for m in 0..2 {
+                // mm_last_pg, at 120 in MDB_meta.
+                let off = m * img.ps + img.hdr + 120;
+                img.put64(off, last);
+            }
+            if runs {
+                for pg in img.pages_with(|f| f & P_OVERFLOW != 0) {
+                    let off = pg * img.ps + img.f_lower();
+                    img.put32(off, (extra / 2) as u32);
+                }
+                if img.hdr == 24 {
+                    for n in img.leaf_nodes_with(|f| f & F_BIGDATA != 0) {
+                        // MDB_ovpage { op_pgno, op_txnid, op_pages at 16 }.
+                        let d = img.node_data(n);
+                        img.put64(d + 16, extra / 2);
+                    }
+                }
+            }
+            let dir = common::tempdir();
+            std::fs::write(dir.path().join("data.mdb"), &img.buf).unwrap();
+            dir
+        };
+        // Room for the claimed pages and the transaction's own.
+        let open = |dir: &Path| {
+            let used =
+                base.data.len() as u64 + extra * u64::from(Img::new(base.data.clone()).ps as u32);
+            Environment::builder()
+                .max_dbs(16)
+                .map_size(2 * used as usize)
+                .flags(EnvironmentFlags::NO_SYNC)
+                .open(dir)
+                .unwrap()
+        };
+        let corrupted = |r: rlmdb::Result<()>, what: &str| match r {
+            Err(rlmdb::Error::Mdb(rlmdb::MdbError::Corrupted)) => {}
+            r => panic!("{name}: {what}: {r:?}, not MDB_CORRUPTED"),
+        };
+
+        // The meta pages alone: the runs are intact and end within the
+        // file, so a delete and a drop work.
+        let dir = damaged(false);
+        let env = open(dir.path());
+        let mut txn = env.begin_rw_txn().unwrap();
+        assert!(txn.del(Dbi::MAIN, &keys[0], None).unwrap());
+        txn.clear_db(Dbi::MAIN).unwrap();
+        txn.abort();
+        drop(env);
+
+        // And runs that reach past the end of the file.
+        let dir = damaged(true);
+        let env = open(dir.path());
+        let mut txn = env.begin_rw_txn().unwrap();
+        corrupted(txn.del(Dbi::MAIN, &keys[0], None).map(|_| ()), "del");
+        txn.abort();
+        let mut txn = env.begin_rw_txn().unwrap();
+        corrupted(txn.clear_db(Dbi::MAIN), "clear_db");
+        txn.abort();
+        let mut txn = env.begin_rw_txn().unwrap();
+        corrupted(txn.drop_db(Dbi::MAIN), "drop_db");
+        txn.abort();
+    }
+}
+
 /// LMDB 1.0's overflow references carry the run length (`op_pages`), which
 /// `mdb_drop` trusts instead of the page: absurd lengths in every reference
 /// must fail cleanly (checked against the snapshot), not allocate a free

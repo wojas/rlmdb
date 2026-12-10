@@ -257,6 +257,24 @@ impl<'env> TxnCore<'env> {
         }
     }
 
+    /// Whether the run of `pages` pages at `pgno` can exist. It can if
+    /// this transaction or an ancestor wrote it (it is a dirty buffer),
+    /// or if it ends within the data file.
+    ///
+    /// A run that is read from the map was written to the file before its
+    /// snapshot was published. A length that reaches past the end of the
+    /// file is therefore damage. The meta page's `mm_last_pg` does not
+    /// bound the length, because a damaged meta page can claim any number
+    /// of pages.
+    pub(crate) fn run_written_or_in_file(&self, pgno: u64, pages: u64) -> bool {
+        if self.dirty_buf(pgno).is_some() {
+            return true;
+        }
+        pgno.checked_add(pages)
+            .and_then(|end| end.checked_mul(self.page_size as u64))
+            .is_some_and(|end| self.map.within_file(end))
+    }
+
     /// How many leaf pages a cursor may step onto in one direction before
     /// its walk counts as one over a damaged tree ([`Walk`]): the pages of
     /// the snapshot, plus the allocations of a write transaction, each of
