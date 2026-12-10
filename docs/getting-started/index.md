@@ -81,3 +81,6 @@ This puts `rlmdb_stat`, `rlmdb_dump`, `rlmdb_load`, `rlmdb_copy` and
 named with `mdb_` instead of `rlmdb_` does: `rlmdb_stat` takes the
 options of `mdb_stat` and prints the same output, so the LMDB man pages
 apply. The different names let you install them next to the C tools.
+
+One set of tools works on environments of both formats. The tools of
+C LMDB each handle the format of their own release.
