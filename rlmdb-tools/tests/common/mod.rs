@@ -98,6 +98,9 @@ fn target_triple() -> String {
     match std::env::consts::OS {
         "macos" => format!("{arch}-apple-darwin"),
         "linux" => format!("{arch}-unknown-linux-gnu"),
+        "android" => format!("{arch}-linux-android"),
+        "solaris" if arch == "sparc64" => "sparcv9-sun-solaris".to_string(),
+        "solaris" => format!("{arch}-pc-solaris"),
         "windows" if cfg!(target_env = "msvc") => format!("{arch}-pc-windows-msvc"),
         "windows" => format!("{arch}-pc-windows-gnu"),
         os => format!("{arch}-unknown-{os}"),
@@ -118,6 +121,12 @@ fn cc_build(out_dir: &Path) -> cc::Build {
     // printf there, as on any Windows system (no __USE_MINGW_ANSI_STDIO).
     if !cfg!(windows) {
         b.flag_if_supported("-pthread");
+    }
+    // On Android, define `ANDROID`, as Android's build systems do: C 0.9
+    // tests it to build without robust mutexes (bionic has none; mdb.c line
+    // 297).
+    if cfg!(target_os = "android") {
+        b.define("ANDROID", None);
     }
     b
 }
@@ -159,9 +168,12 @@ fn link_program(include: &Path, exe: &Path, inputs: &[&Path]) -> Command {
 }
 
 /// A command running `exe` with `argv[0] = name`: `arg0` on Unix. On
-/// Windows, where `argv[0]` is the program as named, `exe` (whose file name
-/// must be `name.exe`) is run by its name, from its directory put first on
-/// the child's `PATH`.
+/// Windows, where `argv[0]` is the program as named, the command runs
+/// `name` from a directory put first on the child's `PATH` that has it as
+/// `name.exe`: `exe`'s own directory if that is its file name, else a
+/// directory next to it with a copy of `exe` under that name (the Rust
+/// tools are `rlmdb_stat.exe` & co., run as `mdb_stat` to compare their
+/// messages with C's).
 pub fn command_as(exe: &Path, name: &str) -> Command {
     #[cfg(unix)]
     {
@@ -172,8 +184,10 @@ pub fn command_as(exe: &Path, name: &str) -> Command {
     }
     #[cfg(windows)]
     {
-        assert_eq!(exe.file_stem().and_then(|s| s.to_str()), Some(name));
-        let dir = exe.parent().expect("a directory");
+        let dir = match named_copy_dir(exe, name) {
+            Ok(dir) => dir,
+            Err(e) => panic!("copying {} as {name}: {e}", exe.display()),
+        };
         let mut path = std::ffi::OsString::from(dir);
         if let Some(old) = std::env::var_os("PATH") {
             path.push(";");
@@ -183,6 +197,46 @@ pub fn command_as(exe: &Path, name: &str) -> Command {
         cmd.env("PATH", path);
         cmd
     }
+}
+
+/// The directory in which `name.exe` is `exe` (see [`command_as`]).
+#[cfg(windows)]
+fn named_copy_dir(exe: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let parent = exe.parent().unwrap_or(Path::new("."));
+    if exe.file_stem().and_then(|s| s.to_str()) == Some(name) {
+        return Ok(parent.to_path_buf());
+    }
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let dir = parent.join(format!("as-{name}-{}", stem.unwrap_or_default()));
+    let target = dir.join(format!("{name}.exe"));
+    let source = if exe.extension().is_some() {
+        exe.to_path_buf()
+    } else {
+        exe.with_extension("exe")
+    };
+    let fresh = |t: &Path| -> bool {
+        let (Ok(a), Ok(b)) = (fs::metadata(&source), fs::metadata(t)) else {
+            return false;
+        };
+        a.len() == b.len() && a.modified().ok() <= b.modified().ok()
+    };
+    if !fresh(&target) {
+        fs::create_dir_all(&dir)?;
+        // Copied under a temporary name and renamed, for concurrent tests
+        // (threads of one test binary too, hence the counter); a copy that
+        // is running cannot be replaced, and is the same file.
+        static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!("{name}.{}.{n}.tmp", std::process::id()));
+        fs::copy(&source, &tmp)?;
+        if fs::rename(&tmp, &target).is_err() {
+            let _ = fs::remove_file(&tmp);
+            if !target.exists() {
+                return Err(std::io::Error::other("copy vanished"));
+            }
+        }
+    }
+    Ok(dir)
 }
 
 /// An argument from bytes: as they are on Unix, UTF-8 on Windows.
@@ -336,7 +390,7 @@ fn build_shared(
 
 /// Takes an exclusive advisory lock on `file`, waiting for other holders;
 /// it is released when the file is closed.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "solaris")))]
 fn lock_exclusive(file: &fs::File) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
     loop {
@@ -352,9 +406,10 @@ fn lock_exclusive(file: &fs::File) -> std::io::Result<()> {
     }
 }
 
-/// Elsewhere the build is not locked (`File::lock`, Rust 1.89, replaces
-/// this once the MSRV allows); concurrent builds then race for the rename.
-#[cfg(not(unix))]
+/// Elsewhere (Windows; Solaris, which has no `flock`) the build is not
+/// locked (`File::lock`, Rust 1.89, replaces this once the MSRV allows);
+/// concurrent builds then race for the rename.
+#[cfg(not(all(unix, not(target_os = "solaris"))))]
 fn lock_exclusive(_file: &fs::File) -> std::io::Result<()> {
     Ok(())
 }
@@ -364,11 +419,11 @@ pub fn bin(imp: Impl, tool: &str) -> PathBuf {
     match imp {
         Impl::C => c_dir().join(tool),
         Impl::Rust => PathBuf::from(match tool {
-            "mdb_stat" => env!("CARGO_BIN_EXE_mdb_stat"),
-            "mdb_dump" => env!("CARGO_BIN_EXE_mdb_dump"),
-            "mdb_load" => env!("CARGO_BIN_EXE_mdb_load"),
-            "mdb_copy" => env!("CARGO_BIN_EXE_mdb_copy"),
-            "mdb_drop" => env!("CARGO_BIN_EXE_mdb_drop"),
+            "mdb_stat" => env!("CARGO_BIN_EXE_rlmdb_stat"),
+            "mdb_dump" => env!("CARGO_BIN_EXE_rlmdb_dump"),
+            "mdb_load" => env!("CARGO_BIN_EXE_rlmdb_load"),
+            "mdb_copy" => env!("CARGO_BIN_EXE_rlmdb_copy"),
+            "mdb_drop" => env!("CARGO_BIN_EXE_rlmdb_drop"),
             other => panic!("no Rust tool {other}"),
         }),
     }

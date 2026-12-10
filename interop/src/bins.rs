@@ -244,6 +244,8 @@ fn rust_native_libs() -> &'static [&'static str] {
             "-lexecinfo",
             "-lcompiler_rt",
         ]
+    } else if cfg!(target_os = "android") {
+        &["-ldl", "-llog", "-lunwind", "-lm", "-lc"]
     } else if cfg!(target_os = "dragonfly") {
         &[
             "-lrt",
@@ -254,6 +256,34 @@ fn rust_native_libs() -> &'static [&'static str] {
             "-lgcc_pic",
             "-lc",
             "-lm",
+        ]
+    } else if cfg!(target_os = "illumos") {
+        &[
+            "-lsendfile",
+            "-llgrp",
+            "-lsocket",
+            "-lposix4",
+            "-lpthread",
+            "-lresolv",
+            "-lnsl",
+            "-lumem",
+            "-lgcc_s",
+            "-lc",
+            "-lm",
+            "-lrt",
+        ]
+    } else if cfg!(target_os = "solaris") {
+        &[
+            "-lsendfile",
+            "-llgrp",
+            "-lsocket",
+            "-lposix4",
+            "-lpthread",
+            "-lresolv",
+            "-lgcc_s",
+            "-lc",
+            "-lm",
+            "-lrt",
         ]
     } else {
         &[]

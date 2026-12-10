@@ -431,6 +431,8 @@ pub fn rust_native_libs() -> &'static [&'static str] {
             "-lm",
             "-lcompiler_rt",
         ]
+    } else if cfg!(target_os = "android") {
+        &["-ldl", "-llog", "-lunwind", "-lm", "-lc"]
     } else if cfg!(target_os = "dragonfly") {
         &[
             "-lrt",
@@ -441,6 +443,34 @@ pub fn rust_native_libs() -> &'static [&'static str] {
             "-lgcc_pic",
             "-lc",
             "-lm",
+        ]
+    } else if cfg!(target_os = "illumos") {
+        &[
+            "-lsendfile",
+            "-llgrp",
+            "-lsocket",
+            "-lposix4",
+            "-lpthread",
+            "-lresolv",
+            "-lnsl",
+            "-lumem",
+            "-lgcc_s",
+            "-lc",
+            "-lm",
+            "-lrt",
+        ]
+    } else if cfg!(target_os = "solaris") {
+        &[
+            "-lsendfile",
+            "-llgrp",
+            "-lsocket",
+            "-lposix4",
+            "-lpthread",
+            "-lresolv",
+            "-lgcc_s",
+            "-lc",
+            "-lm",
+            "-lrt",
         ]
     } else {
         // macOS: -lSystem -lc -lm, all implied by the compiler driver.
@@ -547,6 +577,9 @@ pub fn target_triple() -> String {
     match std::env::consts::OS {
         "macos" => format!("{arch}-apple-darwin"),
         "linux" => format!("{arch}-unknown-linux-gnu"),
+        "android" => format!("{arch}-linux-android"),
+        "solaris" if arch == "sparc64" => "sparcv9-sun-solaris".to_string(),
+        "solaris" => format!("{arch}-pc-solaris"),
         "windows" if cfg!(target_env = "msvc") => format!("{arch}-pc-windows-msvc"),
         "windows" => format!("{arch}-pc-windows-gnu"),
         os => format!("{arch}-unknown-{os}"),
@@ -566,6 +599,12 @@ fn cc_build(out_dir: &Path) -> cc::Build {
     // C LMDB uses no pthreads on Windows.
     if !cfg!(windows) {
         b.flag_if_supported("-pthread");
+    }
+    // On Android, define `ANDROID`, as Android's build systems do: C 0.9
+    // tests it to build without robust mutexes (bionic has none; mdb.c line
+    // 297).
+    if cfg!(target_os = "android") {
+        b.define("ANDROID", None);
     }
     b
 }

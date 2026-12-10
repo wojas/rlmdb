@@ -25,8 +25,9 @@ flowchart LR
 - **Stubs for programs that are already built.** A stub is rlmdb under
   the name `liblmdb`. Put it in front of C LMDB and the program runs on
   rlmdb without a rebuild.
-- **The `mdb_*` tools.** `mdb_stat`, `mdb_dump`, `mdb_load`, `mdb_copy`
-  and `mdb_drop`, with the options and output of the C tools.
+- **The command-line tools.** `rlmdb_stat`, `rlmdb_dump`, `rlmdb_load`,
+  `rlmdb_copy` and `rlmdb_drop`, with the options and output of the C
+  tools `mdb_stat`, `mdb_dump` and so on.
 - **A Rust library.** The `rlmdb` crate has a safe API and links no C
   code. See its [API reference](api/rlmdb/index.html).
 
@@ -70,8 +71,9 @@ flowchart LR
   about 13% longer. The
   [benchmark results](https://github.com/wojas/rlmdb/blob/main/bench/RESULTS.md)
   have the numbers.
-- **Platforms.** Tested on 64-bit Linux, macOS, Windows, FreeBSD and
-  OpenBSD. Other 64-bit platforms that C LMDB runs on, such as NetBSD,
-  DragonFly and Android, are likely to work but are not tested yet.
+- **Platforms.** Tested on 64-bit Linux, macOS, Windows, FreeBSD,
+  OpenBSD and illumos, and on Android's C library in a container. Other
+  64-bit platforms that C LMDB runs on, such as NetBSD, DragonFly and
+  Solaris, are likely to work but are not tested yet.
 - **Status.** rlmdb has no release yet. You build it from the
   [repository](https://github.com/wojas/rlmdb).

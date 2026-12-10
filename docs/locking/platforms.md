@@ -8,17 +8,18 @@ Find your platform, then read the page of its lock:
 
 | Platform | Lock | After a writer crashes |
 |---|---|---|
-| Linux, Android, FreeBSD | [Robust pthread mutexes](pthread-mutexes.md) | The next writer recovers |
+| Linux, FreeBSD, illumos, Solaris | [Robust pthread mutexes](pthread-mutexes.md) | The next writer recovers |
+| Android | [Pthread mutexes](pthread-mutexes.md#on-android), not robust | Writers wait until you step in |
 | macOS | [POSIX named semaphores](posix-semaphores.md) | Writers wait until you step in |
 | OpenBSD, NetBSD, DragonFly with format 0.9 | [POSIX named semaphores](posix-semaphores.md) | Writers wait until you step in |
 | OpenBSD, NetBSD, DragonFly with format 1.0 | [SysV semaphores](sysv-semaphores.md) | The next writer recovers |
 | Windows | [Named mutexes](windows-mutexes.md) | The next writer recovers |
 
 The last column is the difference that matters most in practice. On
-macOS, and with format 0.9 on three of the BSDs, a process that is
-killed in a write transaction leaves the writer lock taken.
+macOS and Android, and with format 0.9 on three of the BSDs, a process
+that is killed in a write transaction leaves the writer lock taken.
 
-Android, NetBSD and DragonFly are implemented but not tested yet.
+NetBSD, DragonFly and Solaris are implemented but not tested yet.
 
 ## What is the same everywhere
 
@@ -45,8 +46,8 @@ Processes share an environment when they agree on the files. That means:
   nothing on another.
 - **The same byte order.** LMDB writes its files in the byte order of
   the machine. A big-endian and a little-endian machine cannot use the
-  same files. To move data from one to the other, use `mdb_dump` and
-  `mdb_load`.
+  same files. To move data from one to the other, use `rlmdb_dump` and
+  `rlmdb_load`.
 - **The same C library.** On Linux the lock is a structure of the C
   library, stored in the lock file. A program built with glibc and one
   built with musl do not agree on it. Watch for this when a container

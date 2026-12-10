@@ -148,7 +148,10 @@ deferred until the core has been validated through the C API.
   erased in one place (`erased.rs`); handle ownership is explicit.
 * The tools in `rlmdb-tools` match the C tools' options, output, messages
   and exit codes; the C tools are their test oracle, each release for its
-  own format (C 1.0's for 1.0 files, in `interop/tests/tools10.rs`).
+  own format (C 1.0's for 1.0 files, in `interop/tests/tools10.rs`). Their
+  binaries are named `rlmdb_stat` & co., so they can be installed next to
+  C's `mdb_*`; like C's, their messages use `argv[0]`, and the tests run
+  them under the C names to compare.
 * The public C API of `librlmdb` is LMDB 1.0's plus rlmdb's own
   functions: `include/lmdb.h` is the pristine LMDB 1.0.3 header (byte for
   byte `tests/lmdb-c/1.0/lmdb.h` after one comment block;
@@ -244,7 +247,8 @@ further: `docs/AGENTS.md`.
   `Pair`, never `Peer::C` or the 0.9 tools directly.
 * The CI runs the whole suite on Linux x86-64 and the platform suite
   (`RLMDB_TEST_SCOPE=platform`) on macOS, Windows and Linux arm64; the
-  nightly runs the whole suite everywhere (`interop/README.md`, "Scope").
+  nightly runs the whole suite everywhere, Android included (in a Termux
+  container, `scripts/termux-test.sh`; `interop/README.md`, "Scope").
   A new test runs in both scopes unless it only repeats on another
   platform what Linux checks (another page size, more of the generic
   matrix, mutation or model runs): then it returns early with a SKIPPED

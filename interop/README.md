@@ -45,9 +45,10 @@ environment and checking what each sees.
   otherwise.
 
 * `rtools` (`src/bin/rtools.rs`) is the Rust tools of `../rlmdb-tools` in
-  one executable (`rtools mdb_stat -a env` runs `mdb_stat` with `argv[0]`
-  `mdb_stat`): cargo builds a package's binaries for its own tests only,
-  and the C 1.0 tools the Rust ones are compared with are built here.
+  one executable (`rtools mdb_stat -a env` runs what `rlmdb_stat` runs,
+  with `argv[0]` `mdb_stat`): cargo builds a package's binaries for its
+  own tests only, and the C 1.0 tools the Rust ones are compared with are
+  built here.
 
 The C programs are compiled into `$OUT_DIR/bin` (`interop::bins` has the
 paths); `rpeer` and `rtools` are normal `[[bin]]`s of this crate.
@@ -71,6 +72,7 @@ open in one process (`rpeer formats-loop`).
 `RLMDB_TEST_SCOPE=platform` (read at test time, by every crate's tests)
 selects the platform suite, which the CI of macOS, Windows (MSVC) and
 Linux arm64 runs; Linux x86-64's CI, the nightly runs on every platform
+(Android in a Termux container)
 and `scripts/check-all.sh` run everything. The platform suite keeps what
 depends on the platform: of the scenario matrix, every pair at the OS
 page size with the scenarios of `scenarios::PLATFORM_SCENARIOS` (the
@@ -826,7 +828,7 @@ gen 3 4 --intdup --dups 3   value0=000000005e89d359 value1=010000005f89d359 valu
   last `fputs` result of `mdb_reader_list` as its error code).
 * **`mdb_load`** loses the DB flags (`dupsort=1`, …) of the *first* database
   in its input: `readhdr()` parses them before the load loop, whose first
-  statement is `flags = 0;` (since ITS#8662, 2017). The Rust `mdb_load`
+  statement is `flags = 0;` (since ITS#8662, 2017). `rlmdb_load`
   should not copy this bug; the scenario avoids it by sorting a flag-less DB
   first.
 * **`mdb_dump -a`** dumps only named DBs (not the main DB's records) and

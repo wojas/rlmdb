@@ -152,6 +152,22 @@ pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
     file.write_all_at(buf, offset)
 }
 
+#[cfg(not(target_os = "solaris"))]
+use libc::pwritev as sys_pwritev;
+
+// `pwritev`, which the `libc` crate does not bind for Solaris (11.4 has it,
+// `<sys/uio.h>`).
+#[cfg(target_os = "solaris")]
+extern "C" {
+    #[link_name = "pwritev"]
+    fn sys_pwritev(
+        fd: libc::c_int,
+        iov: *const libc::iovec,
+        iovcnt: libc::c_int,
+        offset: libc::off_t,
+    ) -> libc::ssize_t;
+}
+
 /// `pwritev`: write `bufs` back to back starting at `offset`, in one system
 /// call where possible. Returns the number of bytes written by that call
 /// (callers loop on short writes, as `mdb_page_flush` does).
@@ -168,7 +184,7 @@ pub fn pwritev(file: &File, bufs: &[&[u8]], offset: u64) -> io::Result<usize> {
         // SAFETY: every iovec points at a live, readable slice of the stated
         // length for the duration of the call; the fd is valid.
         let n = unsafe {
-            libc::pwritev(
+            sys_pwritev(
                 file.as_raw_fd(),
                 iov.as_ptr(),
                 iov.len() as libc::c_int,
@@ -187,22 +203,27 @@ pub fn pwritev(file: &File, bufs: &[&[u8]], offset: u64) -> io::Result<usize> {
 
 /// `MDB_FDATASYNC`: `fdatasync` on Linux and FreeBSD, `fcntl(F_FULLFSYNC)`
 /// on macOS (plain `fsync` does not flush the drive cache there), `fsync`
-/// on OpenBSD, NetBSD and DragonFly, as C 0.9 picks for them (mdb.c lines
-/// 136-149; FreeBSD has `fdatasync` from 11.1 on).
+/// on OpenBSD, NetBSD, DragonFly and Android, as C 0.9 picks for them
+/// (mdb.c lines 136-151; FreeBSD has `fdatasync` from 11.1 on).
 pub fn fdatasync(file: &File) -> io::Result<()> {
     loop {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(target_vendor = "apple")]
         // SAFETY: valid fd; F_FULLFSYNC takes no argument.
         let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) };
-        #[cfg(any(target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+        #[cfg(any(
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "android"
+        ))]
         // SAFETY: valid fd.
         let rc = unsafe { libc::fsync(file.as_raw_fd()) };
         #[cfg(not(any(
-            target_os = "macos",
-            target_os = "ios",
+            target_vendor = "apple",
             target_os = "openbsd",
             target_os = "netbsd",
-            target_os = "dragonfly"
+            target_os = "dragonfly",
+            target_os = "android"
         )))]
         // SAFETY: valid fd.
         let rc = unsafe { libc::fdatasync(file.as_raw_fd()) };
@@ -234,24 +255,26 @@ pub fn fsync(file: &File) -> io::Result<()> {
 
 /// Asks the OS not to cache what is written through `file` (as
 /// `mdb_fopen` does for `mdb_env_copy` targets): `F_NOCACHE` on macOS,
-/// `O_DIRECT` elsewhere, nothing on OpenBSD (which has neither). Best
+/// `O_DIRECT` elsewhere, nothing on OpenBSD and Solaris (which have
+/// neither; the `libc` crate has a value for Solaris, which Solaris does
+/// not know). Best
 /// effort, failures are ignored like in C. With `O_DIRECT`, writes must
 /// come from buffers aligned to the OS page size and have sizes that are
 /// multiples of it.
 pub fn set_nocache(file: &File) {
     let fd = file.as_raw_fd();
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_vendor = "apple")]
     // SAFETY: valid fd; F_NOCACHE takes an int argument.
     unsafe {
         libc::fcntl(fd, libc::F_NOCACHE, 1);
     }
     #[cfg(target_os = "openbsd")]
     let _ = fd;
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "openbsd")))]
+    #[cfg(not(any(target_vendor = "apple", target_os = "openbsd")))]
     // SAFETY: valid fd; F_GETFL/F_SETFL take no pointer arguments.
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags != -1 {
+        if flags != -1 && !cfg!(target_os = "solaris") {
             libc::fcntl(fd, libc::F_SETFL, flags | libc::O_DIRECT);
         }
     }
@@ -661,8 +684,7 @@ impl LockMap {
     /// store semaphore names; dead code on the mutex layouts.
     #[cfg_attr(
         not(any(
-            target_os = "macos",
-            target_os = "ios",
+            target_vendor = "apple",
             target_os = "openbsd",
             target_os = "netbsd",
             target_os = "dragonfly"
@@ -680,7 +702,7 @@ impl LockMap {
 
     /// Writes bytes at `offset` (volatile byte writes). Only used while the
     /// caller holds the exclusive file lock and initialises the table.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
     pub fn write_bytes(&self, offset: usize, bytes: &[u8]) {
         let p = self.checked_ptr(offset, 1);
         assert!(
@@ -696,7 +718,7 @@ impl LockMap {
 
     /// Raw pointer to `size` bytes at `offset` with the given alignment, for
     /// the pthread mutexes that live in the lock file (Linux).
-    #[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(dead_code))]
+    #[cfg_attr(target_vendor = "apple", allow(dead_code))]
     pub(crate) fn raw_ptr(&self, offset: usize, size: usize, align: usize) -> *mut u8 {
         assert!(offset % align == 0, "misaligned lock file object");
         assert!(offset + size <= self.len, "lock file object out of bounds");
