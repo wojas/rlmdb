@@ -193,6 +193,21 @@ There is one exception. A child may close the inherited environment
 with `mdb_env_close`, with both libraries. That releases the child's
 copy and leaves the parent's read transactions alone.
 
+So a child that needs the database closes the inherited environment
+and opens it again as its own. It leaves the inherited transactions and
+cursors alone:
+
+```c
+/* in the child, after fork() */
+mdb_env_close(env);                 /* the handle from the parent */
+if ((rc = mdb_env_create(&env)) ||
+    (rc = mdb_env_open(env, path, 0, 0664)))
+    goto fail;
+```
+
+With rlmdb's C API, an open without the close returns `EBUSY`, because
+the environment is still open in the child.
+
 ## Opening an environment
 
 | Mistake | C LMDB | rlmdb's C API |

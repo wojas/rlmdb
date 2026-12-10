@@ -664,7 +664,9 @@ the safe Rust core cannot be used to break them:
   process which opened it, not after fork()"). A child may close an
   inherited environment with `mdb_env_close`: as in C, it clears only its
   own reader slots, so the parent's read transactions keep their
-  snapshots. Everything else a child does with inherited handles is not
+  snapshots. The child can then open the environment again as its own;
+  without the close, that open returns `EBUSY` (C opens it a second
+  time). Everything else a child does with inherited handles is not
   supported. In particular, a child that ends or resets an inherited
   read transaction releases the parent's reader slot, as in C: the
   parent's snapshot is then no longer protected from writers.
