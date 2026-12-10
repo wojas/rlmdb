@@ -3,27 +3,39 @@
  *
  *   capi_fork <scratch-dir>
  *
- * lmdb.h: "Use an MDB_env* in the process which opened it, not after
- * fork()." The safe way for a child to use the database: it leaves the
- * inherited transactions alone, closes the inherited MDB_env with
- * mdb_env_close, and opens the environment again with mdb_env_create and
- * mdb_env_open. The child here reads what the parent committed before the
- * fork, commits a change and closes. The parent holds a read transaction
- * that was open at the fork: it must keep its snapshot through the child's
- * commit and four commits of its own after it, see the child's commit in a
- * new transaction, and still write.
+ * lmdb.h says: "Use an MDB_env* in the process which opened it, not after
+ * fork()." The safe way for a child to use the database:
  *
- * Before closing the inherited handle, the child also opens the
- * environment a second time. C allows that (lmdb.h forbids opening an
- * environment twice in one process, but C does not check); the Rust
- * library refuses it with EBUSY, as in any process (its registry of open
- * environments is copied into the child). That is the only difference
- * (SECOND_OPEN below).
+ *   - leave the inherited transactions alone;
+ *   - close the inherited MDB_env with mdb_env_close;
+ *   - open the environment again with mdb_env_create and mdb_env_open.
  *
- * Built against the C libraries (0.9 and 1.0, the oracles) and against the
- * Rust libraries with -DLMDB_RUST; the trace ("T ..." lines) must be the
- * same. Unix only (fork). Prints "capi_fork: N checks, F failures" and
- * exits 1 on failures.
+ * The child here does that. It reads what the parent committed before the
+ * fork, commits a change and closes.
+ *
+ * The parent holds a read transaction that was open at the fork. The
+ * program checks that the parent:
+ *
+ *   - keeps its snapshot through the child's commit and through four
+ *     commits of its own after that;
+ *   - sees the child's commit in a new transaction;
+ *   - can still write.
+ *
+ * Before the child closes the inherited handle, it also opens the
+ * environment a second time. This is the only point where the libraries
+ * differ (SECOND_OPEN below):
+ *
+ *   - C allows it. lmdb.h forbids opening an environment twice in one
+ *     process, but C does not check.
+ *   - The Rust library refuses it with EBUSY, as in any process. Its
+ *     registry of open environments is copied into the child.
+ *
+ * The program is built against the C libraries (0.9 and 1.0, the oracles)
+ * and against the Rust libraries with -DLMDB_RUST. The trace, the lines
+ * that start with "T", must be the same in every build.
+ *
+ * Unix only (fork). Prints "capi_fork: N checks, F failures" and exits 1
+ * on failures.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -48,8 +60,8 @@ static int checks, failures;
 
 #define OK(expr) RC(expr, 0)
 
-/* What a second mdb_env_open of an environment the process has open
- * returns: C does not check, the Rust library refuses. */
+/* What a second mdb_env_open returns for an environment that the process
+ * already has open. C does not check. The Rust library refuses. */
 #ifdef LMDB_RUST
 #define SECOND_OPEN EBUSY
 #else
@@ -82,8 +94,8 @@ static MDB_val value(unsigned round, unsigned i)
 	return v;
 }
 
-/* MDB_NOTLS: the parent begins read transactions while the one of the
- * fork is open in the same thread. */
+/* MDB_NOTLS is set because the parent begins read transactions while the
+ * one from before the fork is still open on the same thread. */
 static MDB_env *open_env(const char *path)
 {
 	MDB_env *env;
@@ -93,8 +105,8 @@ static MDB_env *open_env(const char *path)
 	return env;
 }
 
-/* Writes round `round` of every value (the odd keys deleted if
- * `delete_odd`), and CHILD_KEY if `child`. */
+/* Writes round `round` of every value. With `delete_odd`, the odd keys
+ * are deleted instead. With `child`, CHILD_KEY is written too. */
 static void write_round(MDB_env *env, unsigned round, int delete_odd, int child)
 {
 	MDB_txn *txn;
@@ -116,8 +128,9 @@ static void write_round(MDB_env *env, unsigned round, int delete_odd, int child)
 	OK(mdb_txn_commit(txn));
 }
 
-/* The keys whose value in `txn` is not round `round`'s (missing ones
- * counted in *missing), and whether CHILD_KEY is there. */
+/* Returns how many keys in `txn` have another value than in round
+ * `round`. Missing keys are counted in *missing. *child says whether
+ * CHILD_KEY is there. */
 static unsigned differences(MDB_txn *txn, unsigned round, unsigned *missing, int *child)
 {
 	MDB_dbi dbi;
@@ -159,8 +172,8 @@ static int count_lines(const char *msg, void *ctx)
 	return 0;
 }
 
-/* The child: everything but closing the inherited handle and opening the
- * environment again leaves the inherited state alone. */
+/* The child. It closes the inherited handle and opens the environment
+ * again. Everything else it does leaves the inherited state alone. */
 static void child(MDB_env *inherited, const char *path)
 {
 	MDB_env *env, *second = NULL;
@@ -173,7 +186,7 @@ static void child(MDB_env *inherited, const char *path)
 	RC(rc, SECOND_OPEN);
 	mdb_env_close(second);
 
-	/* The inherited read transaction is not touched: ending it would
+	/* The inherited read transaction is not touched. Ending it would
 	 * write into the parent's reader slot. */
 	mdb_env_close(inherited);
 	env = open_env(path);
@@ -223,7 +236,7 @@ int main(int argc, char **argv)
 	CHECK(waitpid(pid, &status, 0) == pid);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
-	/* The parent's reader is the only one; nobody is dead. */
+	/* The parent's reader is the only one, and it is not dead. */
 	lines = 0;
 	OK(mdb_reader_list(env, count_lines, NULL));
 	T("parent: reader_list after the child: %d lines", lines);

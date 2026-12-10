@@ -426,9 +426,11 @@ impl Drop for Environment {
     /// C leaves the previous snapshot's there: the waiting process reads
     /// that snapshot, and its next commit overwrites the latest one
     /// (`KNOWN_C_BUGS.md` row 70). The fields are dropped afterwards, in
-    /// their order. A child that inherited the handle through `fork()`
-    /// holds no lock and leaves `mti_txnid` alone: its parent still reads
-    /// the previous snapshot.
+    /// their order.
+    ///
+    /// A child that inherited the handle through `fork()` skips this. It
+    /// holds no lock, and its parent still reads the previous snapshot, so
+    /// the child must leave `mti_txnid` alone.
     fn drop(&mut self) {
         if !self.has_prev_snapshot() {
             return;

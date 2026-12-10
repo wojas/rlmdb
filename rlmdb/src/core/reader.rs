@@ -313,10 +313,11 @@ impl LockRegion {
         *self.exclusive.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `true` in the process that opened the lock file, `false` in a child
-    /// that inherited it through `fork()` (record locks are not inherited,
-    /// so a child holds none of the ones [`LockRegion::is_exclusive`]
-    /// speaks of).
+    /// Whether the calling process is the one that opened the lock file.
+    /// `false` in a child that inherited it through `fork()`.
+    ///
+    /// Record locks are not inherited. A child therefore holds none of the
+    /// locks that [`LockRegion::is_exclusive`] speaks of.
     pub(crate) fn opened_here(&self) -> bool {
         os::getpid() == self.pid
     }
@@ -676,11 +677,12 @@ impl Drop for LockRegion {
     /// last user), then unmap and close the file. Closing the file releases
     /// our `fcntl` locks.
     ///
-    /// The slots cleared are those of the process that closes, as C's
-    /// `getpid()` there selects them, not those of the process that opened
-    /// (`self.pid`, `me_pid`): a child that inherited the environment
-    /// through `fork()` and closes it must not free its parent's slots,
-    /// which would unpin the parent's snapshots.
+    /// Only the slots of the process that closes are cleared. C selects
+    /// them with `getpid()` at the close. The process that opened the
+    /// environment (`self.pid`, C's `me_pid`) may be another one: the
+    /// parent of a child that inherited the environment through `fork()`.
+    /// Such a child must not clear its parent's slots when it closes,
+    /// because that would unpin the parent's snapshots.
     fn drop(&mut self) {
         let pid = os::getpid();
         let n = (self.close_readers.load(Ordering::SeqCst)).min(self.max_readers) as usize;

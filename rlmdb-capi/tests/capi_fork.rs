@@ -1,15 +1,23 @@
-//! `tests/c/capi_fork.c`: a forked child closes the environment it
-//! inherited (`mdb_env_close`), opens it again (`mdb_env_create`,
-//! `mdb_env_open`), reads and writes, while the parent keeps a read
-//! transaction that was open at the fork.
+//! Runs `tests/c/capi_fork.c`: a forked child that uses the environment
+//! of its parent through the C API.
 //!
-//! The program runs against C LMDB 0.9 and 1.0 (the oracles) and against
-//! the Rust libraries of the same profiles (`liblmdb09` and `liblmdb10`
-//! with their `lmdb.h`), which create 0.9 and 1.0 environments. All must
-//! report no failures and print the same trace; the only difference, a
-//! second open while the inherited handle is open (C allows it, Rust
-//! returns `EBUSY`), is checked in the program. The C peer of the format
-//! then audits the pages of each environment.
+//! The child closes the environment it inherited (`mdb_env_close`), opens
+//! it again (`mdb_env_create`, `mdb_env_open`), reads and writes. The
+//! parent keeps a read transaction that was open at the fork.
+//!
+//! The program runs against four libraries:
+//!
+//! * C LMDB 0.9 and 1.0, the oracles.
+//! * The Rust libraries of the same profiles, `liblmdb09` and `liblmdb10`,
+//!   each with its `lmdb.h`. They create 0.9 and 1.0 environments.
+//!
+//! All four must report no failures and print the same trace. There is
+//! one difference, which the program checks itself: a second open while
+//! the inherited handle is still open. C allows it, and the Rust library
+//! returns `EBUSY`.
+//!
+//! Afterwards the C peer of each format audits the pages of its
+//! environment.
 
 #![cfg(unix)]
 
@@ -49,7 +57,7 @@ fn run_capi_fork(lib: Lib) -> String {
     stdout
 }
 
-/// The `T ...` lines.
+/// The trace: the lines of the output that start with `T`.
 fn trace(out: &str) -> Vec<&str> {
     out.lines().filter(|l| l.starts_with("T ")).collect()
 }
