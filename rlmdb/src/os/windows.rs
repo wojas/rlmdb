@@ -959,6 +959,17 @@ impl DataMap {
         Ok(())
     }
 
+    /// Whether the data file is at least `end` bytes long. Used to check
+    /// lengths read from pages, which must not reach past the file.
+    ///
+    /// Like [`DataMap::slice`], it compares with the last size seen. It
+    /// looks at the file again only when `end` lies past that size.
+    #[inline]
+    pub fn within_file(&self, end: u64) -> bool {
+        end <= self.known_file_size.load(Ordering::Relaxed)
+            || usize::try_from(end).is_ok_and(|end| self.refresh_size(end))
+    }
+
     #[cold]
     fn refresh_size(&self, needed: usize) -> bool {
         match file_size(&self.file) {

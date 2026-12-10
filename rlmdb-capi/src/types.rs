@@ -184,8 +184,13 @@ pub struct MDB_crypto_funcs {
 
 /// The bytes an input `MDB_val` describes, or `None` for a NULL pointer.
 ///
-/// `Err(EINVAL)` for a value with a NULL `mv_data` and a non-zero size (C
-/// would crash reading it).
+/// `Err(EINVAL)` in two cases:
+///
+/// * A NULL `mv_data` with a size that is not zero. C would crash reading
+///   it.
+/// * A size above `isize::MAX`. No buffer can be that large, and Rust
+///   does not allow a slice of that size. C would read past the caller's
+///   buffer.
 ///
 /// # Safety
 ///
@@ -196,14 +201,22 @@ pub(crate) unsafe fn input<'a>(val: *const MDB_val) -> Result<Option<&'a [u8]>, 
     let Some(v) = (unsafe { val.as_ref() }) else {
         return Ok(None);
     };
-    if v.mv_size == 0 {
-        return Ok(Some(&[]));
+    // One comparison catches both special cases. For an empty value the
+    // subtraction wraps around to the largest number. The other case is
+    // a size above isize::MAX.
+    if v.mv_size.wrapping_sub(1) >= isize::MAX as usize {
+        return if v.mv_size == 0 {
+            Ok(Some(&[]))
+        } else {
+            Err(libc::EINVAL)
+        };
     }
     if v.mv_data.is_null() {
         return Err(libc::EINVAL);
     }
-    // SAFETY: non-NULL and, per this function's contract, covers mv_size
-    // readable bytes for 'a.
+    // SAFETY: mv_data is not NULL and mv_size is at most isize::MAX (both
+    // checked above). Per this function's contract, mv_data covers
+    // mv_size readable bytes for 'a.
     Ok(Some(unsafe {
         std::slice::from_raw_parts(v.mv_data as *const u8, v.mv_size)
     }))

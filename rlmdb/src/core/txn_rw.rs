@@ -46,7 +46,7 @@ use crate::core::nested::{End, Nested};
 use crate::core::reader::LockRegion;
 use crate::core::ro_cursor::{CursorOp, Entry, RoCursor};
 use crate::core::txn::{Transaction, TxnCore};
-use crate::core::wcursor::{read_cursors, write_back, Arena, CRef};
+use crate::core::wcursor::{read_cursors, step_in_place, write_back, Arena, CRef};
 use crate::core::Stat;
 use crate::error::{Error, MdbError, Result};
 use crate::flags::{DatabaseFlags, WriteFlags};
@@ -553,6 +553,28 @@ impl<'env> RwTxn<'env> {
     /// transaction.
     pub fn abort(self) {}
 
+    /// Discards all changes as [`abort`](RwTxn::abort) does, but leaves the
+    /// writer mutex of the lock file locked. For the C API only; not part
+    /// of the API.
+    ///
+    /// The C API lets a program end a top-level write transaction on
+    /// another thread than the one that began it. On some systems the
+    /// writer mutex belongs to the thread that locked it (a robust pthread
+    /// mutex, a Windows mutex), and no other thread may unlock it. There
+    /// the mutex stays held by the thread that began the transaction, as
+    /// it does in C after an end on the wrong thread.
+    ///
+    /// The writer lock inside the process is released as usual.
+    ///
+    /// A Rust program cannot get into this situation, because an `RwTxn`
+    /// is `!Send`.
+    #[doc(hidden)]
+    pub fn abort_leaving_writer_mutex(mut self) {
+        if let Some(lock) = &mut self.lock {
+            lock.shared = None;
+        }
+    }
+
     /// `mdb_txn_commit`: make all changes durable (unless `NO_SYNC`) and
     /// visible to new transactions. On failure the transaction is aborted
     /// and nothing changes on disk that a reader could see.
@@ -1046,7 +1068,7 @@ impl<'env> RwTxn<'env> {
     /// transaction began) when it aborts. `EINVAL` for a handle of another
     /// transaction (another arena), a closed cursor (another generation),
     /// or one of a nested transaction of this one that ended.
-    fn cursor_slot(&self, id: CursorId) -> Result<usize> {
+    pub(crate) fn cursor_slot(&self, id: CursorId) -> Result<usize> {
         if id.arena != self.w.cursors.id() {
             return Err(Error::einval());
         }
@@ -1067,22 +1089,61 @@ impl<'env> RwTxn<'env> {
     ) -> Result<Option<Entry<'_>>> {
         let slot = self.cursor_slot(id)?;
         self.check_usable()?;
+        if matches!(
+            op,
+            CursorOp::Next
+                | CursorOp::NextDup
+                | CursorOp::NextNoDup
+                | CursorOp::Prev
+                | CursorOp::PrevDup
+                | CursorOp::PrevNoDup
+        ) {
+            // Try the step in place first. It is the common case of a
+            // scan, and it builds no read cursors for the whole stack.
+            //
+            // The check below is the one `check_cursor_db` makes. It is
+            // made here on the borrowed table entry, because the step
+            // uses that entry too. Copying the entry out of the table
+            // would cost as much as the step itself.
+            let dbi = self.cur(CRef::main(slot)).dbi;
+            let dbs = self.core.dbs.borrow();
+            let e = &dbs[dbi];
+            if e.state & DB_STALE != 0 && e.seq != self.core.env.dbis.seq_of(dbi) {
+                return Err(MdbError::BadDbi.into());
+            }
+            if let Some(kv) = step_in_place(&self.core, &mut self.w.cursors, slot, e, op) {
+                #[cfg(test)]
+                FAST_STEPS.with(|n| n.set(n.get() + 1));
+                return Ok(Some(kv));
+            }
+        } else if !matches!(
+            op,
+            CursorOp::GetCurrent | CursorOp::FirstDup | CursorOp::LastDup | CursorOp::GetMultiple
+        ) {
+            self.check_cursor_db(slot)?;
+        }
+        cursor_get_general(&self.core, &mut self.w.cursors, slot, key, data, op)
+    }
+
+    /// [`RwTxn::cursor_get`] without its step in place: the same checks,
+    /// then always the general path. The tests compare the two.
+    #[cfg(test)]
+    pub(crate) fn cursor_get_reference(
+        &mut self,
+        id: CursorId,
+        key: Option<&[u8]>,
+        data: Option<&[u8]>,
+        op: CursorOp,
+    ) -> Result<Option<Entry<'_>>> {
+        let slot = self.cursor_slot(id)?;
+        self.check_usable()?;
         if !matches!(
             op,
             CursorOp::GetCurrent | CursorOp::FirstDup | CursorOp::LastDup | CursorOp::GetMultiple
         ) {
             self.check_cursor_db(slot)?;
         }
-        let c = CRef::main(slot);
-        let dbi = self.cur(c).dbi;
-        let dcmp = self.core.dbs.borrow()[dbi].dup_cmp;
-        let core = &self.core;
-        let (mc, mx) = read_cursors(core, &self.w.cursors, c)?;
-        let mut ro = RoCursor::from_parts(core, Dbi(dbi as u32), mc, mx, dcmp);
-        let res = ro.get(key, data, op);
-        let (mc, mx) = ro.parts();
-        write_back(&mut self.w.cursors, c, mc, mx);
-        res
+        cursor_get_general(&self.core, &mut self.w.cursors, slot, key, data, op)
     }
 
     /// `mdb_cursor_is_db` (LMDB 1.0) on a handle: `true` if the cursor is
@@ -1303,6 +1364,46 @@ impl Transaction for RwTxn<'_> {
         self.check_usable()?;
         self.core.db_stat(db)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many steps [`RwTxn::cursor_get`] took in place on this thread.
+    /// The tests use it to see that they really exercise the step in
+    /// place.
+    static FAST_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// See `FAST_STEPS`.
+#[cfg(test)]
+pub(crate) fn fast_steps() -> u64 {
+    FAST_STEPS.with(|n| n.get())
+}
+
+/// The general path of [`RwTxn::cursor_get`], after its checks.
+///
+/// Builds read cursors from the state of the cursor in `slot` of `arena`
+/// and of its sub-cursor, runs `op` on them, and stores their state back.
+///
+/// This is a function over the transaction's parts, like `step_in_place`,
+/// so that the caller can try `step_in_place` first.
+fn cursor_get_general<'t>(
+    core: &'t TxnCore<'_>,
+    arena: &mut Arena,
+    slot: usize,
+    key: Option<&[u8]>,
+    data: Option<&[u8]>,
+    op: CursorOp,
+) -> Result<Option<Entry<'t>>> {
+    let c = CRef::main(slot);
+    let dbi = arena.cur(c).dbi;
+    let dcmp = core.dbs.borrow()[dbi].dup_cmp;
+    let (mc, mx) = read_cursors(core, arena, c)?;
+    let mut ro = RoCursor::from_parts(core, Dbi(dbi as u32), mc, mx, dcmp);
+    let res = ro.get(key, data, op);
+    let (mc, mx) = ro.parts();
+    write_back(arena, c, mc, mx);
+    res
 }
 
 /// A cursor of a write transaction (`MDB_cursor` opened in a write txn).

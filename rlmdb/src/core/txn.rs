@@ -257,6 +257,24 @@ impl<'env> TxnCore<'env> {
         }
     }
 
+    /// Whether the run of `pages` pages at `pgno` can exist. It can if
+    /// this transaction or an ancestor wrote it (it is a dirty buffer),
+    /// or if it ends within the data file.
+    ///
+    /// A run that is read from the map was written to the file before its
+    /// snapshot was published. A length that reaches past the end of the
+    /// file is therefore damage. The meta page's `mm_last_pg` does not
+    /// bound the length, because a damaged meta page can claim any number
+    /// of pages.
+    pub(crate) fn run_written_or_in_file(&self, pgno: u64, pages: u64) -> bool {
+        if self.dirty_buf(pgno).is_some() {
+            return true;
+        }
+        pgno.checked_add(pages)
+            .and_then(|end| end.checked_mul(self.page_size as u64))
+            .is_some_and(|end| self.map.within_file(end))
+    }
+
     /// How many leaf pages a cursor may step onto in one direction before
     /// its walk counts as one over a damaged tree ([`Walk`]): the pages of
     /// the snapshot, plus the allocations of a write transaction, each of
@@ -377,7 +395,7 @@ impl<'env> TxnCore<'env> {
         match self.locate_in(pgno, false) {
             PageSource::Dirty(buf, _) => PageRef::with_layout(&buf[..self.page_size], self.layout)
                 .ok_or_else(|| MdbError::Corrupted.into()),
-            _ => self.mapped_page(pgno),
+            _ => self.mapped_page_to_write(pgno),
         }
     }
 
@@ -387,7 +405,28 @@ impl<'env> TxnCore<'env> {
             return PageRef::with_layout(&buf[..self.page_size], self.layout)
                 .ok_or_else(|| MdbError::Corrupted.into());
         }
-        self.mapped_page(pgno)
+        self.mapped_page_to_write(pgno)
+    }
+
+    /// [`TxnCore::mapped_page`] for a write transaction. The page must
+    /// carry its own number in its header (`mp_pgno`), else the result is
+    /// `MDB_CORRUPTED`.
+    ///
+    /// Every page a writer leaves in the file carries its own number. A
+    /// write cursor takes a page's number from the header, as C's
+    /// `mdb_page_touch` does. With a damaged header the writer would copy
+    /// and free the page the header names, not the page the tree
+    /// references (`KNOWN_C_BUGS.md` row 79).
+    ///
+    /// Read transactions do not use the header's number, so they are not
+    /// checked.
+    #[inline]
+    fn mapped_page_to_write(&self, pgno: u64) -> Result<PageRef<'_>> {
+        let page = self.mapped_page(pgno)?;
+        if page.pgno() != pgno {
+            return Err(MdbError::Corrupted.into());
+        }
+        Ok(page)
     }
 
     /// The mapped page `pgno` of the snapshot: the end of `mdb_page_get`.

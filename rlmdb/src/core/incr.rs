@@ -622,8 +622,8 @@ fn load(
             }
             // A meta page after data pages begins the next dump of the
             // stream: the one before is complete.
-            if metas.data_since && metas.commit(file, map, ps)? {
-                loaded.metas = true;
+            if metas.data_since {
+                metas.commit(env, map, loaded)?;
             }
             metas.pages[pgno as usize] = Some(buf[..ps].to_vec());
             continue;
@@ -639,10 +639,7 @@ fn load(
             at += n as u64;
         }
     }
-    if metas.commit(file, map, ps)? {
-        loaded.metas = true;
-    }
-    Ok(())
+    metas.commit(env, map, loaded)
 }
 
 /// The meta pages of the dump being loaded, held back until its data pages
@@ -658,20 +655,30 @@ struct HeldMetas {
 impl HeldMetas {
     /// Writes the held meta pages as a commit does its meta page: after a
     /// sync of the data pages written before them, then synced in turn
-    /// (whatever `NO_SYNC` says). Returns whether there were any.
-    fn commit(&mut self, file: &File, map: &DataMap, ps: usize) -> Result<bool> {
+    /// (whatever `NO_SYNC` says).
+    ///
+    /// It sets `loaded.metas` when it writes the first meta page. The
+    /// snapshot in the file is then published also when a later write or
+    /// the last sync fails.
+    fn commit(&mut self, env: &Environment, map: &DataMap, loaded: &mut Loaded) -> Result<()> {
         self.data_since = false;
         if self.pages.iter().all(Option::is_none) {
-            return Ok(false);
+            return Ok(());
         }
+        let file = env.data_file();
+        let ps = env.page_size();
         os::fdatasync(file)?;
         for (i, page) in self.pages.iter_mut().enumerate() {
             if let Some(page) = page.take() {
+                // From here on the file's meta pages may have changed,
+                // even if this write fails part way.
+                loaded.metas = true;
                 write_page_bytes(file, map, &page, (i * ps) as u64)?;
             }
         }
         os::fdatasync(file)?;
-        Ok(true)
+        env.injected_meta_sync_error()?;
+        Ok(())
     }
 }
 

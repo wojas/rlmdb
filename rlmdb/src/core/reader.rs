@@ -174,11 +174,17 @@ impl LockRegion {
     /// lock below would be granted (record locks do not conflict within a
     /// process) and the table re-initialised under that handle's readers.
     ///
-    /// The exclusive opener writes a fresh table of `layout`'s version,
-    /// whatever the file held. Everyone else validates the table: wrong
-    /// magic is `MDB_INVALID`, a `mti_format` other than
-    /// [`LockLayout::lock_format`] (the other version, or the same version
-    /// built for another platform) is `MDB_VERSION_MISMATCH`.
+    /// The exclusive opener writes a fresh table of `layout`'s version.
+    /// It does so only over a file that may be a lock file
+    /// ([`LockRegion::may_initialise`]). Any other file is refused with
+    /// `MDB_INVALID` and is not changed.
+    ///
+    /// Everyone else validates the table:
+    ///
+    /// * A wrong magic is `MDB_INVALID`.
+    /// * A `mti_format` other than [`LockLayout::lock_format`] is
+    ///   `MDB_VERSION_MISMATCH`. That is the other version, or the same
+    ///   version built for another platform.
     ///
     /// Where the last user of the environment removes the shared locks
     /// (semaphores, [`LockObjects::removed_by_last_user`]), it does so
@@ -253,6 +259,12 @@ impl LockRegion {
         };
 
         let size = os::file_size(&file)? as usize;
+        if exclusive && !Self::may_initialise(&file, size, layout)? {
+            // Not a lock file, so it is not changed. Dropping `file`
+            // releases the lock. The registration gives its claim back
+            // when the open fails, as for the other errors here.
+            return Err(MdbError::Invalid.into());
+        }
         let wanted = layout.file_size(max_readers);
         let (len, max_readers) = if size < wanted && exclusive {
             os::ftruncate(&file, wanted as u64)?;
@@ -308,9 +320,43 @@ impl LockRegion {
         })))
     }
 
+    /// Whether the exclusive opener may set up `file`, which is `size`
+    /// bytes long, as a lock file. It may if the file is one of these:
+    ///
+    /// * Empty.
+    /// * A lock file: it starts with the lock file's magic. The version
+    ///   does not matter, because the opener writes a fresh table.
+    /// * All zeros, as far as the header goes. A process that died after
+    ///   it created or extended the file, and before it wrote the magic,
+    ///   leaves such a file.
+    ///
+    /// Anything else is not a lock file and must not be truncated or
+    /// written. An example is another file that `lock.mdb` is a symlink
+    /// to by mistake. C sets up whatever file it finds
+    /// (`KNOWN_C_BUGS.md` row 80).
+    fn may_initialise(file: &File, size: usize, layout: &LockLayout) -> Result<bool> {
+        let n = size.min(layout.readers);
+        if n == 0 {
+            return Ok(true);
+        }
+        let mut head = vec![0u8; n];
+        let n = os::read_at(file, &mut head, 0)?;
+        let head = &head[..n];
+        Ok(head.starts_with(&MDB_MAGIC.to_ne_bytes()) || head.iter().all(|&b| b == 0))
+    }
+
     /// `true` if we hold the exclusive lock (we initialised the table).
     pub(crate) fn is_exclusive(&self) -> bool {
         *self.exclusive.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the calling process is the one that opened the lock file.
+    /// `false` in a child that inherited it through `fork()`.
+    ///
+    /// Record locks are not inherited. A child therefore holds none of the
+    /// locks that [`LockRegion::is_exclusive`] speaks of.
+    pub(crate) fn opened_here(&self) -> bool {
+        os::getpid() == self.pid
     }
 
     /// `mdb_env_share_locks`: publish `txnid` as the last committed txn and
@@ -668,10 +714,18 @@ impl Drop for LockRegion {
     /// still owns, close the shared locks (removing semaphores if we are the
     /// last user), then unmap and close the file. Closing the file releases
     /// our `fcntl` locks.
+    ///
+    /// Only the slots of the process that closes are cleared. C selects
+    /// them with `getpid()` at the close. The process that opened the
+    /// environment (`self.pid`, C's `me_pid`) may be another one: the
+    /// parent of a child that inherited the environment through `fork()`.
+    /// Such a child must not clear its parent's slots when it closes,
+    /// because that would unpin the parent's snapshots.
     fn drop(&mut self) {
+        let pid = os::getpid();
         let n = (self.close_readers.load(Ordering::SeqCst)).min(self.max_readers) as usize;
         for i in (0..n).rev() {
-            if self.slot_pid(i) == self.pid {
+            if self.slot_pid(i) == pid {
                 self.set_slot_pid(i, 0);
             }
         }

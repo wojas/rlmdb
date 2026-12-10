@@ -32,6 +32,39 @@
 #                     s390x-unknown-linux-gnu (big-endian, 64-bit):
 #                       LINUX_TEST_TARGET=s390x-unknown-linux-gnu \
 #                         scripts/linux-test.sh test -p rlmdb
+#   LINUX_TEST_SANITIZER address or thread: build and run with Rust's
+#                     AddressSanitizer or ThreadSanitizer, for the host's
+#                     architecture. The usual way in is
+#                     scripts/sanitizer-test.sh, which runs the C API tests
+#                     this way. Directly:
+#                       LINUX_TEST_SANITIZER=address \
+#                         scripts/linux-test.sh test -p rlmdb-capi --tests
+#
+# Sanitizer runs (LINUX_TEST_SANITIZER):
+#
+# * Toolchain. The sanitizers need a nightly toolchain (-Zsanitizer). They
+#   also need -Zbuild-std, so that the standard library is instrumented
+#   too: ThreadSanitizer needs every Rust frame instrumented.
+# * Image. It is built once and named lmdb-rs-sanitizer:<recipe checksum>.
+#   It adds a nightly toolchain with rust-src to LINUX_TEST_IMAGE. The
+#   nightly is pinned by date, further down in this script;
+#   SANITIZER_TOOLCHAIN names another one to try. The stable toolchain
+#   stays for everything else.
+# * Build. cargo runs with that nightly (RUSTUP_TOOLCHAIN) and with
+#   -Zbuild-std for the host's target (CARGO_UNSTABLE_BUILD_STD,
+#   CARGO_BUILD_TARGET). The output goes to a directory of its own in the
+#   target volume, target/sanitizer-<name>, so the plain build is kept.
+# * Tests. RLMDB_TEST_SANITIZER tells the tests which sanitizer is on. They
+#   then link its runtime into the C programs they build against the Rust
+#   library (rlmdb-capi/tests/common/mod.rs).
+# * Reports. The sanitizers write their reports to files (log_path), not
+#   to stderr. After the command, the script prints every report and
+#   fails. A report from a child process is seen this way too, also where
+#   a test accepts that the child fails.
+# * Leak detection is off. The C test programs do not free everything
+#   before they exit, like the upstream ones.
+# * ThreadSanitizer runs have no seccomp filter. The comment where the
+#   option is set says why.
 #
 # Cross runs (LINUX_TEST_TARGET): the toolchain runs natively; the image
 # (built once, named lmdb-rs-cross-<target>:<recipe checksum>) adds the
@@ -155,6 +188,62 @@ if [ -n "${LINUX_TEST_TARGET:-}" ]; then
     exec cargo \"\$@\"" sh "$@"
   cmd=
 fi
+san_env=
+if [ -n "${LINUX_TEST_SANITIZER:-}" ]; then
+  san=$LINUX_TEST_SANITIZER
+  case $san in
+    address) san_opts=ASAN_OPTIONS ;;
+    thread) san_opts=TSAN_OPTIONS ;;
+    *) echo "linux-test.sh: LINUX_TEST_SANITIZER must be address or thread, not $san" >&2; exit 2 ;;
+  esac
+  if [ -n "${LINUX_TEST_TARGET:-}" ]; then
+    echo "linux-test.sh: LINUX_TEST_SANITIZER and LINUX_TEST_TARGET cannot be combined" >&2
+    exit 2
+  fi
+  # The nightly toolchain of the sanitizer runs. It is pinned, because a
+  # newer one may change the flags or find new reports. Moving to a newer
+  # one is then a change of its own.
+  #
+  # The pin is older than the newest nightly on purpose. The nightlies
+  # from 2026-10-22 to at least 2026-11-12 build programs that crash at
+  # start under ThreadSanitizer on Linux arm64, even a "hello world".
+  toolchain=${SANITIZER_TOOLCHAIN:-nightly-2026-10-15}
+  dockerfile=$(printf '%s\n' "FROM $image" \
+    "RUN rustup toolchain install $toolchain --profile minimal --component rust-src")
+  san_image="lmdb-rs-sanitizer:$(printf '%s' "$dockerfile" | cksum | cut -d' ' -f1)"
+  if ! docker image inspect "$san_image" >/dev/null 2>&1; then
+    printf '%s\n' "$dockerfile" | docker build -q -t "$san_image" - >&2
+  fi
+  image=$san_image
+  arch=$(docker run --rm "$image" uname -m)
+  reports=/tmp/sanitizer-reports
+  # The settings of the container, one "-e NAME=value" per line. The
+  # string is split at spaces, so no value may contain one. That is why
+  # CARGO_UNSTABLE_BUILD_STD has a single entry: a list there would be
+  # separated by spaces.
+  #
+  # * allow_addr2line: the image has no llvm-symbolizer. binutils'
+  #   addr2line then names the functions and lines in the reports.
+  # * CARGO_INCREMENTAL=0 and line tables only: the reports need no more
+  #   debug information. This halves the target directory of a run, to
+  #   about 2.5 GB.
+  san_env="-e RUSTUP_TOOLCHAIN=$toolchain
+    -e CARGO_BUILD_TARGET=$arch-unknown-linux-gnu
+    -e CARGO_UNSTABLE_BUILD_STD=std
+    -e CARGO_TARGET_DIR=/work/target/sanitizer-$san
+    -e CARGO_INCREMENTAL=0
+    -e CARGO_PROFILE_DEV_DEBUG=line-tables-only
+    -e RUSTFLAGS=-Zsanitizer=$san
+    -e RLMDB_TEST_SANITIZER=$san
+    -e $san_opts=log_path=$reports/report:allow_addr2line=1:detect_leaks=0
+    -e LINUX_TEST_REPORTS=$reports"
+  # ThreadSanitizer needs the seccomp filter off. Its runtime cannot place
+  # its shadow memory in an address space with high mmap randomisation
+  # (vm.mmap_rnd_bits above 28, which current kernels have). It then runs
+  # the program again with ASLR off. That needs personality(2), which
+  # Docker's default seccomp profile refuses ("unable to disable ASLR").
+  if [ "$san" = thread ]; then san_env="$san_env --security-opt seccomp=unconfined"; fi
+fi
 if [ "$cmd" = cargo ]; then
   # Native run: the image has no clippy component; install it on demand.
   set -- sh -c 'case $1 in clippy) rustup component add clippy >/dev/null 2>&1 ;; esac; exec cargo "$@"' sh "$@"
@@ -170,7 +259,16 @@ set -- sh -c 'if ! [ -e /work/Cargo.toml ]; then
       "the Docker VM does not share its directory; run from a directory the VM mounts" >&2
     exit 2
   fi
+  if [ -n "${LINUX_TEST_REPORTS:-}" ]; then mkdir -p "$LINUX_TEST_REPORTS"; fi
   "$@"; status=$?
+  if [ -n "${LINUX_TEST_REPORTS:-}" ] && [ -d "$LINUX_TEST_REPORTS" ]; then
+    n=$(ls "$LINUX_TEST_REPORTS" | wc -l)
+    if [ "$n" -gt 0 ]; then
+      for f in "$LINUX_TEST_REPORTS"/*; do echo "==> $f" >&2; cat "$f" >&2; done
+      echo "linux-test.sh: $n sanitizer report(s), printed above" >&2
+      status=1
+    fi
+  fi
   cg=/sys/fs/cgroup
   if [ -r $cg/memory.peak ]; then
     limit=$(cat $cg/memory.max)
@@ -179,12 +277,13 @@ set -- sh -c 'if ! [ -e /work/Cargo.toml ]; then
     echo "linux-test.sh: peak memory $(($(cat $cg/memory.peak) / 1048576)) MiB (limit $limit), OOM kills ${kills:-0}" >&2
   fi
   exit $status' sh "$@"
-# shellcheck disable=SC2086  # $tmpfs_mount, $memory_limit, $cross_env and $cmd are words or empty
+# shellcheck disable=SC2086  # $tmpfs_mount, $memory_limit, $cross_env, $san_env and $cmd are words or empty
 exec docker run --rm -i \
   --ulimit core=0 \
   $memory_limit \
   $tmpfs_mount \
   $cross_env \
+  $san_env \
   -v "$here:/work" \
   -v "$target_vol:/work/target" \
   -v lmdb-rs-cargo-registry:/usr/local/cargo/registry \

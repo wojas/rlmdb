@@ -98,7 +98,7 @@ pub fn cpeer10() -> &'static Path {
 /// [`cpeer10`] against a 1.0 library built with `-DNDEBUG`: the C 1.0
 /// peer of commands that write with `MDB_WRITEMAP` ([`crate::PeerCmd`]),
 /// at whose commits the upstream build asserts once a transaction has loose
-/// pages before any page came from the free DB (`KNOWN_C_BUGS.md` row 78;
+/// pages before any page came from the free DB (`KNOWN_C_BUGS.md` row 81;
 /// release builds go on, correctly).
 pub fn cpeer10_ndebug() -> &'static Path {
     Path::new(env!("INTEROP_CPEER10_NDEBUG"))

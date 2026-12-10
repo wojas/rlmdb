@@ -64,6 +64,22 @@
 //! numbers taken from the page headers. Values a read operation returns
 //! borrow the transaction, so write code copies what it keeps.
 //!
+//! The most common read operation is a step to the next or previous item
+//! on the same page: `MDB_NEXT`, `MDB_PREV` and their `_DUP` and `_NODUP`
+//! forms in a scan. For that step, building read cursors for the whole
+//! stacks and storing them back would be most of the cost. So the step
+//! runs on the write cursor's own state instead ([`step_in_place`]):
+//!
+//! * It reads only the leaf. For a step to the next duplicate of a key it
+//!   reads the sub-cursor's page too.
+//! * It changes only the index that moves. For a step into a key's
+//!   duplicates on a sub-page it also sets the few fields of the
+//!   sub-cursor.
+//! * It uses the read path's own step within a page, on a one-level
+//!   cursor over that page.
+//!
+//! Every other case is left to the general path.
+//!
 //! The positioning of every `mdb_put` and `mdb_del` (`MDB_SET`, and
 //! `mdb_cursor_last` for `MDB_APPEND`, on the fresh cursor) runs on the
 //! write cursor's own stack instead ([`RwTxn::seek_key`],
@@ -78,12 +94,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::cmp::Comparator;
 use crate::consts::*;
 use crate::core::cursor::{
-    corrupted, cursor_first, cursor_last, empty_page, node_read, search_page, Cursor, Walk, C_DEL,
-    C_EOF, C_INITIALIZED, C_SUB,
+    corrupted, cursor_first, cursor_last, empty_page, enter_subpage, node_read, search_page,
+    single_neighbour_on_page, step_on_page, Cursor, Walk, C_DEL, C_EOF, C_INITIALIZED, C_SUB,
 };
-use crate::core::dbi::{DB_DIRTY, DB_DUPDATA, DB_USRVALID, DB_VALID};
+use crate::core::dbi::{TxnDb, DB_DIRTY, DB_DUPDATA, DB_USRVALID, DB_VALID};
 use crate::core::dirty::PageSlot;
 use crate::core::page_ops;
+use crate::core::ro_cursor::{CursorOp, Entry};
 use crate::core::txn::TxnCore;
 use crate::core::txn_rw::{RwTxn, TXN_ERROR, TXN_SPILLS};
 use crate::error::{MdbError, Result};
@@ -743,6 +760,198 @@ fn read_item<'t>(
     }
     node_read(core, leaf)?;
     leaf.key().ok_or_else(corrupted).map(Some)
+}
+
+/// Steps the main cursor of `slot` in place: `MDB_NEXT`, `MDB_PREV` and
+/// their `_DUP` and `_NODUP` forms (`op`), when the step stays on the
+/// cursor's leaf. In a tree with duplicates, the step may instead stay on
+/// the sub-cursor's page.
+///
+/// The result is what [`RwTxn::read_op`] with `cursor_next` or
+/// `cursor_prev` gives in these cases. The difference is the cost: no read
+/// cursors are built for the whole stacks and stored back.
+///
+/// * Only the leaf is looked up. That goes through its slot in the dirty
+///   list, which is kept for the next step.
+/// * Only the index that moves is changed. After such a step the read
+///   path stores the flags, the other levels and the walks back
+///   unchanged, so there is nothing else to store.
+///
+/// Returns `None`, with nothing changed, when the step cannot be made in
+/// place. The caller then takes the general path from the same state.
+/// Such cases are: a cursor that is not on an item, a cursor after a
+/// delete or past an end, the end of a page, an item on overflow pages, a
+/// step into a key's duplicates in a sub-DB, and a page that cannot be
+/// read.
+///
+/// # Trees without duplicates
+///
+/// The step is the read path's step within a page (`next_in_page`,
+/// `prev_in_page`), through [`step_on_page`].
+///
+/// # Trees with duplicates
+///
+/// The steps are those of `cursor_next` and `cursor_prev`:
+///
+/// * **On a key with duplicates.** `MDB_NEXT`, `MDB_PREV` and the `_DUP`
+///   forms move the sub-cursor to the next or previous duplicate on its
+///   page. That page is the sub-page inside the leaf node, or the
+///   sub-cursor's leaf in a sub-DB. The `_NODUP` forms move the main
+///   cursor to the neighbouring key.
+/// * **On a key with a single data item.** `MDB_NEXT`, `MDB_PREV` and the
+///   `_NODUP` forms move the main cursor to the neighbouring key. The
+///   `_DUP` forms take the general path.
+///
+/// A move of the main cursor to the neighbouring key is made in place in
+/// two cases:
+///
+/// * The neighbour has a single data item. If the cursor came from a key
+///   with a single data item too, the sub-cursor is marked unpositioned,
+///   as the read path does with `reset_sub`. If it came from a key with
+///   duplicates, the sub-cursor is left alone.
+/// * The neighbour has its duplicates on a sub-page. The sub-cursor is set
+///   up on that sub-page, on its first duplicate for a forward step and on
+///   its last for a backward step, as `read_position` does. See
+///   [`enter_subpage`].
+///
+/// # Difference from the general path
+///
+/// The general path re-reads the page number of every level of both
+/// stacks from the page headers, and fails if one of those pages cannot
+/// be read. This function makes the same check for the pages it steps on.
+/// It does not read the other levels at all, and it does not read a
+/// sub-cursor that it marks unpositioned or sets up anew.
+///
+/// That matters only in a damaged file: a page whose header names another
+/// page, or a sub-cursor's page that cannot be read. There this function
+/// keeps the cursor's page numbers as they are. The general path would
+/// replace them with what the headers say, or fail.
+///
+/// # Arguments
+///
+/// `e` is the transaction's view of the cursor's database: `mc_db` and
+/// `mc_dbx` of a main cursor, as `db_and_cmp` reads them.
+///
+/// This is a function over the transaction's parts and not a method. The
+/// item it returns then borrows only `core`, and the caller can still
+/// change the cursors when the result is `None`.
+#[inline]
+pub(crate) fn step_in_place<'t>(
+    core: &'t TxnCore<'_>,
+    arena: &mut Arena,
+    slot: usize,
+    e: &TxnDb,
+    op: CursorOp,
+) -> Option<Entry<'t>> {
+    let forward = matches!(op, CursorOp::Next | CursorOp::NextDup | CursorOp::NextNoDup);
+    let s = arena.slots.get_mut(slot)?;
+    let w = &mut s.main;
+    let top = w.top;
+    if w.flags & (C_INITIALIZED | C_EOF | C_DEL) != C_INITIALIZED
+        || w.subp
+        || w.db != DbRef::Txn(w.dbi)
+        || top >= w.snum
+    {
+        return None;
+    }
+    let pgno = *w.pg.get(top)?;
+    let (leaf, found) = core.page_and_slot(pgno, w.pg_slot[top]).ok()?;
+    if leaf.pgno() != pgno {
+        return None;
+    }
+    if u32::from(e.db.flags) & MDB_DUPSORT == 0 {
+        let (kv, ki) = step_on_page(leaf, w.ki[top], w.flags, e.db, e.key_cmp, forward)?;
+        w.ki[top] = ki;
+        // Keep the leaf's slot in the dirty list. The next step finds a
+        // dirty leaf through it.
+        w.pg_slot[top] = found;
+        return Some((kv.key, kv.data));
+    }
+    let x = s.x.as_mut()?;
+    let w = &mut s.main;
+    if !leaf.is_leaf() || leaf.is_leaf2() {
+        return None;
+    }
+    let node = leaf.node(usize::from(w.ki[top]))?;
+    let dups_op = matches!(op, CursorOp::NextDup | CursorOp::PrevDup);
+    let nodup_op = matches!(op, CursorOp::NextNoDup | CursorOp::PrevNoDup);
+    if node.is_dupdata() && !nodup_op {
+        // Move the sub-cursor to the next or previous duplicate on its
+        // page.
+        let key = node.key()?;
+        let xc = &mut x.c;
+        let xtop = xc.top;
+        if xc.flags & C_INITIALIZED == 0 || xc.db != DbRef::Sub(slot) || xtop >= xc.snum {
+            return None;
+        }
+        let (xpage, xfound) = if xc.subp {
+            if xtop != 0 || node.flags() & (F_DUPDATA | F_SUBDATA) != F_DUPDATA {
+                return None;
+            }
+            let sub = PageRef::with_layout(node.inline_data()?, node.layout())?;
+            (sub, PageSlot::NONE)
+        } else {
+            let xpgno = *xc.pg.get(xtop)?;
+            let (p, f) = core.page_and_slot(xpgno, xc.pg_slot[xtop]).ok()?;
+            if p.pgno() != xpgno {
+                return None;
+            }
+            (p, f)
+        };
+        let (dup, xki) = step_on_page(xpage, xc.ki[xtop], xc.flags, x.db, x.cmp, forward)?;
+        xc.ki[xtop] = xki;
+        if !xc.subp {
+            xc.pg_slot[xtop] = xfound;
+        }
+        w.pg_slot[top] = found;
+        return Some((key, dup.key));
+    }
+    if !node.is_dupdata() && dups_op {
+        return None;
+    }
+    // Move the main cursor to the neighbouring key, if that key has a
+    // single data item.
+    if let Some((kv, ki)) =
+        single_neighbour_on_page(leaf, w.ki[top], w.flags, e.db, e.key_cmp, forward)
+    {
+        if !node.is_dupdata() {
+            // As `reset_sub` does: the sub-cursor is no longer on an item.
+            x.c.flags &= !(C_INITIALIZED | C_EOF);
+        }
+        w.ki[top] = ki;
+        w.pg_slot[top] = found;
+        return Some((kv.key, kv.data));
+    }
+    // Otherwise move the main cursor to a neighbouring key whose
+    // duplicates are on a sub-page. The sub-cursor goes to their first
+    // duplicate (`forward`) or to their last.
+    let ki = if forward {
+        usize::from(w.ki[top]) + 1
+    } else {
+        usize::from(w.ki[top]).checked_sub(1)?
+    };
+    let next = leaf.node(ki)?;
+    let (xdb, xcmp, xki, xflags, dup) = enter_subpage(next, e.db.flags, x.cmp, forward)?;
+    let key = next.key()?;
+    // Set the sub-cursor to the state the general path leaves there.
+    // On that path, `read_position` runs `mdb_xcursor_init1` and then
+    // `cursor_first` or `cursor_last`, and `write_back` stores the result.
+    // After a step from a key with a single data item, this takes the
+    // place of `reset_sub`.
+    let xc = &mut x.c;
+    xc.flags = xflags;
+    xc.snum = 1;
+    xc.top = 0;
+    xc.ki[0] = xki;
+    xc.subp = true;
+    xc.pg[0] = SUBPAGE;
+    xc.walk = Walk::default();
+    x.db = xdb;
+    x.cmp = xcmp;
+    // `ki < NUMKEYS`, so it fits an `indx_t`.
+    w.ki[top] = ki as u16;
+    w.pg_slot[top] = found;
+    Some((key, dup))
 }
 
 /// The record and key order of cursor `c`.
@@ -1987,4 +2196,302 @@ mod tests {
             txn.close_slot(a);
         }
     }
+
+    /// A small deterministic generator for the mixed sequences below.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            // xorshift64*
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+        }
+    }
+
+    /// The kinds of tree the mixed sequences run on.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Kind {
+        /// No duplicates; some values on overflow pages.
+        Plain,
+        /// `MDB_DUPSORT`. Some keys have one item, some a sub-page and
+        /// some a sub-DB.
+        Dups,
+        /// `MDB_DUPSORT | MDB_DUPFIXED` with 8-byte items.
+        DupFixed,
+        /// `MDB_DUPSORT | MDB_DUPFIXED | MDB_INTEGERDUP` with 8-byte
+        /// items. The sub-cursor's order becomes `Clong`.
+        IntDupFixed,
+    }
+
+    /// Key `i` of the mixed sequences: 6 to 60 bytes, ordered by `i`.
+    fn mixed_key(i: u64) -> Vec<u8> {
+        let mut k = format!("k{i:05}").into_bytes();
+        k.resize(6 + (i % 19) as usize * 3, b'.');
+        k
+    }
+
+    /// A value for `kind`. Most values are small. For `Plain`, some are
+    /// as large as a page, so they go on overflow pages.
+    fn mixed_value(kind: Kind, rng: &mut Rng, page_size: usize) -> Vec<u8> {
+        match kind {
+            Kind::Plain if rng.below(40) == 0 => vec![b'o'; page_size],
+            Kind::Plain => vec![b'v'; rng.below(200) as usize],
+            Kind::Dups => {
+                let mut v = rng.below(1 << 20).to_be_bytes().to_vec();
+                v.resize(8 + rng.below(50) as usize, b'd');
+                v
+            }
+            Kind::DupFixed | Kind::IntDupFixed => rng.below(1 << 20).to_be_bytes().to_vec(),
+        }
+    }
+
+    /// A cursor operation's result, owned, with the error as its code.
+    type Got = std::result::Result<Option<(Vec<u8>, Vec<u8>)>, i32>;
+
+    fn owned(r: Result<Option<crate::core::Entry<'_>>>) -> Got {
+        r.map(|e| e.map(|(k, d)| (k.to_vec(), d.to_vec())))
+            .map_err(|e| e.to_err_code())
+    }
+
+    /// Asserts that the cursors of slots `a` and `b` are in the same
+    /// state. That includes the walks of the main cursors and of the
+    /// sub-cursors.
+    fn same_cursors(txn: &RwTxn<'_>, a: CursorId, b: CursorId) {
+        let (a, b) = (txn.cursor_slot(a).unwrap(), txn.cursor_slot(b).unwrap());
+        same_slots(txn, a, b);
+        let walk = |i: usize| format!("{:?}", txn.cur(CRef::main(i)).walk);
+        assert_eq!(walk(a), walk(b));
+        let sub_walk = |i: usize| {
+            let x = txn.w.cursors.slot(i).unwrap().x.as_ref();
+            x.map(|x| format!("{:?}", x.c.walk))
+        };
+        assert_eq!(sub_walk(a), sub_walk(b));
+    }
+
+    /// Gives the cursor of slot `to` the state of the cursor of slot
+    /// `from`. Used after an operation that changed the tree through
+    /// `from`.
+    fn copy_slot(txn: &mut RwTxn<'_>, from: CursorId, to: CursorId) {
+        let (from, to) = (txn.cursor_slot(from).unwrap(), txn.cursor_slot(to).unwrap());
+        let src = txn.w.cursors.slot(from).unwrap().clone();
+        let dst = txn.w.cursors.slot_mut(to).unwrap();
+        dst.main = src.main;
+        dst.x = src.x;
+        if let Some(x) = dst.x.as_mut() {
+            x.c.db = DbRef::Sub(to);
+        }
+    }
+
+    use crate::core::txn_rw::CursorId;
+
+    const STEPS: [CursorOp; 6] = [
+        CursorOp::Next,
+        CursorOp::Prev,
+        CursorOp::NextDup,
+        CursorOp::PrevDup,
+        CursorOp::NextNoDup,
+        CursorOp::PrevNoDup,
+    ];
+
+    /// Runs `count` random operations and returns how many steps were
+    /// taken in place.
+    ///
+    /// * Steps. Cursor `a` steps through `RwTxn::cursor_get`, which steps
+    ///   in place where it can. Cursor `b` takes the same step from the
+    ///   same state through the general path. Both must give the same
+    ///   result and end in the same state.
+    /// * Searches, on both cursors.
+    /// * Changes to the tree: through the transaction, through a third
+    ///   cursor `c`, and through `a` itself. After a change through `a`,
+    ///   `b` takes over the state of `a`.
+    /// * With `nest`, nested transactions, committed or aborted.
+    #[allow(clippy::too_many_arguments)]
+    fn mixed_ops(
+        txn: &mut RwTxn<'_>,
+        db: Dbi,
+        kind: Kind,
+        rng: &mut Rng,
+        ids: [CursorId; 3],
+        nkeys: u64,
+        count: usize,
+        nest: bool,
+    ) -> u64 {
+        let [a, b, c] = ids;
+        let ps = txn.psize();
+        let mut fast = 0;
+        for _ in 0..count {
+            let r = rng.below(100);
+            if r < 70 {
+                let op = STEPS[rng.below(6) as usize];
+                let before = fast_steps();
+                let got = owned(txn.cursor_get(a, None, None, op));
+                fast += fast_steps() - before;
+                let want = owned(txn.cursor_get_reference(b, None, None, op));
+                assert_eq!(got, want, "{kind:?} {op:?}");
+            } else if r < 76 {
+                let k = mixed_key(rng.below(nkeys));
+                let (key, op) = match rng.below(5) {
+                    0 => (None, CursorOp::First),
+                    1 => (None, CursorOp::Last),
+                    2 => (None, CursorOp::GetCurrent),
+                    3 => (Some(&k[..]), CursorOp::Set),
+                    _ => (Some(&k[..]), CursorOp::SetRange),
+                };
+                let got = owned(txn.cursor_get(a, key, None, op));
+                let want = owned(txn.cursor_get_reference(b, key, None, op));
+                assert_eq!(got, want, "{kind:?} {op:?}");
+            } else if r < 86 {
+                let k = mixed_key(rng.below(nkeys));
+                let v = mixed_value(kind, rng, ps);
+                txn.put(db, &k, &v, WriteFlags::empty()).unwrap();
+            } else if r < 92 {
+                let k = mixed_key(rng.below(nkeys));
+                txn.del(db, &k, None).unwrap();
+            } else if r < 96 {
+                let k = mixed_key(rng.below(nkeys));
+                if owned(txn.cursor_get(c, Some(&k), None, CursorOp::SetRange))
+                    .unwrap()
+                    .is_some()
+                {
+                    if rng.below(2) == 0 {
+                        txn.cursor_del(c, WriteFlags::empty()).unwrap();
+                    } else {
+                        let v = mixed_value(kind, rng, ps);
+                        txn.cursor_put(c, &k, &v, WriteFlags::empty()).unwrap();
+                    }
+                }
+            } else if r < 99 || !nest {
+                let on_item = matches!(
+                    owned(txn.cursor_get_reference(a, None, None, CursorOp::GetCurrent)),
+                    Ok(Some(_))
+                );
+                if on_item && rng.below(2) == 0 {
+                    txn.cursor_del(a, WriteFlags::empty()).unwrap();
+                } else {
+                    let k = mixed_key(rng.below(nkeys));
+                    let v = mixed_value(kind, rng, ps);
+                    txn.cursor_put(a, &k, &v, WriteFlags::empty()).unwrap();
+                }
+                copy_slot(txn, a, b);
+            } else {
+                let commit = rng.below(2) == 0;
+                let mut child = txn.begin_nested_txn().unwrap();
+                fast += mixed_ops(&mut child, db, kind, rng, ids, nkeys, 200, false);
+                if commit {
+                    child.commit().unwrap();
+                } else {
+                    child.abort();
+                }
+            }
+            same_cursors(txn, a, b);
+        }
+        fast
+    }
+
+    /// Steps in place give the same results as the general path and leave
+    /// the same cursor state. A step in place is what `RwTxn::cursor_get`
+    /// does for `MDB_NEXT`, `MDB_PREV` and their `_DUP` and `_NODUP`
+    /// forms where it can.
+    ///
+    /// The test runs mixed sequences of steps, searches, puts and deletes
+    /// by the same cursor and by other cursors, with nested transactions
+    /// and spilled pages. It covers trees with and without duplicates, in
+    /// both formats.
+    #[test]
+    fn steps_in_place_match_the_general_path() {
+        let configs: &[(Format, Option<usize>)] = &[
+            (Format::V09, None),
+            (Format::V10, Some(4096)),
+            (Format::V10, Some(512)),
+        ];
+        for &(format, page_size) in configs {
+            for kind in [Kind::Plain, Kind::Dups, Kind::DupFixed, Kind::IntDupFixed] {
+                mixed_steps_match(format, page_size, kind);
+            }
+        }
+    }
+
+    fn mixed_steps_match(format: Format, page_size: Option<usize>, kind: Kind) {
+        let dir = scratch();
+        let mut builder = Environment::builder();
+        builder
+            .map_size(256 << 20)
+            .max_dbs(2)
+            .flags(EnvironmentFlags::NO_SYNC)
+            .format(format);
+        if let Some(ps) = page_size {
+            builder.page_size(ps);
+        }
+        let env = builder.open(dir.path()).unwrap();
+        let flags = match kind {
+            Kind::Plain => DatabaseFlags::empty(),
+            Kind::Dups => DatabaseFlags::DUP_SORT,
+            Kind::DupFixed => DatabaseFlags::DUP_SORT | DatabaseFlags::DUP_FIXED,
+            Kind::IntDupFixed => {
+                DatabaseFlags::DUP_SORT | DatabaseFlags::DUP_FIXED | DatabaseFlags::INTEGER_DUP
+            }
+        };
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ (kind as u64) ^ (env.page_size() as u64));
+        let nkeys = 3000;
+        let mut txn = env.begin_rw_txn().unwrap();
+        let db = txn
+            .create_db(Some("db"), flags | DatabaseFlags::CREATE)
+            .unwrap();
+        for i in 0..nkeys {
+            // In a tree with duplicates, every 50th key gets many
+            // duplicates, which puts them in a sub-DB. The other keys get
+            // one or a few.
+            let dups = match kind {
+                Kind::Plain => 1,
+                _ if i % 50 == 7 => 300,
+                _ => 1 + rng.below(4),
+            };
+            for _ in 0..dups {
+                let v = mixed_value(kind, &mut rng, env.page_size());
+                txn.put(db, &mixed_key(i), &v, WriteFlags::empty()).unwrap();
+            }
+        }
+        txn.commit().unwrap();
+
+        let mut fast = 0;
+        for round in 0..3 {
+            let spill = round == 2;
+            if spill {
+                // Spilled pages: the dirty list is small enough for the
+                // trees to outgrow it, also on 16 KiB pages. Nested
+                // transactions are left out here. They would have to fit
+                // in the list too, or fail with MDB_TXN_FULL.
+                env.set_dirty_limit(32);
+            }
+            let mut txn = env.begin_rw_txn().unwrap();
+            let ids = [(); 3].map(|_| txn.open_cursor(db).unwrap());
+            for id in ids {
+                txn.cursor_get(id, None, None, CursorOp::First).unwrap();
+            }
+            fast += mixed_ops(&mut txn, db, kind, &mut rng, ids, nkeys, 4000, !spill);
+            if spill {
+                assert!(!txn.core.spilled.is_empty(), "{format:?} {kind:?}");
+            }
+            txn.commit().unwrap();
+        }
+        // Check that steps were really taken in place.
+        assert!(fast > 1000, "{format:?} {kind:?}: {fast} steps in place");
+    }
+
+    /// A directory for a test environment. It is in
+    /// `$RLMDB_TEST_SCRATCH` if that is set, as with the helpers of the
+    /// integration tests.
+    fn scratch() -> tempfile::TempDir {
+        match std::env::var_os("RLMDB_TEST_SCRATCH") {
+            Some(d) if !d.is_empty() => {
+                std::fs::create_dir_all(&d).unwrap();
+                tempfile::tempdir_in(d).unwrap()
+            }
+            _ => tempfile::tempdir().unwrap(),
+        }
+    }
+
+    use crate::core::txn_rw::fast_steps;
 }

@@ -124,7 +124,8 @@ fn whoami(exe: &Path, includes: &[&Path], lib_dir: &Path, lib: &str) {
             OsArg::from("-L"),
             OsArg::from(lib_dir),
             OsArg::from(format!("-l{lib}")),
-        ]);
+        ])
+        .args(sanitizer_link_args());
     run_ok(c.command());
 }
 

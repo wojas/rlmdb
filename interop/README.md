@@ -213,7 +213,7 @@ sources are vendored in `../tests/lmdb-c/1.0` (`../tests/lmdb-c/README.md`).
   is right (`diff10_dupfixed_1byte_upper_wraps`: `mp_upper` of a
   `P_LEAF2` page wraps on 64 KiB pages; `diff10_write_map`: C 1.0 with
   `MDB_WRITEMAP` asserts at a commit with loose pages, `KNOWN_C_BUGS.md`
-  row 78), and `cpeer10_ndebug`, the 1.0 C peer on that library, which
+  row 81), and `cpeer10_ndebug`, the 1.0 C peer on that library, which
   runs the peer's commands given `--writemap` for the same reason. Not built: `mtest6` (needs `MDB_DEBUG`),
   `mtest_enc2` and `mtest_enc4` (they load the libsodium module
   `crypto.lm`), `mplay` (a log replayer, not a test).
@@ -770,7 +770,7 @@ gen 3 4 --intdup --dups 3   value0=000000005e89d359 value1=010000005f89d359 valu
 | `copy_dump_equal` | plain and compacting copies by both peers and `mdb_copy [-c]`: same dumps, valid page usage, compacted copy has no free pages and txnid 1 |
 | `mvcc_hold_reader` | a reader pins a snapshot, the writer deletes and rewrites everything and commits 2000 more txns; the snapshot still verifies the old data; reader table shows the holder |
 | `concurrent_writers_readers` | two writer loops (one per peer of the pair, synced and `--nosync`) and reader loops of all three peers at once; no lost updates, consistent snapshots |
-| `write_map_writers` | `MDB_WRITEMAP`: a fill with the flag extends the data file to the map size; a reader of the other peer pins that snapshot while two writer loops with the flag (one per peer) and reader loops of all three peers run; the pinned snapshot keeps the old data, no lost updates, page audit. Skipped for C 1.0 at pages smaller than the OS's (`KNOWN_C_BUGS.md` row 79) |
+| `write_map_writers` | `MDB_WRITEMAP`: a fill with the flag extends the data file to the map size; a reader of the other peer pins that snapshot while two writer loops with the flag (one per peer) and reader loops of all three peers run; the pinned snapshot keeps the old data, no lost updates, page audit. Skipped for C 1.0 at pages smaller than the OS's (`KNOWN_C_BUGS.md` row 82) |
 | `freelist_after_writer_loop` | many commits with nested txns and aborts; audit; `mdb_stat -ff` and `stat` agree with the walk |
 | `readers_list` | slots visible across processes both ways, also when the reader peer opened the lock file first; freed on exit |
 | `nested_txns` | `nested-test` twice, checked by both peers |

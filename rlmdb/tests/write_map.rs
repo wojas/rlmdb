@@ -236,7 +236,7 @@ fn write_map_v09() {
 
 /// LMDB 1.0, also with pages smaller than the OS's and every commit
 /// synced: the meta page's `msync` starts on an OS page (C 1.0 fails
-/// there, `KNOWN_C_BUGS.md` row 79).
+/// there, `KNOWN_C_BUGS.md` row 82).
 #[test]
 fn write_map_v10() {
     both(Format::V10, None, EnvironmentFlags::NO_SYNC);

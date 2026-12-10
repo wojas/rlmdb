@@ -424,11 +424,18 @@ impl Drop for Environment {
     /// that snapshot, and its next commit overwrites the latest one
     /// (`KNOWN_C_BUGS.md` row 70). The fields are dropped afterwards, in
     /// their order.
+    ///
+    /// A child that inherited the handle through `fork()` skips this. It
+    /// holds no lock, and its parent still reads the previous snapshot, so
+    /// the child must leave `mti_txnid` alone.
     fn drop(&mut self) {
         if !self.has_prev_snapshot() {
             return;
         }
-        if let Some(lock) = self.lock_region().filter(|l| l.is_exclusive()) {
+        if let Some(lock) = self
+            .lock_region()
+            .filter(|l| l.opened_here() && l.is_exclusive())
+        {
             if let Ok(newest) = self.newest_meta() {
                 lock.set_txnid(newest.txnid);
             }
@@ -938,11 +945,12 @@ impl Environment {
         self.fatal.store(true, Ordering::SeqCst);
     }
 
-    /// Makes the sync after the next meta page write of this handle fail
-    /// with `errno`, after the page has reached the file: what a failing
-    /// disk does to the `F_FULLFSYNC` after the write on macOS, or to the
-    /// `O_DSYNC` write itself elsewhere. Not part of the API: for this
-    /// crate's tests (including the integration tests).
+    /// Makes the sync after the next meta page write of this handle (by a
+    /// commit or an incremental load) fail with `errno`, after the page
+    /// has reached the file: what a failing disk does to the `F_FULLFSYNC`
+    /// after the write on macOS, or to the `O_DSYNC` write itself
+    /// elsewhere. Not part of the API: for this crate's tests (including
+    /// the integration tests).
     #[doc(hidden)]
     pub fn fail_next_meta_sync(&self, errno: i32) {
         self.meta_sync_fault.store(errno, Ordering::Relaxed);

@@ -99,9 +99,9 @@ PR nn in commit messages, docs and comments (`ITS#nnnn` is safe).
   `rlmdb/tests/robust_*.rs` and the mutation tests check this. The one
   documented exception is damage that breaks MVCC itself (a free list
   naming a live page, a lock file with a forged `mti_txnid` or a cleared
-  live reader slot): a writer may then rewrite a page under a live
-  reader's slice, as in C; see `os::DataMap` and the residual-risk list
-  in `rlmdb-capi/DETAILS.md`.
+  live reader slot, a page referenced from two places): a writer may then
+  rewrite a page under a live reader's slice, as in C; see `os::DataMap`
+  and the residual-risk list in `rlmdb-capi/DETAILS.md`.
 * Meta pages are written concurrently by other processes: read them with
   volatile reads into an owned value, validate, and re-check `mti_txnid`.
 * `RwTxn` is `!Send` (the Linux writer mutex is thread-owned). Read
@@ -197,7 +197,8 @@ deferred until the core has been validated through the C API.
 * Clear, documented Rust: every module starts with a doc comment saying
   what it models and which part of `mdb.c` it corresponds to; every `pub`
   item has a doc comment; comments say why. Where behaviour must match C
-  exactly, say so and cite the C function.
+  exactly, say so and cite the C function. Section 7b says how to write
+  comments so that they are easy to read.
 * Name things after the concept (`lower`, `upper`, `num_keys`,
   `child_pgno`), mention the C name once in the doc comment.
 * Small functions over C-style monoliths. Prefer returning errors over
@@ -221,11 +222,60 @@ on the first read, without knowing the code.
 * In a PR, list behaviour changes in their own section, so that they can
   be reviewed before the merge.
 
-Code comments and design documents follow the same spirit; they may be
-denser where precision needs it.
+Design documents follow the same spirit; they may be denser where
+precision needs it. Code comments have their own rules in section 7b.
 
 The pages of the documentation site have their own guide, which goes
 further: `docs/AGENTS.md`.
+
+## 7b. Code comments
+
+A reader must understand a comment on the first read. This holds for doc
+comments, inline comments and `SAFETY:` comments, in the library, the
+tests, the C test programs and the scripts. Precision is not a reason for
+a dense comment: state the same facts in more and shorter sentences.
+
+* Put one idea in each sentence. Do not chain facts with colons,
+  semicolons or brackets, and never put a bracket inside a bracket.
+* Start a doc comment with one sentence that says what the item is or
+  does. Reasons, limits and what C does follow in paragraphs of their
+  own.
+* Use a list when a comment names several cases, steps or systems.
+* Give a long module comment headings. Other comments can then point to
+  a section by its name.
+* Describe the code as it is. Do not write "today", "until now", "new" or
+  how the code came to be: that belongs in the commit message.
+* Explain a term before you use it, or say where it is explained.
+* In a `SAFETY:` comment, give each fact the block relies on its own
+  sentence, and say where the fact was checked.
+* Do not pad. Where one sentence says it all, write one sentence.
+
+An example. This comment is hard to read:
+
+```rust
+/// A number for the calling thread, unique among all threads the process
+/// has had (never 0): unlike an address, it is not given to a new thread
+/// after a thread exits. A plain counter in thread-local storage, so it is
+/// cheap to read and has no destructor (it is there until the thread is
+/// gone, also in a C thread's own destructors).
+```
+
+The same facts, easy to read:
+
+```rust
+/// A number that identifies the calling thread. It is never 0.
+///
+/// No two threads of the process ever get the same number, also not after
+/// one of them has exited. An address would not do: it can be given to a
+/// new thread once its thread is gone.
+///
+/// The number is a counter kept in thread-local storage, so reading it is
+/// cheap. The storage has no destructor. The number is therefore still
+/// there while the destructors of a C thread run.
+```
+
+Existing comments that do not follow this are rewritten when the code
+around them changes. A change does not have to rewrite the whole file.
 
 ## 8. Testing: C is the oracle
 

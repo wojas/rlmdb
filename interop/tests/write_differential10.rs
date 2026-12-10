@@ -796,7 +796,7 @@ fn diff10_two_phase_commit() {
 /// map. Also with a dirty limit on the Rust side, which does not apply
 /// with the flag (1.0 never spills then). C 1.0 is the `-DNDEBUG` build:
 /// the upstream one asserts at the first commit with loose pages before
-/// any page came from the free DB (`KNOWN_C_BUGS.md` row 78).
+/// any page came from the free DB (`KNOWN_C_BUGS.md` row 81).
 #[test]
 fn diff10_write_map() {
     for ps in interop::scope::page_sizes("diff10_write_map", PAGE_SIZES) {
@@ -828,7 +828,7 @@ fn diff10_write_map() {
             ),
         ] {
             // C 1.0's asserting build stops at a commit with loose pages
-            // and no pages read from the free DB (KNOWN_C_BUGS.md row 78).
+            // and no pages read from the free DB (KNOWN_C_BUGS.md row 81).
             let o = C10 {
                 env_flags: MDB_WRITEMAP,
                 dirty_limit,

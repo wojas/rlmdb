@@ -9,6 +9,14 @@
  * implementation does not have yet; in the Rust build it reports the gap,
  * and fails if the gap has closed (so the list stays accurate).
  *
+ * Two more macros mark where the two builds differ on purpose:
+ *
+ *   - DIFFERS() checks a documented difference (DETAILS.md). It expects
+ *     C's result in the C build and rlmdb's result in the Rust build.
+ *   - DEVIATION() is for behaviour that C leaves undefined. It runs its
+ *     check in the Rust build only. In the C build it only counts as
+ *     one check.
+ *
  * Prints "capi_read: N checks, F failures" and exits 1 on failures.
  */
 #include <errno.h>
@@ -44,6 +52,14 @@ static int checks, failures;
 	} else printf("known gap: %s\n", name); } while (0)
 #else
 #define GAP(name, cond) CHECK(cond)
+#endif
+
+#ifdef LMDB_RUST
+#define DIFFERS(expr, c_rc, rust_rc) RC(expr, rust_rc)
+#define DEVIATION(stmt) do { stmt; } while (0)
+#else
+#define DIFFERS(expr, c_rc, rust_rc) RC(expr, c_rc)
+#define DEVIATION(stmt) do { checks++; } while (0)
 #endif
 
 static MDB_val sv(const char *s)
@@ -735,20 +751,33 @@ static void test_reads(MDB_env *env, const char *path)
 	CHECK(strstr(b.s, expect) != NULL);
 	k = sv("b");
 	RC(mdb_get(txn, dups, &k, &d), EINVAL);
-	RC(mdb_cursor_get(dc, &k, &d, MDB_FIRST), MDB_BAD_TXN);
-	RC(mdb_cursor_count(dc, &cnt), MDB_BAD_TXN);
+	/* The reset detaches the cursors of the transaction (DETAILS.md).
+	 * lmdb.h allows only mdb_cursor_renew and mdb_cursor_close on them. */
+	DIFFERS(mdb_cursor_get(dc, &k, &d, MDB_FIRST), MDB_BAD_TXN, EINVAL);
+	DIFFERS(mdb_cursor_count(dc, &cnt), MDB_BAD_TXN, EINVAL);
 	RC(mdb_cursor_open(txn, dups, &c2), EINVAL);
 	RC(mdb_dbi_open(txn, "dups", 0, &d2), MDB_BAD_TXN);
 	RC(mdb_stat(txn, dups, &st), EINVAL);
 	RC(mdb_dbi_flags(txn, dups, &flags), EINVAL);
 	RC(mdb_cursor_renew(txn, dc), EINVAL);
 	RC(mdb_put(txn, dups, &k, &d, 0), EINVAL);
-	RC(mdb_cursor_put(dc, &k, &d, 0), EACCES);
+	DIFFERS(mdb_cursor_put(dc, &k, &d, 0), EACCES, EINVAL);
 	RC(mdb_set_compare(txn, dups, revcmp), EINVAL);
+#ifdef LMDB_RUST
+	CHECK(mdb_cursor_txn(dc) == NULL);
+#else
 	CHECK(mdb_cursor_txn(dc) == txn);
+#endif
+	CHECK(mdb_cursor_dbi(dc) == dups);
 	OK(mdb_txn_renew(txn));
 	RC(mdb_txn_renew(txn), EINVAL);
+	/* The transaction was renewed, but the cursor was not. C searches
+	 * from a page of the old snapshot. In rlmdb the cursor stays
+	 * detached. */
+	DEVIATION(RC(mdb_cursor_get(dc, &k, &d, MDB_FIRST), EINVAL));
+	DEVIATION(CHECK(mdb_cursor_txn(dc) == NULL));
 	OK(mdb_cursor_renew(txn, dc));
+	CHECK(mdb_cursor_txn(dc) == txn);
 	OK(mdb_cursor_get(dc, &k, &d, MDB_FIRST));
 	CHECK(veq(k, "a") && veq(d, "only"));
 	RC(mdb_cursor_renew(txn, NULL), EINVAL);

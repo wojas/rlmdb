@@ -525,6 +525,15 @@ impl PreparedTxn<'_> {
     /// reuses the pages. Same as dropping it.
     pub fn abort(self) {}
 
+    /// The same as [`RwTxn::abort_leaving_writer_mutex`], for a prepared
+    /// transaction. For the C API only; not part of the API.
+    #[doc(hidden)]
+    pub fn abort_leaving_writer_mutex(self) {
+        if let Some(txn) = self.txn {
+            txn.abort_leaving_writer_mutex();
+        }
+    }
+
     /// Whether the prepare ended the transaction (it had nothing to
     /// write): then commit and abort do nothing. Not part of the API: the
     /// C API's handle answers as C's ended transaction does.
@@ -700,7 +709,7 @@ fn sync_meta_mapped(env: &Environment, toggle: usize, force_sync: bool) -> std::
     env.data_map().sync(toggle * ps, ps, asynchronous)?;
     // C: `msync` does not flush the drive's cache on macOS. On Windows
     // `FlushViewOfFile` leaves the pages in the file system's cache, which
-    // C 0.9 does not flush there (`KNOWN_C_BUGS.md` row 80).
+    // C 0.9 does not flush there (`KNOWN_C_BUGS.md` row 83).
     if cfg!(target_vendor = "apple") || (cfg!(windows) && !asynchronous) {
         os::fdatasync(env.data_file())?;
     }

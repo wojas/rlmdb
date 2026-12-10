@@ -323,5 +323,7 @@ Most programs will not notice any. The ones you might:
 - Mistakes that crash C LMDB, such as passing a NULL handle, return
   `EINVAL`.
 
-The [complete list](https://github.com/wojas/rlmdb/blob/main/rlmdb-capi/DETAILS.md#differences-from-c-lmdb-0937)
+[What happens when a program misuses the C API](../c-api/mistakes.md)
+shows, mistake by mistake, what C LMDB and rlmdb do. The
+[complete list](https://github.com/wojas/rlmdb/blob/main/rlmdb-capi/DETAILS.md#differences-from-c-lmdb-0937)
 is in the repository.

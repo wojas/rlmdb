@@ -12,23 +12,42 @@
 //!   its cursors are used by one thread at a time; they use `Cell` and
 //!   `RefCell`.
 //!
-//! Cursor tracking: C frees read-only transactions without touching their
-//! cursors, which survive (unusable) until `mdb_cursor_close` or
-//! `mdb_cursor_renew`. Here every cursor is registered with the
-//! transaction it is bound to; when a read-only transaction is reset,
-//! committed or aborted it first drops the Rust cursors (they borrow it, see
-//! `crate::erased`), leaving the C handles alive but detached. A detached
-//! cursor's operations return `EINVAL` (C: undefined behaviour); a cursor of
-//! a reset transaction returns `MDB_BAD_TXN` as in C, and after
-//! `mdb_txn_renew` it is re-created unpositioned on first use. Cursors of a
-//! write transaction are tracked cursors of the core
-//! ([`rlmdb::CursorId`]); the transaction frees their handles when it
-//! ends, as C does. `mdb_txn_prepare` closes them in C (frees them); here
-//! they are detached then (their operations return `EINVAL`,
-//! `mdb_cursor_close` frees them) and freed when the prepared transaction
-//! ends.
+//! # Cursor tracking
 //!
-//! Re-entrancy: while a write operation runs, the transaction state is
+//! Every cursor is registered with the transaction it is bound to.
+//!
+//! **Cursors of a read-only transaction.** When the transaction is reset,
+//! committed or aborted, it first detaches its cursors:
+//!
+//! * The Rust cursor is dropped, because it borrows the transaction (see
+//!   `crate::erased`).
+//! * The transaction forgets the cursor, and the cursor no longer points
+//!   to the transaction.
+//! * The C handle stays allocated until `mdb_cursor_close`.
+//!
+//! A detached cursor can be renewed with `mdb_cursor_renew` or closed.
+//! Every other operation returns `EINVAL`, and `mdb_cursor_txn` returns
+//! NULL. `lmdb.h` allows nothing but renew and close for such a cursor.
+//!
+//! C does not track these cursors. After a reset, C returns `MDB_BAD_TXN`
+//! until `mdb_txn_renew`, and after the renew it searches from a page of
+//! the old snapshot. After a commit or abort, C reads freed memory.
+//!
+//! The cursors are detached at the reset already, not only at the end of
+//! the transaction. A detached cursor shares no state with its old
+//! transaction. So one thread may renew the cursor onto another
+//! transaction while a second thread uses the old transaction, as with C.
+//!
+//! **Cursors of a write transaction.** They are tracked cursors of the
+//! core ([`rlmdb::CursorId`]). The transaction frees their handles when
+//! it ends, as C does. `mdb_txn_prepare` closes them in C. Here the
+//! prepare drops the Rust cursor behind each handle: its operations
+//! return `EINVAL`, and `mdb_cursor_close` frees the handle. Handles that
+//! are not closed are freed when the prepared transaction ends.
+//!
+//! # Re-entrancy
+//!
+//! While a write operation runs, the transaction state is
 //! borrowed mutably. A C comparison function that calls back into the
 //! library with the same transaction gets `EINVAL` (C would let it read
 //! inconsistent state). One that frees a handle the running operation is
@@ -38,12 +57,57 @@
 //! what C does. `mdb_txn_reset` of a transaction in use does nothing and
 //! `mdb_txn_renew` returns `EINVAL`. `mdb_env_close` cannot be guarded
 //! this way; as in C, it must not be called while transactions are alive.
+//!
+//! # Threads of write transactions
+//!
+//! Two thread mistakes make a writer wait for ever with C LMDB. Here they
+//! return an error instead. Both are checked only when a top-level write
+//! transaction begins or ends. The calls in between check nothing, and
+//! work from any thread, one call at a time.
+//!
+//! **A second write transaction on the same thread.** A thread has a write
+//! transaction open and calls `mdb_txn_begin` for another one, without a
+//! parent, in the same environment handle. It would wait for a lock that
+//! it holds itself. The call returns [`WRITE_TXN_OPEN_ON_THIS_THREAD`].
+//! To know this, the environment handle records the thread of its open
+//! write transaction.
+//!
+//! One case is not caught. Two `MDB_NOLOCK` handles of one data file share
+//! a writer lock, so a write transaction in each of them on one thread
+//! still waits for ever.
+//!
+//! **A write transaction ended on another thread.** On some systems the
+//! writer lock belongs to the thread that locked it, and no other thread
+//! can release it ([`WRITER_LOCK_BELONGS_TO_THREAD`]). On those systems,
+//! in an environment with a lock file, a top-level write transaction
+//! cannot be ended on another thread than the one that began it:
+//!
+//! * `mdb_txn_commit` returns [`WRITE_TXN_OF_OTHER_THREAD`] and commits
+//!   nothing. It still ends the transaction and frees the handle, as every
+//!   failed commit does. C frees the handle of a failed commit, so
+//!   programs forget the handle whatever the commit returned. The lock
+//!   stays held by the thread that began the transaction.
+//! * `mdb_txn_prepare` returns the same code and leaves the transaction
+//!   open for its own thread. After a failed prepare, C keeps the handle
+//!   for the commit or abort that follows.
+//! * `mdb_txn_abort` cannot return an error. It aborts the process with a
+//!   message.
+//!
+//! After such a commit, the environment handle still records the thread
+//! that holds the lock. A new write transaction on that thread is refused
+//! as described above. Other threads wait for the lock, as in C. When the
+//! thread that holds it exits, the lock reports its dead owner and the
+//! next writer takes it over.
+//!
+//! On the other systems, and with `MDB_NOLOCK`, another thread may end
+//! the transaction, as in C. A nested transaction holds no lock of its
+//! own and may end on any thread.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::os::raw::{c_int, c_uint, c_void};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use rlmdb::consts::DEFAULT_READERS;
@@ -52,7 +116,66 @@ use rlmdb::{CursorId, Dbi, Environment, FeatureRequests, Format, PreparedTxn, Rw
 use crate::erased::{
     ErasedInactiveTxn, ErasedPreparedTxn, ErasedRoCursor, ErasedRoTxn, ErasedRwTxn,
 };
+use crate::txn::WRITE_TXN_OF_OTHER_THREAD;
+#[cfg(doc)]
+use crate::txn::WRITE_TXN_OPEN_ON_THIS_THREAD;
 use crate::types::{MDB_assert_func, MDB_dbi};
+
+/// Whether the writer lock of an environment with a lock file belongs to
+/// the thread that locked it. If it does, no other thread can release it.
+///
+/// What the lock is depends on the system. The core decides it in
+/// `os::shared_lock`, following C:
+///
+/// * **Linux, FreeBSD, illumos and every Unix not named below:** a robust
+///   process-shared pthread mutex. An unlock by another thread fails with
+///   `EPERM`.
+/// * **Windows:** a named mutex. `ReleaseMutex` fails for a thread that
+///   does not own it.
+/// * **Apple's systems, OpenBSD, NetBSD and DragonFly:** a semaphore.
+///   Any thread may post it.
+/// * **Android:** a plain process-shared pthread mutex, because Android
+///   has no robust ones. Another thread can unlock it, and C relies on
+///   that there. The tests check this against C in a Termux container.
+///
+/// The constant is true for the first two groups. There, a write
+/// transaction ended on another thread leaves the lock held, and the next
+/// writer of any process waits for ever.
+///
+/// Android must stay out for a second reason. Its mutex does not report a
+/// dead owner, so a lock left held there would never be taken over.
+///
+/// The list must match `os::shared_lock`.
+pub const WRITER_LOCK_BELONGS_TO_THREAD: bool = cfg!(any(
+    windows,
+    all(
+        unix,
+        not(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))
+    )
+));
+
+/// A number that identifies the calling thread. It is never 0.
+///
+/// No two threads of the process ever get the same number, also not after
+/// one of them has exited. An address would not do: it can be given to a
+/// new thread once its thread is gone.
+///
+/// The number is a counter kept in thread-local storage, so reading it is
+/// cheap. The storage has no destructor. The number is therefore still
+/// there while the destructors of a C thread run.
+fn this_thread() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static THIS: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    THIS.with(|t| *t)
+}
 
 // ---------------------------------------------------------------------------
 // MDB_env
@@ -99,6 +222,14 @@ pub struct MDB_env {
     /// `mdb_env_set_assert`. Stored only: the Rust implementation reports
     /// errors instead of asserting, so it is never called.
     pub(crate) assert_func: Mutex<Option<MDB_assert_func>>,
+    /// The thread that has this handle's top-level write transaction open,
+    /// as a number from [`this_thread`]. 0 if there is none. See "Threads
+    /// of write transactions" in the module documentation.
+    ///
+    /// Relaxed atomic accesses are enough. A thread only compares this
+    /// field with its own number. Only that thread stores its number
+    /// here, and only while it holds the writer lock.
+    writer_thread: AtomicU64,
 }
 
 impl MDB_env {
@@ -122,7 +253,14 @@ impl MDB_env {
             path: OnceLock::new(),
             userctx: AtomicPtr::new(ptr::null_mut()),
             assert_func: Mutex::new(None),
+            writer_thread: AtomicU64::new(0),
         }
+    }
+
+    /// Whether the calling thread has a top-level write transaction of
+    /// this handle open. A second one would wait for ever.
+    pub(crate) fn writer_is_this_thread(&self) -> bool {
+        self.writer_thread.load(Ordering::Relaxed) == this_thread()
     }
 
     /// The handle behind a C pointer.
@@ -164,13 +302,37 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Aborts the process because `what` would free a handle that an operation
-/// further up the stack is using: a callback of that operation (a
-/// comparison function) called back into the library. See "Re-entrancy"
-/// in the module documentation.
+/// Aborts the process because `what` would free a handle that another
+/// operation is still using. There are two ways to get here:
+///
+/// * Another thread is using the handle. The program broke the rule of
+///   `lmdb.h` that a transaction is used by one thread at a time.
+/// * The operation is further up the stack of this thread. Its callback,
+///   a comparison function, called back into the library.
+///
+/// See "Re-entrancy" in the module documentation.
 #[cold]
 fn abort_in_use(what: &str) -> ! {
-    eprintln!("lmdb: {what} called on a handle that is in use (from a callback?); aborting");
+    eprintln!(
+        "lmdb: {what} called on a handle that is in use (by another thread, \
+         or by the operation whose callback made this call); aborting"
+    );
+    std::process::abort()
+}
+
+/// Aborts the process because `what` (`mdb_txn_abort`) was called on
+/// another thread than the one that began the write transaction.
+///
+/// Only that thread can release the writer lock. `mdb_txn_abort` cannot
+/// return an error. If it returned anyway, the lock would stay held and
+/// every later writer would wait for ever. See "Threads of write
+/// transactions" in the module documentation.
+#[cold]
+fn abort_other_thread(what: &str) -> ! {
+    eprintln!(
+        "lmdb: {what} called on another thread than the one that began the write \
+         transaction (only that thread can release its writer lock); aborting"
+    );
     std::process::abort()
 }
 
@@ -241,6 +403,17 @@ pub struct MDB_txn {
     /// not be touched (`crate::erased` rule 5): every operation fails with
     /// `MDB_BAD_TXN` (C's `MDB_TXN_HAS_CHILD`).
     child: Cell<*mut MDB_txn>,
+    /// The thread that began this transaction, if it is a top-level write
+    /// transaction that holds the writer lock. The environment handle
+    /// records the same thread ([`MDB_env::writer_is_this_thread`]).
+    ///
+    /// 0 for every other transaction, and after the lock was released.
+    writer_thread: Cell<u64>,
+    /// Whether only `writer_thread` may end this transaction. True where
+    /// the writer lock belongs to a thread
+    /// ([`WRITER_LOCK_BELONGS_TO_THREAD`]) and the environment has a lock
+    /// file.
+    thread_bound: bool,
 }
 
 impl MDB_txn {
@@ -272,6 +445,59 @@ impl MDB_txn {
             cursors: RefCell::new(Vec::new()),
             parent,
             child: Cell::new(ptr::null_mut()),
+            writer_thread: Cell::new(0),
+            thread_bound: false,
+        }
+    }
+
+    /// Makes the handle for `txn`, a top-level write transaction of `env`
+    /// that this thread has just begun. The thread now holds the writer
+    /// lock.
+    ///
+    /// `lock_file` says whether the environment has a lock file, that is,
+    /// whether it was opened without `MDB_NOLOCK`.
+    ///
+    /// The thread is recorded in the transaction and in the environment
+    /// handle. See "Threads of write transactions" in the module
+    /// documentation.
+    pub(crate) fn new_top_write(
+        env: NonNull<MDB_env>,
+        txn: ErasedRwTxn,
+        lock_file: bool,
+    ) -> MDB_txn {
+        let mut t = MDB_txn::new_write(env, txn, ptr::null_mut());
+        let thread = this_thread();
+        t.writer_thread = Cell::new(thread);
+        t.thread_bound = WRITER_LOCK_BELONGS_TO_THREAD && lock_file;
+        t.env().writer_thread.store(thread, Ordering::Relaxed);
+        t
+    }
+
+    /// Whether this is a top-level write transaction that the calling
+    /// thread must not end. That is the case when the writer lock belongs
+    /// to the thread that began the transaction, and the caller is
+    /// another thread. Only the first thread can commit, prepare or abort
+    /// it.
+    fn of_other_thread(&self) -> bool {
+        let thread = self.writer_thread.get();
+        self.thread_bound && thread != 0 && thread != this_thread()
+    }
+
+    /// Forgets which thread holds the writer lock, in this transaction and
+    /// in the environment handle. Called when the end of the transaction
+    /// has released the lock or is about to.
+    ///
+    /// The environment handle is left alone if a newer write transaction
+    /// has already recorded its own thread there.
+    fn forget_writer_thread(&self) {
+        let thread = self.writer_thread.replace(0);
+        if thread != 0 {
+            let _ = self.env().writer_thread.compare_exchange(
+                thread,
+                0,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
         }
     }
 
@@ -446,9 +672,9 @@ impl MDB_txn {
         !self.write
     }
 
-    /// `mdb_txn_reset`: drop the cursors' Rust state (they stay bound to
-    /// this transaction) and release the snapshot. Write transactions are
-    /// left alone, as in C.
+    /// `mdb_txn_reset`: detaches the cursors and releases the snapshot.
+    /// "Cursor tracking" in the module documentation says what detaching
+    /// means. Write transactions are left alone, as in C.
     pub(crate) fn reset(&self) {
         if self.write {
             return;
@@ -457,7 +683,7 @@ impl MDB_txn {
             return;
         };
         if let TxnState::Read(_) = &*state {
-            self.release_cursors(false);
+            self.release_cursors(true);
             if let TxnState::Read(txn) = std::mem::replace(&mut *state, TxnState::Finished) {
                 *state = TxnState::Reset(txn.reset());
             }
@@ -510,6 +736,11 @@ impl MDB_txn {
     pub(crate) unsafe fn commit_and_free(p: *mut MDB_txn) -> c_int {
         // SAFETY: per this function's contract.
         let txn = unsafe { &*p };
+        if txn.of_other_thread() {
+            // SAFETY: per this function's contract.
+            unsafe { MDB_txn::end_on_other_thread(p) };
+            return WRITE_TXN_OF_OTHER_THREAD;
+        }
         txn.assert_not_in_use("mdb_txn_commit");
         let child = txn.child.get();
         if !child.is_null() {
@@ -522,12 +753,16 @@ impl MDB_txn {
             }
         }
         txn.release_cursors(true);
-        // SAFETY: p came from Box::into_raw in mdb_txn_begin; no reference
-        // derived from it outlives this call (cursors are freed or
-        // detached, the child has ended).
-        let handle = unsafe { Box::from_raw(p) };
-        let parent = handle.parent;
-        let rc = match handle.state.into_inner() {
+        // The commit releases the writer lock, also when it fails.
+        txn.forget_writer_thread();
+        // Keep the state borrowed while the transaction commits, as every
+        // other operation does. The commit calls the main database's
+        // comparison function when it writes the records of named
+        // databases. If that function calls back with this transaction,
+        // the borrow makes the call return EINVAL. If the call would free
+        // the handle, `assert_not_in_use` aborts the process.
+        let mut state = txn.state.borrow_mut();
+        let rc = match std::mem::replace(&mut *state, TxnState::Finished) {
             TxnState::Write(w) => crate::rc(w.commit()),
             TxnState::Prepared(p) => crate::rc(p.commit()),
             // An empty commit at the prepare: done (C: MDB_BAD_TXN, row 61).
@@ -536,12 +771,65 @@ impl MDB_txn {
             TxnState::WriteEnded(false) => bad_txn(),
             TxnState::Read(_) | TxnState::Reset(_) | TxnState::Finished => crate::SUCCESS,
         };
+        drop(state);
+        // SAFETY: p came from Box::into_raw in mdb_txn_begin. No reference
+        // derived from it outlives this call: the cursors are freed or
+        // detached, the child has ended, the transaction has ended, and
+        // the borrow of its state was dropped above.
+        let handle = unsafe { Box::from_raw(p) };
+        let parent = handle.parent;
+        drop(handle);
         // SAFETY: a parent outlives its child; the child's borrow of it
         // ended with the commit above.
         if let Some(parent) = unsafe { MDB_txn::from_ptr(parent) } {
             parent.set_child(ptr::null_mut());
         }
         rc
+    }
+
+    /// Ends a top-level write transaction that `mdb_txn_commit` was called
+    /// for on the wrong thread. Another thread began the transaction, and
+    /// the writer lock belongs to that thread
+    /// ([`MDB_txn::of_other_thread`]).
+    ///
+    /// The transaction ends as after a failed commit (C:
+    /// `_mdb_txn_abort`). The changes are discarded. The active child, the
+    /// cursors and the handle are freed. `lmdb.h` lets a program forget
+    /// the handle after any commit, so nothing may be left for the program
+    /// to free.
+    ///
+    /// The writer lock cannot be released from this thread. It stays held
+    /// by the thread that began the transaction, as in C. The environment
+    /// handle keeps that thread recorded. A new write transaction on that
+    /// thread therefore returns [`WRITE_TXN_OPEN_ON_THIS_THREAD`] and does
+    /// not wait for ever for a lock the thread holds itself. Other threads
+    /// wait for the lock, as in C.
+    ///
+    /// # Safety
+    ///
+    /// `p` is a live handle from `mdb_txn_begin`; it is invalid afterwards.
+    unsafe fn end_on_other_thread(p: *mut MDB_txn) {
+        // SAFETY: per this function's contract.
+        let txn = unsafe { &*p };
+        txn.assert_not_in_use("mdb_txn_commit");
+        let child = txn.child.get();
+        if !child.is_null() {
+            // SAFETY: the active child is a live handle. A nested
+            // transaction may end on any thread.
+            unsafe { MDB_txn::end_and_free(child) };
+        }
+        txn.release_cursors(true);
+        let state = std::mem::replace(&mut *txn.state.borrow_mut(), TxnState::Finished);
+        match state {
+            TxnState::Write(w) => w.abort_leaving_writer_mutex(),
+            TxnState::Prepared(p) => p.abort_leaving_writer_mutex(),
+            // The other states hold no writer lock. `of_other_thread` is
+            // false for them, so they do not get here.
+            other => drop(other),
+        }
+        // SAFETY: as in commit_and_free. A top-level transaction has no
+        // parent to update.
+        drop(unsafe { Box::from_raw(p) });
     }
 
     /// `mdb_txn_prepare` (LMDB 1.0, `_mdb_txn_commit` with
@@ -563,6 +851,12 @@ impl MDB_txn {
     pub(crate) unsafe fn prepare(p: *mut MDB_txn) -> c_int {
         // SAFETY: per this function's contract.
         let txn = unsafe { &*p };
+        if txn.of_other_thread() {
+            // A prepare can end the transaction: when there is nothing to
+            // write, or when it fails. That releases the writer lock,
+            // which only the transaction's own thread can do.
+            return WRITE_TXN_OF_OTHER_THREAD;
+        }
         txn.assert_not_in_use("mdb_txn_prepare");
         if !txn.write || !txn.parent.is_null() {
             // SAFETY: per this function's contract.
@@ -588,11 +882,13 @@ impl MDB_txn {
         if rc != crate::SUCCESS {
             // The child's commit failed: this transaction is aborted.
             drop(w);
+            txn.forget_writer_thread();
             return rc;
         }
         match w.prepare() {
             Ok(prepared) if prepared.txn().ended() => {
                 *state = TxnState::WriteEnded(true);
+                txn.forget_writer_thread();
                 crate::SUCCESS
             }
             Ok(prepared) => {
@@ -602,7 +898,10 @@ impl MDB_txn {
                 *state = TxnState::Prepared(prepared);
                 crate::SUCCESS
             }
-            Err(e) => e.to_err_code(),
+            Err(e) => {
+                txn.forget_writer_thread();
+                e.to_err_code()
+            }
         }
     }
 
@@ -615,6 +914,9 @@ impl MDB_txn {
     pub(crate) unsafe fn end_and_free(p: *mut MDB_txn) {
         // SAFETY: per this function's contract.
         let txn = unsafe { &*p };
+        if txn.of_other_thread() {
+            abort_other_thread("mdb_txn_abort");
+        }
         txn.assert_not_in_use("mdb_txn_abort");
         let child = txn.child.get();
         if !child.is_null() {
@@ -622,6 +924,7 @@ impl MDB_txn {
             unsafe { MDB_txn::end_and_free(child) };
         }
         txn.release_cursors(true);
+        txn.forget_writer_thread();
         // SAFETY: as in commit_and_free. Dropping the state aborts.
         let handle = unsafe { Box::from_raw(p) };
         let parent = handle.parent;
@@ -653,10 +956,16 @@ impl MDB_txn {
         self.cursors.borrow_mut().retain(|&x| x != c);
     }
 
-    /// Drops the Rust state of every bound cursor (of a write transaction:
-    /// at `mdb_txn_prepare`, which closes them in C); with `end` (the
-    /// transaction is about to be freed), also unbinds them, and frees the
-    /// handles of write cursors, which C closes with their transaction.
+    /// Drops the Rust state of every cursor bound to this transaction.
+    ///
+    /// With `end`, the cursors are also unbound from the transaction, and
+    /// the handles of write cursors are freed, as C closes them with their
+    /// transaction. `end` is set when a read transaction is reset and when
+    /// a transaction is about to be freed.
+    ///
+    /// Without `end`, the cursors stay bound. That is the case in
+    /// `mdb_txn_prepare` of a write transaction, which closes the cursors
+    /// in C.
     fn release_cursors(&self, end: bool) {
         let mut cursors = self.cursors.borrow_mut();
         for c in cursors.iter() {
@@ -783,10 +1092,9 @@ impl MDB_cursor {
         }
     }
 
-    /// Runs `f` on the cursor. A read cursor is (re)created if its
-    /// transaction was renewed since. `EINVAL` for a detached cursor,
-    /// `MDB_BAD_TXN` if the read transaction is reset or finished (C
-    /// checks `MDB_TXN_BLOCKED`).
+    /// Runs `f` on the cursor. Returns `EINVAL` for a detached cursor,
+    /// which includes every cursor of a reset transaction, and for a
+    /// cursor that `mdb_txn_prepare` closed.
     pub(crate) fn with_cursor<T>(
         &self,
         f: impl FnOnce(CursorAccess<'_>) -> Result<T, c_int>,
@@ -800,15 +1108,8 @@ impl MDB_cursor {
             let active = unsafe { MDB_txn::from_ptr(txn.innermost_child()) }.unwrap_or(txn);
             return active.with_write(|w| f(CursorAccess::Write(w, id)));
         }
-        txn.with_read(bad_txn(), |rt| {
+        txn.with_read(bad_txn(), |_| {
             let mut inner = self.inner.try_borrow_mut().map_err(|_| libc::EINVAL)?;
-            if inner.is_none() {
-                // SAFETY: this cursor is registered with `txn`, which drops
-                // `inner` before it resets or ends the read transaction.
-                let cursor =
-                    unsafe { rt.cursor(Dbi::from_raw(self.dbi)) }.map_err(|e| e.to_err_code())?;
-                *inner = Some(CursorInner::Read(cursor));
-            }
             match inner.as_mut() {
                 Some(CursorInner::Read(cursor)) => f(CursorAccess::Read(cursor)),
                 _ => Err(libc::EINVAL),

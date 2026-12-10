@@ -27,7 +27,8 @@ flowchart LR
   rlmdb without a rebuild.
 - **The command-line tools.** `rlmdb_stat`, `rlmdb_dump`, `rlmdb_load`,
   `rlmdb_copy` and `rlmdb_drop`, with the options and output of the C
-  tools `mdb_stat`, `mdb_dump` and so on.
+  tools `mdb_stat`, `mdb_dump` and so on, for environments of both
+  formats.
 - **A Rust library.** The `rlmdb` crate has a safe API and links no C
   code. See its [API reference](api/rlmdb/index.html).
 

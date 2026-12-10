@@ -140,7 +140,17 @@ impl ErasedRoCursor {
         data: Option<&[u8]>,
         op: rlmdb::CursorOp,
     ) -> rlmdb::Result<Option<(&'a [u8], &'a [u8])>> {
-        self.cursor.get(key, data, op)
+        // MDB_NEXT and MDB_PREV, the steps of a scan, are the most common
+        // calls. `next` and `prev` do what `get` does for them, but
+        // without the dispatch on the operation.
+        //
+        // The test is here and not in `RoCursor::get`. There it slowed the
+        // other operations down by as much as it saved.
+        match op {
+            rlmdb::CursorOp::Next => self.cursor.next(),
+            rlmdb::CursorOp::Prev => self.cursor.prev(),
+            _ => self.cursor.get(key, data, op),
+        }
     }
 
     /// `mdb_cursor_count`.
@@ -218,6 +228,13 @@ impl ErasedRwTxn {
         self.txn.commit()
     }
 
+    /// Aborts the transaction but leaves the writer mutex of the lock file
+    /// locked. Used when `mdb_txn_commit` runs on another thread than the
+    /// one that owns that mutex. See [`RwTxn::abort_leaving_writer_mutex`].
+    pub(crate) fn abort_leaving_writer_mutex(self) {
+        (*self.txn).abort_leaving_writer_mutex();
+    }
+
     /// `mdb_txn_prepare` of a top-level transaction without a child. On
     /// failure the transaction is aborted.
     pub(crate) fn prepare(self) -> rlmdb::Result<ErasedPreparedTxn> {
@@ -245,5 +262,11 @@ impl ErasedPreparedTxn {
     /// aborted.
     pub(crate) fn commit(self) -> rlmdb::Result<()> {
         self.txn.commit()
+    }
+
+    /// The same as [`ErasedRwTxn::abort_leaving_writer_mutex`], for a
+    /// prepared transaction.
+    pub(crate) fn abort_leaving_writer_mutex(self) {
+        (*self.txn).abort_leaving_writer_mutex();
     }
 }
