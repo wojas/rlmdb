@@ -179,6 +179,10 @@ transaction releases the parent's reader slot. The parent's snapshot is
 then no longer protected: a writer can reuse its pages while the parent
 reads them.
 
+There is one exception. A child may close the inherited environment
+with `mdb_env_close`, with both libraries. That releases the child's
+copy and leaves the parent's read transactions alone.
+
 ## Opening an environment
 
 | Mistake | C LMDB | rlmdb's C API |
