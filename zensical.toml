@@ -46,6 +46,7 @@ nav = [
     { "Windows named mutexes" = "locking/windows-mutexes.md" },
     { "Running without locks" = "locking/nolock.md" },
   ] },
+  { "MDB_WRITEMAP" = "write-map.md" },
   { "Features" = [
     "features/index.md",
     { "split-freelist" = "features/split-freelist.md" },
