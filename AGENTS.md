@@ -98,9 +98,9 @@ PR nn in commit messages, docs and comments (`ITS#nnnn` is safe).
   `rlmdb/tests/robust_*.rs` and the mutation tests check this. The one
   documented exception is damage that breaks MVCC itself (a free list
   naming a live page, a lock file with a forged `mti_txnid` or a cleared
-  live reader slot): a writer may then rewrite a page under a live
-  reader's slice, as in C; see `os::DataMap` and the residual-risk list
-  in `rlmdb-capi/DETAILS.md`.
+  live reader slot, a page referenced from two places): a writer may then
+  rewrite a page under a live reader's slice, as in C; see `os::DataMap`
+  and the residual-risk list in `rlmdb-capi/DETAILS.md`.
 * Meta pages are written concurrently by other processes: read them with
   volatile reads into an owned value, validate, and re-check `mti_txnid`.
 * `RwTxn` is `!Send` (the Linux writer mutex is thread-owned). Read

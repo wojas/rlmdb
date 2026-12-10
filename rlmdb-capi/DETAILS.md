@@ -613,17 +613,22 @@ the safe Rust core cannot be used to break them:
   the LMDB protocol) while it is mapped: pages of a live snapshot are read
   without copying; a shrunken file raises `SIGBUS`, as in C.
 * Damage that makes writers reuse pages a reader still sees: a free list
-  in the data file that lists a page still in use, or a lock file into
-  which another program wrote a too-high `mti_txnid` or cleared the slot of
-  a live reader. The writer (C's or this one) then rewrites such a page,
-  and values a read transaction returned change under it. This is the one
-  case where a damaged file reaches the Rust core's guarantees too: every
-  access stays bounds-checked, so the result is wrong data or
-  `MDB_CORRUPTED`, never an access outside the map, but formally a value
-  changing under a live Rust reference is undefined behaviour
-  (`os::DataMap` in `rlmdb`). Free-list records that name meta pages or
-  pages past the end are refused; other lock-file damage only yields
-  errors (`rlmdb/tests/robust_lockfile.rs`).
+  in the data file that lists a page still in use, a lock file into which
+  another program wrote a too-high `mti_txnid` or cleared the slot of a
+  live reader, or a data file in which two trees (or two places of one
+  tree) reference the same page. The writer (C's or this one) then
+  rewrites such a page, and values a read transaction returned change
+  under it. A shared page gets there like this: a writer that changes the
+  page through one reference frees it, and it is reused later while the
+  other reference, and a reader using it, still point at it. Finding that
+  would take a walk of the whole database before every write, so it is
+  not checked, as in C. This is the one case where a damaged file reaches
+  the Rust core's guarantees too: every access stays bounds-checked, so
+  the result is wrong data or `MDB_CORRUPTED`, never an access outside the
+  map, but formally a value changing under a live Rust reference is
+  undefined behaviour (`os::DataMap` in `rlmdb`). Free-list records that
+  name meta pages or pages past the end are refused; other lock-file
+  damage only yields errors (`rlmdb/tests/robust_lockfile.rs`).
 * Another process writing an `MDB_NOLOCK` environment while this one reads
   or writes it: `MDB_NOLOCK` drops every cross-process lock, and `lmdb.h`
   leaves keeping processes apart to the caller. This process's read
