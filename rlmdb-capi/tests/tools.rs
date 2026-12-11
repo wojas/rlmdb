@@ -1,10 +1,10 @@
 //! Test 1: the unchanged C tools `mdb_stat` and `mdb_dump`, linked against
 //! the Rust `librlmdb.a`, print byte for byte what the same tools linked
-//! against the C library print, on databases written by C programs
+//! against the C library print. The databases are written by C programs
 //! (`mtest`..`mtest5`, `mdb_load`, `tests/c/fixture.c`).
 //!
-//! Compared per invocation: exit status, stdout and stderr (both programs
-//! run with the same `argv[0]`).
+//! Each invocation is compared in exit status, stdout and stderr. Both
+//! programs run with the same `argv[0]`.
 
 mod common;
 
@@ -195,7 +195,7 @@ fn missing_environment() {
     let path = missing.to_str().unwrap();
     compare("mdb_stat", &["-e", path]);
     compare("mdb_dump", &[path]);
-    // An existing directory without a database (read-only opens need
-    // data.mdb).
+    // An existing directory without a database. Read-only opens need
+    // data.mdb.
     compare("mdb_stat", &[dir.to_str().unwrap()]);
 }

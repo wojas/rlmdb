@@ -1,22 +1,30 @@
 //! Test 3: a C program holds read transactions while writers (`mtest` and
 //! `tests/c/fixture.c`) commit into the same environment from other
-//! processes; its snapshots must stay stable through the C API
-//! (`tests/c/capi_snapshot.c`). Every combination runs: the reader linked
-//! against the C library (the oracle) or the Rust library, the writers
-//! linked against the C library or the Rust library.
+//! processes. Its snapshots must stay stable through the C API
+//! (`tests/c/capi_snapshot.c`).
 //!
-//! Determinism: `mtest` is the fixed-seed build (`tests/c/mtest_shim.h`),
-//! so every run writes the same data, and every run works in its own
-//! directory (see `common`). An earlier version used the time-seeded
-//! `mtest` and fixed directories under the shared target directory; two
-//! test runs at once (another `cargo test`, or `scripts/linux-test.sh`
-//! from another worktree, which mounts the same `target` volume) then
-//! deleted and rewrote each other's environments, and all four tests
-//! failed together.
+//! Every combination runs: the reader linked against the C library (the
+//! oracle) or the Rust library, the writers linked against the C library
+//! or the Rust library.
 //!
-//! (The second writer is not `mtest2`: while the reader pins snapshot 0 no
-//! freed page can be reused, and `mtest2`'s hundreds of small transactions
-//! overflow its fixed 10 MiB map with 16 KiB pages, in C as in Rust.)
+//! # Determinism
+//!
+//! `mtest` is the fixed-seed build (`tests/c/mtest_shim.h`), so every run
+//! writes the same data. Every run works in its own directory (see
+//! `common`).
+//!
+//! Both matter. With the time-seeded `mtest` and fixed directories under
+//! the shared target directory, two test runs at once delete and rewrite
+//! the environments of each other, and all four tests fail together. Two
+//! runs at once are another `cargo test`, or `scripts/linux-test.sh` from
+//! another worktree, which mounts the same `target` volume.
+//!
+//! # The second writer
+//!
+//! The second writer is not `mtest2`. While the reader pins snapshot 0 no
+//! freed page can be reused. The hundreds of small transactions of
+//! `mtest2` then overflow its fixed 10 MiB map with 16 KiB pages, in C as
+//! in Rust.
 
 mod common;
 
@@ -149,8 +157,8 @@ fn snapshot_stability(lib: Lib, writers: Lib) {
     let ours = std::fs::read_to_string(&dump).unwrap();
     assert_eq!(ours.lines().collect::<Vec<_>>(), c_dump(&env));
 
-    // Another writer rewrites the main DB's pages (copy on write); the
-    // reader verifies T0 and T1 byte for byte, then renews T1 onto the
+    // Another writer rewrites the pages of the main DB (copy on write).
+    // The reader verifies T0 and T1 byte for byte, then renews T1 onto the
     // latest snapshot.
     make_fixture_with(writers, &env);
     reader.step();

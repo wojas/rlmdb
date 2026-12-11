@@ -2,24 +2,34 @@
  *
  *   capi_2pc <scratch-dir> <format: 0.9|1.0>
  *
- * Built three times, as capi_v10.c: against C LMDB 1.0 with its lmdb.h
- * (the oracle), against rlmdb's LMDB 1.0 stub with the same header
- * (-DLMDB_RUST) and against librlmdb with rlmdb's lmdb.h and rlmdb.h
- * (-DLMDB_RUST), which runs it on 1.0 environments (rlmdb_env_set_format)
- * and on 0.9 ones (C 0.9 has no two-phase commit; rlmdb's works on both).
+ * Built three times, as capi_v10.c:
+ *
+ * - against C LMDB 1.0 with its lmdb.h, the oracle,
+ * - against the LMDB 1.0 stub of rlmdb with the same header
+ *   (-DLMDB_RUST),
+ * - against librlmdb with the lmdb.h of rlmdb and rlmdb.h (-DLMDB_RUST).
+ *   That build runs on 1.0 environments (rlmdb_env_set_format) and on
+ *   0.9 ones. C 0.9 has no two-phase commit, and that of rlmdb works on
+ *   both.
  *
  * Every build prints the same trace ("T ..." lines): return codes of
  * every call on a prepared transaction, what readers and the next writer
- * see, the rollback's results. RUST_ONLY() marks what C 1.0 cannot run:
- * where it crashes (NULL handles, a cursor it freed at the prepare),
- * frees memory it does not own (mdb_txn_commit and mdb_txn_abort after a
- * prepare that ended the transaction, KNOWN_C_BUGS.md row 61) or breaks
- * the environment (a rollback C allows but should not, rows 62 and 63).
+ * see, the results of the rollback.
  *
- * The environments are left in <scratch>/<name>; after the prepare of
+ * RUST_ONLY() marks what C 1.0 cannot run:
+ *
+ * - where it crashes: NULL handles, a cursor that it freed at the
+ *   prepare,
+ * - where it frees memory that it does not own: mdb_txn_commit and
+ *   mdb_txn_abort after a prepare that ended the transaction
+ *   (KNOWN_C_BUGS.md row 61),
+ * - where it breaks the environment: a rollback that C allows but should
+ *   not (rows 62 and 63).
+ *
+ * The environments are left in <scratch>/<name>. After the prepare of
  * "commit" and of "abort", the data file is copied to prepared.mdb in
- * the same directory (the file between the two phases), and the test
- * compares them with the oracle's byte for byte.
+ * the same directory. That is the file between the two phases. The test
+ * compares them with those of the oracle byte for byte.
  *
  * Prints "capi_2pc: N checks, F failures" and exits 1 on failures.
  */
@@ -74,8 +84,8 @@ static void env_path(char *path, size_t size, const char *name)
 	mkdir(path, 0775);
 }
 
-/* A new environment handle of the format asked for: the 1.0 libraries
- * create 1.0 environments, librlmdb is told which. */
+/* A new environment handle of the format asked for. The 1.0 libraries
+ * create 1.0 environments, and librlmdb is told which. */
 static MDB_env *create_env(void)
 {
 	MDB_env *env;
@@ -104,8 +114,8 @@ static void put(MDB_txn *txn, MDB_dbi dbi, const char *k, const char *d)
 	OK(mdb_put(txn, dbi, &key, &data, 0));
 }
 
-/* Commits a transaction putting k (in a fresh write transaction);
- * returns its id. */
+/* Commits a transaction that puts k, in a fresh write transaction.
+ * Returns its id. */
 static size_t commit_put(MDB_env *env, const char *k, const char *d)
 {
 	MDB_txn *txn;
@@ -119,8 +129,8 @@ static size_t commit_put(MDB_env *env, const char *k, const char *d)
 	return id;
 }
 
-/* The value of k in a new read transaction, "-" if there is none (in
- * one of four buffers, so that a trace line can show several). */
+/* The value of k in a new read transaction, or "-" if there is none. It
+ * is in one of four buffers, so that a trace line can show several. */
 static const char *value(MDB_env *env, const char *k)
 {
 	static char bufs[4][64];
@@ -247,8 +257,8 @@ static void test_prepare_commit(void)
 		MDB_val a = sv("a"), b = sv("b");
 		T("cmp: %d", mdb_cmp(txn, main_dbi, &a, &b) < 0);
 		T("dcmp: %d", mdb_dcmp(txn, other, &a, &b) < 0);
-		/* mdb_set_dupsort sets the handle's function (the database
-		 * is not used again). */
+		/* mdb_set_dupsort sets the function of the handle. The
+		 * database is not used again. */
 		TRC("set_dupsort", mdb_set_dupsort(txn, other, cmp_rev));
 		T("dcmp after set_dupsort: %d", mdb_dcmp(txn, other, &a, &b) > 0);
 	}
@@ -257,8 +267,8 @@ static void test_prepare_commit(void)
 	T("txn_flags: %#x", flags);
 	T("txn_env: %d", mdb_txn_env(txn) == env);
 	TRC("set_mapsize", mdb_env_set_mapsize(env, 16u << 20));
-	/* The cursors were closed (C freed them; rlmdb's are detached and
-	 * mdb_cursor_close frees them). */
+	/* The cursors were closed. C freed them. Those of rlmdb are
+	 * detached, and mdb_cursor_close frees them. */
 	RUST_ONLY(RC(mdb_cursor_get(cur, &out, &data, MDB_NEXT), EINVAL));
 	RUST_ONLY(RC(mdb_cursor_put(cur, &key, &data, 0), EINVAL));
 	RUST_ONLY(RC(mdb_cursor_del(cur, 0), EINVAL));
@@ -266,7 +276,7 @@ static void test_prepare_commit(void)
 	RUST_ONLY(CHECK(mdb_cursor_txn(cur) == txn));
 	RUST_ONLY(RC(mdb_cursor_renew(reader, cur), EINVAL));
 	RUST_ONLY(mdb_cursor_close(cur));
-	/* (cur2 is freed with the transaction.) */
+	/* cur2 is freed with the transaction. */
 	(void)cur2;
 
 	/* Readers see the snapshot before. */
@@ -337,7 +347,7 @@ static void test_prepare_abort(void)
 	TRC("child: commit", mdb_txn_commit(txn));
 	T("child: %s", value(env, "child"));
 
-	/* A nested transaction is committed into its parent (and freed). */
+	/* A nested transaction is committed into its parent, and freed. */
 	OK(mdb_txn_begin(env, NULL, 0, &txn));
 	OK(mdb_txn_begin(env, txn, 0, &child));
 	put(child, dbi, "nested", "5");
@@ -350,7 +360,7 @@ static void test_prepare_abort(void)
 	TRC("nested: commit", mdb_txn_commit(txn));
 	T("nested: %s", value(env, "nested"));
 
-	/* A read-only transaction is committed (and freed), also a reset
+	/* A read-only transaction is committed and freed, also a reset
 	 * one. */
 	OK(mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
 	TRC("read-only: prepare", mdb_txn_prepare(txn));
@@ -384,7 +394,7 @@ static void test_prepare_ends(void)
 	TRC("empty: dbi_open", mdb_dbi_open(txn, NULL, 0, &dbi));
 	TRC("empty: begin child", mdb_txn_begin(env, txn, 0, &child));
 	/* C reuses the same transaction for the next writer, and commit and
-	 * abort of the ended one free it (row 61): only rlmdb goes on. */
+	 * abort of the ended one free it (row 61). So only rlmdb goes on. */
 	RUST_ONLY(RC(mdb_txn_prepare(txn), MDB_BAD_TXN));
 	RUST_ONLY(OK(mdb_txn_begin(env, NULL, 0, &txn2)));
 	RUST_ONLY(put(txn2, dbi, "meanwhile", "2"));
@@ -417,7 +427,7 @@ static void test_prepare_ends(void)
 	commit_put(env, "b", "2");
 	T("failed: a %s, b %s", value(env, "a"), value(env, "b"));
 
-	/* Ended by the prepare, then aborted (rlmdb frees the handle). */
+	/* Ended by the prepare, then aborted. rlmdb frees the handle. */
 	RUST_ONLY(OK(mdb_txn_begin(env, NULL, 0, &txn)));
 	RUST_ONLY(OK(mdb_txn_prepare(txn)));
 	RUST_ONLY(mdb_txn_abort(txn));
@@ -527,8 +537,8 @@ static void test_rollback(void)
 	T("nometasync: a %s", value(env, "a"));
 	mdb_env_close(env);
 
-	/* A read-only environment: rlmdb refuses (C fails the write with
-	 * EBADF and is unusable afterwards). */
+	/* A read-only environment: rlmdb refuses. C fails the write with
+	 * EBADF and is unusable afterwards. */
 	RUST_ONLY({
 		char path[1200];
 		env_path(path, sizeof(path), "rollback-first");

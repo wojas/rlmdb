@@ -2,17 +2,20 @@
  *
  *   capi_write <scratch-dir>
  *
- * Companion of capi_read.c, built the same way: against the C library (the
- * oracle: every expectation below must hold for C LMDB 0.9.37) and against
- * the Rust library with -DLMDB_RUST. GAP() marks C behaviour the Rust
- * implementation does not have yet; DEVIATION() marks a documented,
- * deliberate difference (KNOWN_C_BUGS.md): the Rust build checks the
- * Rust behaviour, the C build skips the call (C would corrupt something).
+ * Companion of capi_read.c, built the same way: against the C library
+ * and against the Rust library with -DLMDB_RUST. The C library is the
+ * oracle: every expectation below must hold for C LMDB 0.9.37.
+ *
+ * - GAP() marks C behaviour that the Rust implementation does not have.
+ * - DEVIATION() marks a documented, deliberate difference
+ *   (KNOWN_C_BUGS.md). The Rust build checks the Rust behaviour. The C
+ *   build skips the call, because C would corrupt something.
  *
  * Besides the checks, the program prints a trace ("T ..." lines) of what
  * it observes: statistics, counts, keys and values. The test driver
- * requires the C and Rust traces to be identical, which catches
- * differences no check spells out (page counts, tree depths, ...).
+ * requires the C and Rust traces to be identical. That catches
+ * differences that no check spells out, such as page counts and tree
+ * depths.
  *
  * Prints "capi_write: N checks, F failures" and exits 1 on failures.
  */
@@ -95,8 +98,8 @@ static MDB_val bv(void *p, size_t n)
 	return v;
 }
 
-/* A fresh environment in <scratch>/<name> (MDB_NOTLS: the tests hold
- * several read transactions in one thread). */
+/* A fresh environment in <scratch>/<name>. It has MDB_NOTLS, because the
+ * tests hold several read transactions in one thread. */
 static MDB_env *new_env(const char *name, size_t mapsize, MDB_dbi maxdbs, unsigned flags)
 {
 	MDB_env *env;
@@ -672,11 +675,12 @@ static void test_cursors(void)
 	CHECK(veq(k, "sentinel") && veq(d, "c1"));	/* key untouched (C) */
 	trace_all("dups after MDB_CURRENT", txn, dups);
 	trace_stat("dups on a sub-page", txn, dups);
-	/* MDB_CURRENT replacing a key's only item by one of the maximum size
-	 * under a key of the maximum size: at 0.9's page sizes (the OS page
-	 * size) it fits a node, so C and Rust replace it in place. (Where it
-	 * does not, with pages of 2 KiB, C stores it on overflow pages and
-	 * rlmdb deletes and inserts: KNOWN_C_BUGS.md row 38.) */
+	/* MDB_CURRENT replacing the only item of a key by one of the maximum
+	 * size, under a key of the maximum size. At the page sizes of 0.9
+	 * (the OS page size) it fits a node, so C and Rust replace it in
+	 * place. Where it does not, with pages of 2 KiB, C stores it on
+	 * overflow pages and rlmdb deletes and inserts (KNOWN_C_BUGS.md
+	 * row 38). */
 	{
 		char kmax[511], dmax[511];
 		memset(kmax, 'K', sizeof(kmax));
@@ -796,10 +800,11 @@ static void test_cursors(void)
 /* ---------------------------------------------------------------------- */
 
 /* MDB_DUPFIXED items of 1, 2 and 3 bytes. A P_LEAF2 (sub-)page counts its
- * items in mp_lower/mp_upper, mp_upper dropping by ksize - sizeof(indx_t)
- * per item: unsigned in mdb_node_add, so for 1-byte items mp_upper grows
- * past the end of the page. The Rust library refused such an insert with
- * MDB_PAGE_FULL; the 2- and 3-byte databases guard the neighbours. */
+ * items in mp_lower/mp_upper. mp_upper drops by ksize - sizeof(indx_t)
+ * per item. That is unsigned in mdb_node_add, so for 1-byte items
+ * mp_upper grows past the end of the page. Such an insert must not be
+ * refused with MDB_PAGE_FULL. The 2- and 3-byte databases guard the
+ * neighbours. */
 static void test_dupfixed_small(void)
 {
 	MDB_env *env = new_env("small", 1UL << 22, 8, 0);
@@ -816,8 +821,8 @@ static void test_dupfixed_small(void)
 	for (size = 1; size <= 3; size++) {
 		snprintf(name, sizeof(name), "fixed%zu", size);
 		OK(mdb_dbi_open(txn, name, MDB_CREATE | MDB_DUPSORT | MDB_DUPFIXED, &db));
-		/* "a": 200 single puts in a scrambled order (167 is odd, so
-		 * i * 167 mod 256 visits every byte once) */
+		/* "a": 200 single puts in a scrambled order. 167 is odd, so
+		 * i * 167 mod 256 visits every byte once. */
 		k = sv("a");
 		memset(v, 'x', sizeof(v));
 		for (i = 0; i < 200; i++) {
@@ -893,14 +898,16 @@ static void test_dupfixed_small(void)
 
 /* ---------------------------------------------------------------------- */
 
-/* mdb_cursor_count of a cursor on a key after another cursor (or mdb_put)
- * put duplicates of that key: converting a single item, into a sub-page,
- * growing it, promoting it to a sub-DB, into a sub-DB, splitting its leaf;
- * before and after the cursor's item. C's count is the one before the put
- * (its cursor keeps a stale copy of the duplicates' record,
- * KNOWN_C_BUGS.md row 14): one short where the node was rewritten, short by
- * every added item in a sub-DB. rlmdb's is right. The positions are C's
- * (traced). */
+/* mdb_cursor_count of a cursor on a key after another cursor, or mdb_put,
+ * put duplicates of that key. The puts cover: converting a single item,
+ * into a sub-page, growing it, promoting it to a sub-DB, into a sub-DB,
+ * splitting its leaf, and before and after the item of the cursor.
+ *
+ * The count of C is the one before the put, because its cursor keeps a
+ * stale copy of the record of the duplicates (KNOWN_C_BUGS.md row 14).
+ * It is one short where the node was rewritten, and short by every added
+ * item in a sub-DB. That of rlmdb is right. The positions are those of
+ * C (traced). */
 
 static MDB_val be32(unsigned char *b, unsigned v)
 {
@@ -926,10 +933,11 @@ static size_t leaf_pages(MDB_txn *txn, MDB_dbi dbi)
 	return st.ms_leaf_pages;
 }
 
-/* A new database of `flags` named `name` with keys "a" and "z" around "k".
- * Puts items 10, 20, ... under "k" until n are there, or (n == 0) until a
- * put adds a leaf page for the (from-1)-th time (the first time: "k" moves
- * to a sub-DB; then its leaf splits); returns that put's number. */
+/* A new database of `flags` named `name` with keys "a" and "z" around
+ * "k". Puts items 10, 20, ... under "k" until n are there. With n == 0
+ * it puts until a put adds a leaf page for the (from-1)-th time. The
+ * first time "k" moves to a sub-DB, then its leaf splits. Returns the
+ * number of that put. */
 static unsigned fill_k(MDB_txn *txn, const char *name, unsigned flags, unsigned n,
 	int from, MDB_dbi *dbp)
 {
@@ -955,8 +963,9 @@ static unsigned fill_k(MDB_txn *txn, const char *name, unsigned flags, unsigned 
 	return n;
 }
 
-/* Cursor A on item `on` of "k" (items 10 ... 10n), then `how`: 0 another
- * cursor puts `v`, 1 mdb_put puts it, 2 MDB_MULTIPLE puts v, v+1, v+2. */
+/* Cursor A on item `on` of "k" (items 10 ... 10n), then `how`: with 0
+ * another cursor puts `v`, with 1 mdb_put puts it, with 2 MDB_MULTIPLE
+ * puts v, v+1, v+2. */
 static void count_case(MDB_txn *txn, const char *what, unsigned flags, int how,
 	unsigned n, unsigned on, unsigned v)
 {
@@ -1052,19 +1061,26 @@ static void test_count_after_other_put(void)
 
 /* ---------------------------------------------------------------------- */
 
-/* Moves after a failed exact search (KNOWN_C_BUGS.md row 59). Cursor A's
- * MDB_SET of "b" leaves it on the node of "k" (between "a" and "z") with
- * its sub-cursor reset; MDB_NEXT or MDB_PREV then enters the duplicates of
- * "k". C enters them with what the sub-cursor last held: a record from
- * before another cursor added items to "k" (the count is short; after the
- * sub-DB's root split the walk sees only the old root; where the put moved
- * a sub-page C reads the main leaf as its root and crashes), another key's
- * record ("m", whose items C walks under the key "k"), none (a new cursor,
- * row 6: C asserts), or a C_DEL mark left by a delete ("b" deleted under
- * the cursor, row 29: C's MDB_NEXT returns the first item twice). rlmdb
- * sets the sub-cursor up from the node. The cases C survives run against
- * both libraries (C's results written in the checks), the others against
- * rlmdb only. */
+/* Moves after a failed exact search (KNOWN_C_BUGS.md row 59).
+ *
+ * The MDB_SET of "b" of cursor A leaves it on the node of "k" (between
+ * "a" and "z") with its sub-cursor reset. MDB_NEXT or MDB_PREV then
+ * enters the duplicates of "k". C enters them with what the sub-cursor
+ * last held:
+ *
+ * - a record from before another cursor added items to "k". The count is
+ *   short. After the root of the sub-DB split, the walk sees only the
+ *   old root. Where the put moved a sub-page, C reads the main leaf as
+ *   its root and crashes.
+ * - the record of another key, "m". C walks the items of "m" under the
+ *   key "k".
+ * - none, for a new cursor (row 6). C asserts.
+ * - a C_DEL mark left by a delete: "b" was deleted under the cursor
+ *   (row 29). The MDB_NEXT of C returns the first item twice.
+ *
+ * rlmdb sets the sub-cursor up from the node. The cases that C survives
+ * run against both libraries, with the results of C written in the
+ * checks. The others run against rlmdb only. */
 
 enum { ON_K, ON_M, FRESH, DELETED };
 
@@ -1084,12 +1100,18 @@ struct miss {
 
 #define TRY(expr) do { int rc_ = (expr); if (rc_) return rc_; } while (0)
 
-/* A new database with "a" and "z" (item 1) and "k" (items 10 ... 10n),
- * "m" with nm items of 8 bytes (ON_M) or "b" (DELETED); A positioned as
- * `before` says, then the failed MDB_SET; another cursor adds the items 5,
- * 15, ... (`add` of them, with MDB_MULTIPLE if `multiple`); then `op` and
- * the same move while on "k". No checks of its own (the cases C crashes
- * on run in DEVIATION()): 0, or the error of a step before the move. */
+/* One case. It makes a new database with "a" and "z" (item 1) and "k"
+ * (items 10 ... 10n). It also has "m" with nm items of 8 bytes (ON_M),
+ * or "b" (DELETED).
+ *
+ * 1. A is positioned as `before` says.
+ * 2. The MDB_SET fails.
+ * 3. Another cursor adds the items 5, 15, ... There are `add` of them,
+ *    put with MDB_MULTIPLE if `multiple`.
+ * 4. `op` runs, and then the same move while on "k".
+ *
+ * It has no checks of its own, because the cases that C crashes on run
+ * in DEVIATION(). Returns 0, or the error of a step before the move. */
 static int miss_case(MDB_txn *txn, unsigned flags, unsigned n, int before, unsigned nm,
 	unsigned add, int multiple, MDB_cursor_op op, struct miss *r)
 {
@@ -1235,9 +1257,9 @@ static void miss_both(MDB_txn *txn, const char *what, unsigned flags, unsigned n
 }
 
 #ifdef LMDB_RUST
-/* A case C crashes on, asserts in or answers with garbage, against rlmdb:
- * 0, or the step that is wrong. No checks of its own, as DEVIATION()
- * counts one. */
+/* A case that C crashes on, asserts in or answers with garbage, run
+ * against rlmdb. Returns 0, or the step that is wrong. It has no checks
+ * of its own, because DEVIATION() counts one. */
 static int miss_rust(MDB_txn *txn, unsigned flags, unsigned n, int before, unsigned add,
 	int multiple, MDB_cursor_op op)
 {
@@ -1409,11 +1431,12 @@ static void test_comparators(void)
 
 /* mdb_set_compare and mdb_set_dupsort after cursors were opened on the
  * handles, in a read and in a write transaction of a freshly opened
- * environment (so the handles start with the default orders). C's cursor
- * finds the key order and the order of a key's single data item through
- * the handle and uses the new ones at once; the order of a key's
- * duplicates is copied into the cursor when it is opened
- * (mdb_xcursor_init0) and stays. */
+ * environment. So the handles start with the default orders.
+ *
+ * The cursor of C finds the key order and the order of the single data
+ * item of a key through the handle, and uses the new ones at once. The
+ * order of the duplicates of a key is copied into the cursor when it is
+ * opened (mdb_xcursor_init0) and stays. */
 static void test_comparator_after_cursor_open(void)
 {
 	MDB_env *env;
@@ -1490,10 +1513,11 @@ static void test_comparator_after_cursor_open(void)
 }
 
 /* mdb_set_compare (dup 0) or mdb_set_dupsort (dup 1) on the handle of a
- * database whose creation is then aborted, by the creating transaction or
- * (nested 1) by the child that created it. The database created next gets
- * the same handle and, with default flags, the default order: in mdb_cmp
- * or mdb_dcmp and in what it stores. */
+ * database whose creation is then aborted. The abort is that of the
+ * creating transaction, or with nested 1 that of the child that created
+ * it. The database created next gets the same handle. With default flags
+ * it has the default order, in mdb_cmp or mdb_dcmp and in what it
+ * stores. */
 static void comparator_reuse(int dup, int nested)
 {
 	MDB_env *env;
@@ -1548,13 +1572,15 @@ static void comparator_reuse(int dup, int nested)
 }
 
 #ifdef LMDB_RUST
-/* KNOWN_C_BUGS.md row 20: the abort of a child that deleted a database with
- * mdb_drop(del = 1) reopens the handle for the parent, and with it the
- * comparison function installed on it (mdb_set_compare, dup 0, or
- * mdb_set_dupsort, dup 1): mdb_cmp/mdb_dcmp and what the parent reads and
- * writes keep the database's order, also after the commit. (C closes the
- * handle for good.) Returns 0, or the step that failed; it has no checks
- * of its own, as DEVIATION() counts one. */
+/* KNOWN_C_BUGS.md row 20: the abort of a child that deleted a database
+ * with mdb_drop(del = 1) reopens the handle for the parent. With it comes
+ * the comparison function installed on it (mdb_set_compare, dup 0, or
+ * mdb_set_dupsort, dup 1). mdb_cmp/mdb_dcmp and what the parent reads and
+ * writes keep the order of the database, also after the commit. C closes
+ * the handle for good.
+ *
+ * Returns 0, or the step that failed. It has no checks of its own,
+ * because DEVIATION() counts one. */
 static int nested_drop_keeps_comparator(int dup)
 {
 	MDB_env *env;
@@ -1698,8 +1724,8 @@ static void *second_writer(void *arg)
 	return NULL;
 }
 
-/* The writer lock serialises write transactions of different threads; each
- * one ends on the thread that began it. */
+/* The writer lock serialises write transactions of different threads.
+ * Each one ends on the thread that began it. */
 static void test_threads(void)
 {
 	MDB_env *env = new_env("threads", 1UL << 22, 4, 0);

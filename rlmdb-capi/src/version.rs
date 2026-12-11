@@ -1,14 +1,17 @@
-//! Version information and error messages: `mdb_version` and
-//! `mdb_strerror` (`lmdb.h` sections "Version Macros" and "Return Codes"),
-//! and rlmdb's own `rlmdb_version` and `rlmdb_version_string`
-//! (`include/rlmdb.h`), filled from [`rlmdb::version_info`].
+//! Version information and error messages.
+//!
+//! * `mdb_version` and `mdb_strerror`, from the sections "Version Macros"
+//!   and "Return Codes" of `lmdb.h`.
+//! * rlmdb's own `rlmdb_version` and `rlmdb_version_string`
+//!   (`include/rlmdb.h`), filled from [`rlmdb::version_info`].
 //!
 //! `mdb_version`, `rlmdb_version` and `rlmdb_version_string` report the
-//! version of the library they are in ([`Profile`]): this module has them
+//! version of the library they are in ([`Profile`]). This module has them
 //! as [`mdb_version_of`], [`rlmdb_version_of`] and
-//! [`rlmdb_version_string_of`], which each artifact exports under the C
+//! [`rlmdb_version_string_of`]. Each artifact exports them under the C
 //! names ([`artifact_symbols!`](crate::artifact_symbols)).
-//! `mdb_strerror` is the same in all of them.
+//!
+//! `mdb_strerror` is the same in all libraries.
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_uint};
@@ -20,8 +23,9 @@ use rlmdb::consts::{
 
 use crate::Profile;
 
-/// `rlmdb_version_info` of `rlmdb.h`: what `rlmdb_version` returns, the
-/// C form of [`rlmdb::VersionInfo`]. Fields are only ever appended.
+/// `rlmdb_version_info` of `rlmdb.h`, the structure that `rlmdb_version`
+/// returns. It is the C form of [`rlmdb::VersionInfo`]. Fields are only
+/// ever appended.
 #[repr(C)]
 #[derive(Debug)]
 pub struct rlmdb_version_info {
@@ -33,14 +37,14 @@ pub struct rlmdb_version_info {
     pub rlmdb_minor: c_int,
     /// The rlmdb version: patch.
     pub rlmdb_patch: c_int,
-    /// What `mdb_version` reports: major (`librlmdb`: rlmdb's; 0 in the
-    /// LMDB 0.9 stub, 1 in the 1.0 stub).
+    /// What `mdb_version` reports: major. In `librlmdb` this is rlmdb's.
+    /// It is 0 in the LMDB 0.9 stub and 1 in the 1.0 stub.
     pub lmdb_major: c_int,
-    /// What `mdb_version` reports: minor (`librlmdb`: rlmdb's; 9 in the
-    /// LMDB 0.9 stub, 0 in the 1.0 stub).
+    /// What `mdb_version` reports: minor. In `librlmdb` this is rlmdb's.
+    /// It is 9 in the LMDB 0.9 stub and 0 in the 1.0 stub.
     pub lmdb_minor: c_int,
-    /// What `mdb_version` reports: patch (`librlmdb`: rlmdb's; 85 in the
-    /// stubs).
+    /// What `mdb_version` reports: patch. In `librlmdb` this is rlmdb's.
+    /// It is 85 in the stubs.
     pub lmdb_patch: c_int,
     /// The C LMDB release the 0.9 format and API match: major.
     pub v09_major: c_int,
@@ -74,12 +78,14 @@ pub fn version_info(profile: Profile) -> rlmdb::VersionInfo {
     v
 }
 
-/// The string `mdb_version` of `profile` returns: in `librlmdb` the line
-/// of `rlmdb_version_string` (the [`Display`](std::fmt::Display) form of
-/// [`version_info`]), which names rlmdb and its version first; in a stub
-/// LMDB's form, `"LMDB 0.9.85: (rlmdb <version>)"`
-/// ([`rlmdb::VersionInfo::mdb_version_string`]), which programs built for C
-/// LMDB print as they print C's.
+/// The string that `mdb_version` of `profile` returns.
+///
+/// * In `librlmdb`: the line of `rlmdb_version_string`, which names rlmdb
+///   and its version first. It is the [`Display`](std::fmt::Display) form
+///   of [`version_info`].
+/// * In a stub: LMDB's form, `"LMDB 0.9.85: (rlmdb <version>)"`
+///   ([`rlmdb::VersionInfo::mdb_version_string`]). Programs built for C
+///   LMDB print it as they print C's.
 pub fn mdb_version_string(profile: Profile) -> String {
     let v = version_info(profile);
     match profile {
@@ -120,13 +126,19 @@ fn c_version(profile: Profile) -> &'static CVersion {
 /// `mdb_version` of the library of `profile`: return the LMDB library
 /// version information.
 ///
-/// Stores the profile's version ([`Profile::lmdb_version`]: rlmdb's own in
-/// `librlmdb`, 0, 9, 85 in the LMDB 0.9 stub, 1, 0, 85 in the 1.0 stub) in
-/// the non-NULL arguments and returns its string ([`mdb_version_string`]),
-/// a static one. A program links against `librlmdb` explicitly, so it is
-/// told which rlmdb it runs on; the stubs stand in for a C release, and
-/// their patch level 85, above every C release, tells rlmdb apart from C
-/// LMDB while the major and minor numbers stay those of the series.
+/// Stores the profile's version in the non-NULL arguments
+/// ([`Profile::lmdb_version`]):
+///
+/// * rlmdb's own version in `librlmdb`;
+/// * 0, 9, 85 in the LMDB 0.9 stub;
+/// * 1, 0, 85 in the 1.0 stub.
+///
+/// Returns the version as a static string ([`mdb_version_string`]).
+///
+/// A program links against `librlmdb` explicitly, so it is told which
+/// rlmdb it runs on. The stubs stand in for a C release. Their major and
+/// minor numbers stay those of the series. Their patch level 85 is above
+/// that of every C release, which tells rlmdb apart from C LMDB.
 ///
 /// # Safety
 ///
@@ -154,16 +166,20 @@ pub fn rlmdb_version_of(profile: Profile) -> *const rlmdb_version_info {
 }
 
 /// `rlmdb_version_string` (`rlmdb.h`) of the library of `profile`: the
-/// version information as one line, the [`Display`](std::fmt::Display)
-/// form of [`version_info`]; a static string.
+/// version information as one line, in a static string. The line is the
+/// [`Display`](std::fmt::Display) form of [`version_info`].
 pub fn rlmdb_version_string_of(profile: Profile) -> *const c_char {
     c_version(profile).line.as_ptr()
 }
 
-/// The messages of LMDB's own codes as static C strings: those of LMDB 0.9
-/// (`MDB_KEYEXIST..=MDB_BAD_DBI`) and those LMDB 1.0 adds (`MDB_PROBLEM
-/// ..=MDB_ADDR_BUSY`, in LMDB 1.0's `lmdb.h`), with the texts of
-/// [`rlmdb::strerror`], identical to C 0.9's and C 1.0's.
+/// The messages of LMDB's own codes as static C strings.
+///
+/// * Those of LMDB 0.9: `MDB_KEYEXIST..=MDB_BAD_DBI`.
+/// * Those that LMDB 1.0 adds: `MDB_PROBLEM..=MDB_ADDR_BUSY`, from LMDB
+///   1.0's `lmdb.h`.
+///
+/// The texts are those of [`rlmdb::strerror`], which are identical to C
+/// 0.9's and C 1.0's.
 fn lmdb_messages() -> &'static [CString] {
     static MESSAGES: OnceLock<Vec<CString>> = OnceLock::new();
     MESSAGES.get_or_init(|| {
@@ -175,13 +191,16 @@ fn lmdb_messages() -> &'static [CString] {
 
 /// `mdb_strerror`: return a string describing a given error code.
 ///
-/// LMDB's codes map to static strings, LMDB 1.0's codes (its `lmdb.h`)
-/// and rlmdb's own (`RLMDB_UNKNOWN_FEATURE`, `RLMDB_FEATURE_IS_FIXED`,
-/// `rlmdb.h`) included, where C 0.9 says "Invalid error code" (on Windows, where C
-/// asks the system for any other code, the empty string); other positive values
-/// are passed to the C library's `strerror`, as C LMDB does on Unix (on
-/// Windows, as C does there: the C runtime's text for the `errno` values
-/// LMDB returns, the system's message for other codes).
+/// **LMDB's codes** map to static strings. That includes the codes of
+/// LMDB 1.0 (from its `lmdb.h`) and rlmdb's own codes from `rlmdb.h`,
+/// `RLMDB_UNKNOWN_FEATURE` and `RLMDB_FEATURE_IS_FIXED`. For those, C 0.9
+/// says "Invalid error code". On Windows C 0.9 gives the empty string for
+/// them, because C asks the system for every code that is not its own.
+///
+/// **Other positive values** are passed to the C library's `strerror`, as
+/// C LMDB does on Unix. On Windows this function does what C does there:
+/// it returns the C runtime's text for the `errno` values that LMDB
+/// returns, and the system's message for other codes.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_strerror(err: c_int) -> *mut c_char {
     let text: &CStr = if err == 0 {
@@ -257,8 +276,8 @@ mod tests {
         let rlmdb = env!("CARGO_PKG_VERSION");
         for (profile, header) in [(Profile::Lmdb09, LMDB_09_H), (Profile::Lmdb10, LMDB_H)] {
             let ((ma, mi, pa), s) = mdb_version(profile);
-            // The series of the release the stub stands in for, a higher
-            // patch level.
+            // The major and minor numbers are those of the release that
+            // the stub stands in for. The patch level is higher.
             let (hma, hmi, hpa) = header_version(header);
             assert_eq!((ma, mi, pa), (hma, hmi, 85));
             assert!(pa > hpa);
@@ -302,15 +321,16 @@ mod tests {
         };
         assert!(line(Profile::Lmdb09).contains("(mdb_version 0.9.85;"));
         assert!(line(Profile::Lmdb10).contains("(mdb_version 1.0.85;"));
-        // The 0.9 stub's is the Rust crate's (the tools' -V says 0.9.85).
+        // The line of the 0.9 stub is that of the Rust crate. The tools'
+        // -V says 0.9.85 too.
         assert_eq!(line(Profile::Lmdb09), rlmdb::version_info().to_string());
     }
 
     #[test]
     fn shipped_header_is_the_unmodified_lmdb_1_0_header() {
         let c10 = include_str!("../../tests/lmdb-c/1.0/lmdb.h");
-        // Our copy starts with one comment block (written by
-        // scripts/update-c-sources.sh), then the C 1.0 header.
+        // Our copy starts with one comment block, which
+        // scripts/update-c-sources.sh writes. The C 1.0 header follows.
         let (prefix, rest) = LMDB_H.split_once(" */\n").unwrap();
         assert!(prefix.starts_with("/* lmdb.h of the rlmdb libraries"));
         assert!(prefix.contains("scripts/update-c-sources.sh"));
@@ -360,8 +380,9 @@ mod tests {
         assert_eq!(s(MDB_KEYEXIST - 1), invalid);
         assert_eq!(s(-1), invalid);
         assert_eq!(s(libc::ENOENT), "No such file or directory");
-        // What LMDB 1.0's unimplemented functions return (crate::v10); on
-        // Windows not the system's text for 129 (crate::platform).
+        // ENOTSUP is what LMDB 1.0's unimplemented functions return
+        // (crate::v10). On Windows the text is not the system's text for
+        // 129 (crate::platform).
         if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             assert_eq!(s(libc::ENOTSUP), "Operation not supported");
         }

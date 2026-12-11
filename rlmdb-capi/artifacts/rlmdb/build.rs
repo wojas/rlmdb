@@ -1,6 +1,8 @@
-//! Link options of `librlmdb.so` / `librlmdb.dylib`: SONAME
-//! `librlmdb.so`, install name `@rpath/librlmdb.dylib`, `-z nodelete`
-//! (see `../link.rs`).
+//! Link options of `librlmdb.so` and `librlmdb.dylib`. See `../link.rs`.
+//!
+//! * SONAME: `librlmdb.so`.
+//! * Install name: `@rpath/librlmdb.dylib`.
+//! * `-z nodelete`.
 
 include!("../link.rs");
 

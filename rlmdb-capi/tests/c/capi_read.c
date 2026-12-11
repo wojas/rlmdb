@@ -2,12 +2,16 @@
  *
  *   capi_read <fixture-env> <writable-env> <scratch-dir>
  *
- * <fixture-env> and <writable-env> are copies of the environment written by
- * fixture.c. The program is built twice: against the C library (the
- * oracle: every expectation below must hold for C LMDB 0.9.37) and against
- * the Rust library with -DLMDB_RUST. GAP() marks C behaviour the Rust
- * implementation does not have yet; in the Rust build it reports the gap,
- * and fails if the gap has closed (so the list stays accurate).
+ * <fixture-env> and <writable-env> are copies of the environment written
+ * by fixture.c.
+ *
+ * The program is built twice: against the C library and against the Rust
+ * library with -DLMDB_RUST. The C library is the oracle: every
+ * expectation below must hold for C LMDB 0.9.37.
+ *
+ * GAP() marks C behaviour that the Rust implementation does not have. In
+ * the Rust build it reports the gap, and fails if the gap has closed, so
+ * that the list stays accurate.
  *
  * Two more macros mark where the two builds differ on purpose:
  *
@@ -119,9 +123,10 @@ static void test_version(void)
 	int ma = -1, mi = -1, pa = -1;
 	char *s = mdb_version(&ma, &mi, &pa), e[256];
 
-	/* Both builds use the 0.9.37 lmdb.h. C reports the header's version at
-	 * run time; librlmdb reports rlmdb's (DETAILS.md, "Differences from C
-	 * LMDB 0.9.37"), which capi_version.c checks in detail. */
+	/* Both builds use the 0.9.37 lmdb.h. C reports the version of the
+	 * header at run time. librlmdb reports that of rlmdb (DETAILS.md,
+	 * "Differences from C LMDB 0.9.37"), which capi_version.c checks in
+	 * detail. */
 	CHECK(MDB_VERSION_FULL == MDB_VERINT(0, 9, 37));
 #ifdef LMDB_RUST
 	{
@@ -225,7 +230,7 @@ static void test_unopened_env(const char *scratch)
 	mdb_env_close(env);
 	mdb_env_close(NULL);
 
-	/* Failed opens; after a failure only mdb_env_close is allowed. */
+	/* Failed opens. After a failure only mdb_env_close is allowed. */
 	OK(mdb_env_create(&env));
 	RC(mdb_env_open(env, scratch, 0x02, 0664), EINVAL);
 	mdb_env_close(env);
@@ -322,9 +327,10 @@ static void test_reads(MDB_env *env, const char *path)
 	OK(mdb_env_set_flags(env, MDB_NOMETASYNC, 0));
 	RC(mdb_env_set_flags(env, MDB_NOTLS, 1), EINVAL);
 
-	/* --- handles used by the other transactions: opened (and comparators
-	 * installed) in a read transaction that commits, the order lmdb.h
-	 * documents; C publishes such handles only at commit --- */
+	/* --- handles used by the other transactions. They are opened, and
+	 * the comparators installed, in a read transaction that commits. That
+	 * is the order that lmdb.h documents: C publishes such handles only at
+	 * commit --- */
 	OK(mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
 	OK(mdb_dbi_open(txn, "plain", 0, &plain));
 	OK(mdb_dbi_open(txn, "dups", 0, &dups));

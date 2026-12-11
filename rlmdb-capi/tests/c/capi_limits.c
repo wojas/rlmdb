@@ -1,11 +1,11 @@
-/* Checks the limits the Rust library has where C LMDB has none (there is
- * no C build: C accepts what is refused here; KNOWN_C_BUGS.md):
+/* Checks the limits that the Rust library has where C LMDB has none.
+ * There is no C build: C accepts what is refused here (KNOWN_C_BUGS.md).
  *
  *   capi_limits <env-dir>
  *
  * - mdb_env_set_maxdbs beyond MAX_DBS_LIMIT (1 << 20) is EINVAL (row 54).
  * - mdb_env_set_maxreaders beyond MAX_READERS_LIMIT (1 << 20) is EINVAL
- *   (row 60); 0 is EINVAL as in C.
+ *   (row 60). 0 is EINVAL as in C.
  *
  * Prints "capi_limits: N checks, F failures" and exits 1 on failures.
  */

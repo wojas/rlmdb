@@ -20,8 +20,8 @@ time_t mtest_time(time_t *t)
 
 static int seeded;
 
-/* srand(): the seeding call of this libc (OpenBSD's srand() ignores its
- * argument). */
+/* srand(): the seeding call of this libc. The srand() of OpenBSD ignores
+ * its argument. */
 void mtest_srand(unsigned seed)
 {
 	seeded = 1;
@@ -32,8 +32,8 @@ void mtest_srand(unsigned seed)
 #endif
 }
 
-/* rand(), seeded with the test seed first if the program did not seed
- * it (mtest4), so that every libc gives the same sequence twice. */
+/* rand(). It is seeded with the test seed first if the program did not
+ * seed it (mtest4), so that every libc gives the same sequence twice. */
 int mtest_rand(void)
 {
 	if (!seeded)

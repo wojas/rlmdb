@@ -1,23 +1,27 @@
-//! Building C programs for the tests, against either library:
+//! Building C programs for the tests, against either library.
 //!
-//! * [`Lib::C`]: the C LMDB 0.9.37 sources in `tests/lmdb-c/0.9`, compiled
-//!   here into `liblmdbc.a` (the oracle);
-//! * [`Lib::Rust`]: `librlmdb.a`, built by cargo from the `librlmdb`
-//!   package (`artifacts/rlmdb`), with the vendored LMDB 0.9 `lmdb.h`
-//!   (`tests/lmdb-c/0.9`) and `rlmdb.h`: a program written for LMDB 0.9 on
-//!   librlmdb, the counterpart of [`Lib::C`];
-//! * [`Lib::RustApi`]: `librlmdb.a` with its own headers alone
-//!   (`include`: LMDB 1.0's `lmdb.h` and `rlmdb.h`), as a program written
-//!   for librlmdb's API is built;
-//! * [`Lib::C10`]: the C LMDB 1.0 sources in `tests/lmdb-c/1.0`, compiled
-//!   into `liblmdbc10.a` (the 1.0 oracle), with 1.0's `lmdb.h`;
-//! * [`Lib::Rust10`]: the LMDB 1.0 stub `liblmdb10.a` (`artifacts/lmdb10`)
-//!   with `include` (whose `lmdb.h` is 1.0's), as a program built for C
-//!   LMDB 1.0 uses it.
+//! # The libraries
 //!
-//! An upstream program includes the `lmdb.h` next to it (`#include "..."`
-//! looks in the source's directory first), which for the 1.0 builds is
-//! byte for byte the one in `include` (`src/version.rs` checks it).
+//! * [`Lib::C`] is the C LMDB 0.9.37 sources in `tests/lmdb-c/0.9`,
+//!   compiled here into `liblmdbc.a`. It is the oracle.
+//! * [`Lib::Rust`] is `librlmdb.a`, built by cargo from the `librlmdb`
+//!   package (`artifacts/rlmdb`). Programs get the vendored `lmdb.h` of
+//!   LMDB 0.9 (`tests/lmdb-c/0.9`) and `rlmdb.h`. This is a program
+//!   written for LMDB 0.9 on librlmdb, the counterpart of [`Lib::C`].
+//! * [`Lib::RustApi`] is `librlmdb.a` with its own headers alone
+//!   (`include`: the `lmdb.h` of LMDB 1.0 and `rlmdb.h`). That is how a
+//!   program written for the API of librlmdb is built.
+//! * [`Lib::C10`] is the C LMDB 1.0 sources in `tests/lmdb-c/1.0`,
+//!   compiled into `liblmdbc10.a`, with the `lmdb.h` of 1.0. It is the 1.0
+//!   oracle.
+//! * [`Lib::Rust10`] is the LMDB 1.0 stub `liblmdb10.a`
+//!   (`artifacts/lmdb10`) with `include`, whose `lmdb.h` is that of 1.0.
+//!   That is how a program built for C LMDB 1.0 uses it.
+//!
+//! An upstream program includes the `lmdb.h` next to it, because
+//! `#include "..."` looks in the directory of the source first. For the
+//! 1.0 builds that header is byte for byte the one in `include`
+//! (`src/version.rs` checks it).
 //!
 //! The libraries of the three artifact packages ([`Artifact`]) are
 //! dev-dependencies of this crate, so cargo builds them (static and
@@ -26,31 +30,41 @@
 //! Programs that load LMDB with `dlopen` ([`Builder::dl_program`]) use the
 //! shared builds instead: [`Builder::c_shared_lib`] and [`rust_cdylib`].
 //!
-//! No build step for the tests: the `cc` crate is used at test time, with the target
-//! triple derived from the host (the tests always run on the build host).
-//! Programs are built once per test process into
+//! # When and where programs are built
+//!
+//! There is no build step for the tests. The `cc` crate is used at test
+//! time, with the target triple derived from the host: the tests always
+//! run on the build host. Programs are built once per test process into
 //! `CARGO_TARGET_TMPDIR/capi/<test binary>-<pid>-<nanos>/`, so Rust-linked
 //! programs always use the current library.
 //!
-//! The directory is unique per test process because several test runs may
-//! share one target directory at the same time: two `cargo test` commands
-//! in one checkout, or `scripts/linux-test.sh` runs from different
-//! worktrees, which all mount the same Docker volume as `target/` (with
-//! PID namespaces, even the pids of two containers can be equal). With a
-//! fixed directory, a starting run deleted and rewrote the programs and
-//! environments another run was using (the cause of an intermittent
-//! failure of all of `tests/concurrency.rs` on Linux). Directories of runs
-//! that ended more than a day ago are removed.
+//! The directory is unique per test process, because several test runs may
+//! share one target directory at the same time:
 //!
-//! The upstream `mtest*.c` programs seed `rand()` with `time(NULL)`; the
+//! * two `cargo test` commands in one checkout,
+//! * `scripts/linux-test.sh` runs from different worktrees, which all
+//!   mount the same Docker volume as `target/`. With PID namespaces, even
+//!   the pids of two containers can be equal.
+//!
+//! With a fixed directory, a starting run would delete and rewrite the
+//! programs and environments that another run is using. That would make
+//! all of `tests/concurrency.rs` fail now and then on Linux. Directories
+//! of runs that ended more than a day ago are removed.
+//!
+//! # Deterministic `mtest` data
+//!
+//! The upstream `mtest*.c` programs seed `rand()` with `time(NULL)`. The
 //! tests build them with `tests/c/mtest_shim.h`, which makes the seed
-//! `$MTEST_SEED` (default 20261030), so their data is deterministic.
+//! `$MTEST_SEED` (default 20261030). So their data is deterministic.
 //!
-//! On Windows the libraries are `librlmdb.a` (MinGW) or `rlmdb.lib`
-//! (MSVC), `rlmdb.dll` with its import library `librlmdb.dll.a` or
-//! `rlmdb.dll.lib` (the stubs likewise, `lmdb09` and `lmdb10`);
-//! programs are built with MinGW's `gcc` or MSVC's `cl` ([`Compiler`]),
-//! and the test programs' POSIX calls come from `tests/compat`.
+//! # Windows
+//!
+//! * The static libraries are `librlmdb.a` (MinGW) or `rlmdb.lib` (MSVC).
+//! * The DLL is `rlmdb.dll`, with its import library `librlmdb.dll.a` or
+//!   `rlmdb.dll.lib`.
+//! * The stubs are named likewise, `lmdb09` and `lmdb10`.
+//! * Programs are built with MinGW's `gcc` or MSVC's `cl` ([`Compiler`]).
+//! * The POSIX calls of the test programs come from `tests/compat`.
 
 #![allow(dead_code)]
 
@@ -95,8 +109,9 @@ impl Lib {
         matches!(self, Lib::Rust | Lib::RustApi | Lib::Rust10)
     }
 
-    /// `librlmdb` (built with `-DLMDB_LIBRLMDB` too): `mdb_version`
-    /// reports rlmdb's version, new environments are LMDB 0.9.
+    /// Whether this is `librlmdb`, which is built with `-DLMDB_LIBRLMDB`
+    /// too. Its `mdb_version` reports the version of rlmdb, and its new
+    /// environments are LMDB 0.9.
     pub fn is_librlmdb(self) -> bool {
         matches!(self, Lib::Rust | Lib::RustApi)
     }
@@ -106,9 +121,9 @@ impl Lib {
         matches!(self, Lib::RustApi | Lib::C10 | Lib::Rust10)
     }
 
-    /// The include directories, in this order: the `lmdb.h` (and for the
-    /// Rust libraries `rlmdb.h`) a program built against this library
-    /// sees.
+    /// The include directories, in this order. They hold the `lmdb.h`, and
+    /// for the Rust libraries the `rlmdb.h`, that a program built against
+    /// this library sees.
     pub fn includes(self) -> Vec<PathBuf> {
         match self {
             Lib::C => vec![c_src()],
@@ -152,9 +167,10 @@ impl Artifact {
         }
     }
 
-    /// What `mdb_version` reports: rlmdb's version in `librlmdb` (the
-    /// workspace's, `rlmdb::version_info().rlmdb`), 0.9.85 and 1.0.85 in
-    /// the stubs.
+    /// What `mdb_version` reports. In `librlmdb` it is the version of
+    /// rlmdb, which is that of the workspace
+    /// (`rlmdb::version_info().rlmdb`). In the stubs it is 0.9.85 and
+    /// 1.0.85.
     pub fn lmdb_version(self) -> (i32, i32, i32) {
         match self {
             Artifact::Rlmdb => {
@@ -167,8 +183,8 @@ impl Artifact {
         }
     }
 
-    /// The format of new environments that ask for none (`rlmdb.h`'s
-    /// number: 9 or 10).
+    /// The format of new environments that ask for none, as the number of
+    /// `rlmdb.h`: 9 or 10.
     pub fn default_format(self) -> u32 {
         match self {
             Artifact::Rlmdb | Artifact::Lmdb09 => 9,
@@ -176,8 +192,9 @@ impl Artifact {
         }
     }
 
-    /// The SONAME on ELF systems (the 1.0 stub's with the build's
-    /// `RLMDB_LMDB10_SONAME`, which the tests do not set).
+    /// The SONAME on ELF systems. That of the 1.0 stub is the default one:
+    /// the build takes another from `RLMDB_LMDB10_SONAME`, which the tests
+    /// do not set.
     pub fn soname(self) -> &'static str {
         match self {
             Artifact::Rlmdb => "librlmdb.so",
@@ -213,8 +230,9 @@ pub fn cpeer_dir() -> PathBuf {
     crate_dir().join("../interop/c")
 }
 
-/// The file name of static library `name` (`cc`'s `try_compile(name)`,
-/// cargo's staticlib): `lib<name>.a`, `<name>.lib` with MSVC.
+/// The file name of static library `name`, as `try_compile(name)` of `cc`
+/// and a staticlib of cargo make it: `lib<name>.a`, or `<name>.lib` with
+/// MSVC.
 pub fn static_lib_name(name: &str) -> String {
     if cfg!(target_env = "msvc") {
         format!("{name}.lib")
@@ -235,10 +253,10 @@ fn built_file(name: &str) -> PathBuf {
     })
 }
 
-/// The directory of cargo's outputs for this build profile
+/// The directory of the outputs of cargo for this build profile
 /// (`target/<profile>`), found from the path of the running test
-/// executable. Cargo before 1.100 puts that in `target/<profile>/deps`;
-/// cargo 1.100's build directory keeps it in
+/// executable. Cargo before 1.100 puts the executable in
+/// `target/<profile>/deps`. The build directory of cargo 1.100 keeps it in
 /// `target/<profile>/build/<package>/<hash>/out`.
 fn profile_dir(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
@@ -252,12 +270,16 @@ fn profile_dir(exe: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The file `name` that cargo built for this profile: in
-/// `target/<profile>` (where cargo copies the outputs of the packages it
-/// was asked to build), in `deps` (cargo before 1.100) or in
-/// `build/<package>/<hash>/out` (cargo 1.100, also for dependencies). The
-/// newest if there are several: a target directory may hold the outputs of
-/// older builds.
+/// The file `name` that cargo built for this profile. It is looked for in
+/// three places:
+///
+/// * `target/<profile>`, where cargo copies the outputs of the packages
+///   that it was asked to build,
+/// * `deps` (cargo before 1.100),
+/// * `build/<package>/<hash>/out` (cargo 1.100, also for dependencies).
+///
+/// If there are several, the newest is taken: a target directory may hold
+/// the outputs of older builds.
 fn find_built_file(exe: &Path, name: &str) -> Option<PathBuf> {
     let profile = profile_dir(exe)?;
     let mut candidates = vec![profile.join(name), profile.join("deps").join(name)];
@@ -319,9 +341,10 @@ pub fn lmdb_h_functions() -> Vec<String> {
 }
 
 /// The functions whose names start with `prefix` that the C header at
-/// `path` declares: declarations start in the first column, with the
-/// name before the first `(` of the line (`int mdb_env_open(`, `void
-/// *mdb_modload(`, `const rlmdb_version_info *rlmdb_version(void);`).
+/// `path` declares. Declarations start in the first column, with the name
+/// before the first `(` of the line. Examples are `int mdb_env_open(`,
+/// `void *mdb_modload(` and
+/// `const rlmdb_version_info *rlmdb_version(void);`.
 pub fn header_functions(path: &Path, prefix: &str) -> Vec<String> {
     let header = fs::read_to_string(path).unwrap();
     header
@@ -571,8 +594,8 @@ pub fn sanitizer_link_args() -> &'static [String] {
     })
 }
 
-/// The library of `dlopen` that C LMDB 1.0's `module.c` needs, where it is
-/// one of its own (`-ldl` on Linux and FreeBSD).
+/// The library of `dlopen` that the `module.c` of C LMDB 1.0 needs, where
+/// it is a library of its own (`-ldl` on Linux and FreeBSD).
 pub fn dl_libs() -> &'static [&'static str] {
     if cfg!(any(
         target_os = "linux",
@@ -614,9 +637,9 @@ fn cc_build(out_dir: &Path) -> cc::Build {
     if !cfg!(windows) {
         b.flag_if_supported("-pthread");
     }
-    // On Android, define `ANDROID`, as Android's build systems do: C 0.9
-    // tests it to build without robust mutexes (bionic has none; mdb.c line
-    // 297).
+    // On Android, define `ANDROID`, as the build systems of Android do.
+    // C 0.9 tests it to build without robust mutexes, which bionic does
+    // not have (mdb.c line 297).
     if cfg!(target_os = "android") {
         b.define("ANDROID", None);
     }
@@ -636,8 +659,8 @@ pub struct Compiler {
 }
 
 impl Compiler {
-    /// The C (or with `cpp` the C++) compiler of `cc_build(out_dir)`;
-    /// objects `cl` writes go to `out_dir`.
+    /// The C compiler of `cc_build(out_dir)`, or the C++ one with `cpp`.
+    /// Objects that `cl` writes go to `out_dir`.
     pub fn new(out_dir: &Path, cpp: bool) -> Result<Compiler, cc::Error> {
         let tool = cc_build(out_dir).cpp(cpp).try_get_compiler()?;
         let msvc = tool.is_like_msvc();
@@ -692,8 +715,8 @@ impl Compiler {
         self
     }
 
-    /// The thread library a test program links (`-lpthread`; nothing on
-    /// Windows, where `tests/compat` uses Windows threads).
+    /// The thread library that a test program links: `-lpthread`. Nothing
+    /// on Windows, where `tests/compat` uses Windows threads.
     pub fn pthread(&mut self) -> &mut Self {
         if !cfg!(windows) {
             self.cmd.arg("-lpthread");
@@ -702,8 +725,8 @@ impl Compiler {
     }
 
     /// C99 `printf` (`%zu`) for one of our test programs with MinGW, whose
-    /// default is msvcrt's; the upstream programs keep that, as on any
-    /// Windows system.
+    /// default is that of msvcrt. The upstream programs keep the default,
+    /// as on any Windows system.
     pub fn test_program(&mut self) -> &mut Self {
         if cfg!(windows) && !self.msvc {
             self.cmd.arg("-D__USE_MINGW_ANSI_STDIO=1");
@@ -711,8 +734,8 @@ impl Compiler {
         self
     }
 
-    /// Libraries C LMDB itself needs: `advapi32.lib` with MSVC (MinGW's
-    /// driver links it by default).
+    /// Libraries that C LMDB itself needs: `advapi32.lib` with MSVC. The
+    /// driver of MinGW links it by default.
     pub fn lmdb_system_libs(&mut self) -> &mut Self {
         if self.msvc {
             self.cmd.arg("advapi32.lib");
@@ -726,10 +749,12 @@ impl Compiler {
     }
 }
 
-/// A command running `exe` with `argv[0] = name`: `arg0` on Unix. On
-/// Windows, where `argv[0]` is the program as named, `exe` (whose file name
-/// must be `name.exe`) is run by its name, from its directory put first on
-/// the child's `PATH`.
+/// A command that runs `exe` with `argv[0] = name`.
+///
+/// * On Unix it uses `arg0`.
+/// * On Windows `argv[0]` is the program as named. So `exe`, whose file
+///   name must be `name.exe`, is run by its name, from its directory put
+///   first on the `PATH` of the child.
 pub fn command_as(exe: &Path, name: &str) -> Command {
     #[cfg(unix)]
     {
@@ -786,8 +811,9 @@ pub fn builder() -> &'static Builder {
     })
 }
 
-/// Removes run directories in `base` not modified for a day (runs that
-/// ended long ago; a live run touches its directory when it builds).
+/// Removes run directories in `base` that were not modified for a day.
+/// Those are runs that ended long ago: a live run touches its directory
+/// when it builds.
 fn remove_old_runs(base: &Path) {
     let Ok(entries) = fs::read_dir(base) else {
         return;
@@ -823,8 +849,8 @@ impl Builder {
     }
 
     /// `liblmdbc10.a` from `tests/lmdb-c/1.0/mdb.c`, `midl.c` and
-    /// `module.c` (1.0's `liblmdb.a`; programs linked with it need
-    /// [`dl_libs`] for `module.c`'s `dlopen`).
+    /// `module.c`. That is the `liblmdb.a` of 1.0. Programs linked with it
+    /// need [`dl_libs`] for the `dlopen` of `module.c`.
     fn c10_lib(&self) -> &Path {
         self.c10_lib.get_or_init(|| {
             let out = self.dir.join("clib10");
@@ -840,11 +866,13 @@ impl Builder {
         })
     }
 
-    /// Builds program `name` from `sources` against `lib` (once per test
-    /// process), with the include directories of [`Lib::includes`], and
-    /// returns its path. The Rust-linked builds are compiled with
-    /// `-DLMDB_RUST` (see `GAP()` in the test programs), those against
-    /// `librlmdb` also with `-DLMDB_LIBRLMDB`.
+    /// Builds program `name` from `sources` against `lib`, with the
+    /// include directories of [`Lib::includes`], and returns its path. It
+    /// is built once per test process.
+    ///
+    /// The Rust-linked builds are compiled with `-DLMDB_RUST` (see `GAP()`
+    /// in the test programs). Those against `librlmdb` are also compiled
+    /// with `-DLMDB_LIBRLMDB`.
     pub fn program(&self, name: &str, sources: &[PathBuf], lib: Lib) -> PathBuf {
         self.program_with(name, sources, lib, &[])
     }
@@ -871,8 +899,8 @@ impl Builder {
             Lib::C10 => self.c10_lib().to_path_buf(),
             Lib::Rust10 => artifact_staticlib(Artifact::Lmdb10),
         };
-        // Where `cl` puts the objects (one directory per program, as
-        // programs share source names).
+        // Where `cl` puts the objects. There is one directory per program,
+        // because programs share source names.
         let obj_dir = out_dir.join(format!("{name}.obj"));
         if cfg!(windows) {
             fs::create_dir_all(&obj_dir).unwrap();
@@ -947,14 +975,14 @@ impl Builder {
         let mut c = Compiler::new(&out_dir, false).unwrap();
         let sources = [c_src().join("mdb.c"), c_src().join("midl.c")];
         if c.is_msvc() {
-            // MinGW's linker exports every function of a DLL; `cl` only
-            // what a module-definition file names (lmdb.h has no
-            // __declspec(dllexport)): the functions lmdb.h declares, as
-            // rlmdb-capi exports them.
+            // The linker of MinGW exports every function of a DLL. `cl`
+            // exports only what a module-definition file names, because
+            // lmdb.h has no __declspec(dllexport). The file names the
+            // functions that lmdb.h declares, as rlmdb-capi exports them.
             let def = out_dir.join("lmdbc.def");
             fs::write(&def, module_definition("lmdbc", &lmdb_h_functions())).unwrap();
             let def_arg = format!("-DEF:{}", def.display());
-            // (The linker's options come last, after -link.)
+            // The options of the linker come last, after -link.
             c.args(["-LD"])
                 .output(&lib)
                 .include(&c_src())
@@ -979,8 +1007,9 @@ impl Builder {
         lib
     }
 
-    /// Program `name` from `tests/c` linked against no LMDB library: it
-    /// loads one with `dlopen` (`lmdb.h` only for the types and constants).
+    /// Program `name` from `tests/c` linked against no LMDB library. It
+    /// loads one with `dlopen`, and uses `lmdb.h` only for the types and
+    /// constants.
     pub fn dl_program(&self, name: &str) -> PathBuf {
         let mut built = self.built.lock().unwrap_or_else(|e| e.into_inner());
         let key = (format!("{name}-dl"), Lib::C);
@@ -1011,14 +1040,18 @@ impl Builder {
         exe
     }
 
-    /// Program `name` from `tests/c/<name>.c` compiled as C++ (with the C++
-    /// compiler, `-x c++`) and linked against `lib` (a Rust library) as
-    /// `<name>_cxx`: a C++ program sees the C symbols only if the headers'
-    /// `extern "C"` guards are right. The program must not need the C++
-    /// runtime (the C compiler driver links it). `None`, with a note on
-    /// stderr, when the C++ compiler (`CXX`, else the `cc` crate's default
-    /// such as `c++`) cannot be run: a machine with only a C compiler
-    /// skips the test instead of failing it.
+    /// Program `name` from `tests/c/<name>.c` compiled as C++ and linked
+    /// against `lib`, a Rust library, as `<name>_cxx`. It is compiled with
+    /// the C++ compiler and `-x c++`.
+    ///
+    /// A C++ program sees the C symbols only if the `extern "C"` guards of
+    /// the headers are right. The program must not need the C++ runtime,
+    /// because the C compiler driver links it.
+    ///
+    /// Returns `None`, with a note on stderr, when the C++ compiler cannot
+    /// be run. That is `CXX`, else the default of the `cc` crate such as
+    /// `c++`. So a machine with only a C compiler skips the test instead
+    /// of failing it.
     pub fn cxx_test_program(&self, name: &str, lib: Lib) -> Option<PathBuf> {
         assert!(lib.is_rust(), "{lib:?}");
         let mut includes = lib.includes();
@@ -1034,11 +1067,14 @@ impl Builder {
     }
 
     /// `source` compiled with warnings as errors into an object named
-    /// after `name`, with the include directories `includes` in that
-    /// order and the macros `defines` (`-D<name>`); as C++ with `cpp` (no
-    /// exceptions, no RTTI: the object must not need the C++ runtime).
-    /// `None`, with a note on stderr, when the C++ compiler cannot be run
-    /// (see [`Builder::cxx_test_program`]).
+    /// after `name`. The include directories `includes` are given in that
+    /// order, and the macros `defines` as `-D<name>`.
+    ///
+    /// With `cpp` it is compiled as C++, without exceptions and RTTI: the
+    /// object must not need the C++ runtime.
+    ///
+    /// Returns `None`, with a note on stderr, when the C++ compiler cannot
+    /// be run (see [`Builder::cxx_test_program`]).
     pub fn strict_object(
         &self,
         name: &str,
@@ -1101,9 +1137,9 @@ impl Builder {
     }
 
     /// One of the upstream `mtest*.c` programs, unmodified, built with
-    /// `tests/c/mtest_shim.{h,c}` (the header included first): a fixed
-    /// `rand()` seed (`$MTEST_SEED`) and the `mdb_dkey()` that `mtest6.c`
-    /// needs.
+    /// `tests/c/mtest_shim.{h,c}`. The header is included first. The shim
+    /// gives a fixed `rand()` seed (`$MTEST_SEED`) and the `mdb_dkey()`
+    /// that `mtest6.c` needs.
     pub fn mtest(&self, name: &str, lib: Lib) -> PathBuf {
         let shim_h = test_c_dir().join("mtest_shim.h");
         let include = if Compiler::new(&self.dir, false).is_ok_and(|c| c.is_msvc()) {
@@ -1141,10 +1177,11 @@ impl Builder {
         self.program_with("cpeer", &sources, lib, &["-I", include.to_str().unwrap()])
     }
 
-    /// A fresh scratch directory for a test's environments: under
-    /// `$RLMDB_TEST_SCRATCH` if set (CI points it at a file system in
-    /// memory), else in this process's directory under `target/tmp`. Not
-    /// for the target of a copy: see [`disk_scratch`](Self::disk_scratch).
+    /// A fresh scratch directory for the environments of a test. It is
+    /// under `$RLMDB_TEST_SCRATCH` if that is set, which CI points at a
+    /// file system in memory. Else it is in the directory of this process
+    /// under `target/tmp`. It is not for the target of a copy: see
+    /// [`disk_scratch`](Self::disk_scratch).
     pub fn scratch(&self, name: &str) -> PathBuf {
         let root = match std::env::var_os("RLMDB_TEST_SCRATCH") {
             Some(dir) if !dir.is_empty() => PathBuf::from(dir)
@@ -1155,12 +1192,14 @@ impl Builder {
         fresh_dir(root.join(name))
     }
 
-    /// A fresh directory in this process's directory under `target/tmp`,
-    /// on the disk, whatever `$RLMDB_TEST_SCRATCH` says: for programs that
-    /// write copies (`mdb_env_copy`, `mdb_copy`) into the directory they
-    /// are given. rlmdb and C open a copy's target with `O_DIRECT` on
-    /// Linux, which a disk file system honours (writes must be aligned to
-    /// its logical block size, `KNOWN_C_BUGS.md` row 34) and tmpfs ignores.
+    /// A fresh directory in the directory of this process under
+    /// `target/tmp`, on the disk, whatever `$RLMDB_TEST_SCRATCH` says. It
+    /// is for programs that write copies (`mdb_env_copy`, `mdb_copy`) into
+    /// the directory that they are given.
+    ///
+    /// rlmdb and C open the target of a copy with `O_DIRECT` on Linux. A
+    /// disk file system honours that: writes must be aligned to its
+    /// logical block size (`KNOWN_C_BUGS.md` row 34). tmpfs ignores it.
     pub fn disk_scratch(&self, name: &str) -> PathBuf {
         fresh_dir(self.dir.join("disk").join(name))
     }
@@ -1189,9 +1228,9 @@ pub fn run_ok(cmd: &mut Command) -> Output {
 /// The default seed of the `mtest*` programs (see `tests/c/mtest_shim.c`).
 pub const MTEST_SEED: u32 = 20261030;
 
-/// Runs `mtest`-style program `prog`, linked against `lib`, in `dir` (they
-/// use `./testdb`) with `rand()` seeded with `seed`, and returns its
-/// output (it must succeed).
+/// Runs `mtest`-style program `prog`, linked against `lib`, in `dir`, with
+/// `rand()` seeded with `seed`. The programs use `./testdb`. Returns its
+/// output. It must succeed.
 pub fn run_mtest_seeded(prog: &str, lib: Lib, dir: &Path, seed: u32) -> Output {
     fs::create_dir_all(dir.join("testdb")).unwrap();
     let exe = builder().mtest(prog, lib);
@@ -1204,9 +1243,11 @@ pub fn run_mtest_seeded(prog: &str, lib: Lib, dir: &Path, seed: u32) -> Output {
 }
 
 /// The value of `RLMDB_FEATURES` that puts an unmodified C program on the
-/// Rust library in plain compatibility mode, for the tests that compare
-/// what it writes with what C writes byte for byte: every feature that is
-/// on by default (`rlmdb::features`) disabled (empty while there is none).
+/// Rust library in plain compatibility mode. It is for the tests that
+/// compare byte for byte what the program writes with what C writes.
+///
+/// The value disables every feature that is on by default
+/// (`rlmdb::features`). It is empty while there is none.
 pub fn plain_features() -> String {
     let off: Vec<String> = rlmdb::features()
         .iter()

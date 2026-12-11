@@ -1,22 +1,23 @@
 //! The three libraries built from this crate (`src/profile.rs`):
 //! `librlmdb`, the LMDB 0.9 stub and the LMDB 1.0 stub.
 //!
-//! * Each exports every function declared in LMDB 0.9's `lmdb.h`, in LMDB
-//!   1.0's `lmdb.h` (rlmdb's `include/lmdb.h`) and in `rlmdb.h` (parsed at
-//!   test time): `tests/c/capi_symbols.c` loads it with `dlopen`
-//!   (`LoadLibrary`) and resolves each. Where `nm` runs, the exported
-//!   functions are exactly those.
-//! * Each reports its own version (`mdb_version`, `rlmdb_version`,
-//!   `rlmdb_version_string`: rlmdb's in `librlmdb`, whose `mdb_version`
-//!   string is the line of `rlmdb_version_string`; 0.9.85 and 1.0.85 in
-//!   the stubs) and creates new environments in its own format when
-//!   nothing asks for one (0.9, 0.9, 1.0, as `rlmdb_sniff_format` tells),
-//!   while `rlmdb_env_set_format`, `rlmdb_set_default_format` and
+//! * Each exports every function declared in the `lmdb.h` of LMDB 0.9, in
+//!   that of LMDB 1.0 (the `include/lmdb.h` of rlmdb) and in `rlmdb.h`.
+//!   The headers are parsed at test time. `tests/c/capi_symbols.c` loads
+//!   the library with `dlopen` (`LoadLibrary`) and resolves each function.
+//!   Where `nm` runs, the exported functions are exactly those.
+//! * Each reports its own version through `mdb_version`, `rlmdb_version`
+//!   and `rlmdb_version_string`. `librlmdb` reports that of rlmdb, and its
+//!   `mdb_version` string is the line of `rlmdb_version_string`. The stubs
+//!   report 0.9.85 and 1.0.85.
+//! * Each creates new environments in its own format when nothing asks for
+//!   one: 0.9, 0.9 and 1.0, as `rlmdb_sniff_format` tells.
+//!   `rlmdb_env_set_format`, `rlmdb_set_default_format` and
 //!   `RLMDB_DEFAULT_FORMAT` override that in all three.
-//! * 0.9's functions are a subset of 1.0's; `rlmdb.h` declares rlmdb's own
-//!   functions and no `mdb_*` one.
+//! * The functions of 0.9 are a subset of those of 1.0. `rlmdb.h` declares
+//!   the functions of rlmdb itself and no `mdb_*` one.
 //! * On ELF systems the SONAMEs are `librlmdb.so`, `liblmdb.so.0` and
-//!   `liblmdb.so`, with `DF_1_NODELETE`; on macOS the install names are
+//!   `liblmdb.so`, with `DF_1_NODELETE`. On macOS the install names are
 //!   `@rpath/librlmdb.dylib` and `@rpath/liblmdb.dylib`.
 
 mod common;
@@ -38,8 +39,8 @@ fn profile(artifact: Artifact) -> Profile {
     }
 }
 
-/// The functions of LMDB 0.9's `lmdb.h`, LMDB 1.0's `lmdb.h` (the one in
-/// `include`) and `rlmdb.h`, after checking how they relate.
+/// The functions of the `lmdb.h` of LMDB 0.9, of that of LMDB 1.0 (the one
+/// in `include`) and of `rlmdb.h`, after checking how they relate.
 fn api_functions() -> BTreeSet<String> {
     let set = |v: Vec<String>| v.into_iter().collect::<BTreeSet<_>>();
     let h09 = set(header_functions(&c_src().join("lmdb.h"), "mdb_"));
@@ -82,8 +83,8 @@ fn api_functions() -> BTreeSet<String> {
     h10.union(&ours).cloned().collect()
 }
 
-/// Runs `capi_symbols` on `artifact`'s shared library with
-/// `RLMDB_DEFAULT_FORMAT` set to `var` (unset for `None`) and returns its
+/// Runs `capi_symbols` on the shared library of `artifact` with
+/// `RLMDB_DEFAULT_FORMAT` set to `var`, or unset for `None`. Returns its
 /// `R ...` lines as (what, value) pairs.
 fn run_capi_symbols(artifact: Artifact, var: Option<&str>) -> Vec<(String, String)> {
     let b = builder();
@@ -192,9 +193,9 @@ fn the_default_format_variable_overrides_every_library() {
     }
 }
 
-/// The function symbols `lib` exports, as `nm` lists them (without
-/// macOS's leading underscore); `None` with a note where `nm` cannot be
-/// run.
+/// The function symbols that `lib` exports, as `nm` lists them, without
+/// the leading underscore of macOS. Returns `None`, with a note, where
+/// `nm` cannot be run.
 fn exported_functions(lib: &Path) -> Option<BTreeSet<String>> {
     let args: &[&str] = if cfg!(target_os = "macos") {
         &["-gU"]
@@ -269,9 +270,10 @@ struct ElfDynamic {
     nodelete: bool,
 }
 
-/// Parses the dynamic section of the 64-bit ELF file `data` (either byte
-/// order), through its program headers: `PT_DYNAMIC` for the entries,
-/// `PT_LOAD` to find the string table `DT_STRTAB` points to.
+/// Parses the dynamic section of the 64-bit ELF file `data`, in either
+/// byte order. It goes through the program headers: `PT_DYNAMIC` for the
+/// entries, and `PT_LOAD` to find the string table that `DT_STRTAB` points
+/// to.
 fn elf_dynamic(data: &[u8]) -> Result<ElfDynamic, String> {
     if data.get(..4) != Some(b"\x7fELF".as_slice()) || data.get(4) != Some(&2) {
         return Err("not a 64-bit ELF file".into());
@@ -333,8 +335,8 @@ fn elf_dynamic(data: &[u8]) -> Result<ElfDynamic, String> {
     })
 }
 
-/// The SONAME `readelf -d` prints for `lib`, if it can be run and prints
-/// it as GNU's does (`(SONAME) ... [name]`).
+/// The SONAME that `readelf -d` prints for `lib`, if it can be run and
+/// prints it as that of GNU does (`(SONAME) ... [name]`).
 fn readelf_soname(lib: &Path) -> Option<String> {
     let out = Command::new("readelf").arg("-d").arg(lib).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);

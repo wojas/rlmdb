@@ -1,29 +1,42 @@
 //! Acceptance test: the unmodified upstream C programs of
 //! `tests/lmdb-c/0.9` run against the Rust library.
 //!
-//! * `mtest.c` .. `mtest6.c`, built once against the C library and once
-//!   against the Rust `liblmdb.a` (with `tests/c/mtest_shim.h`: a fixed
-//!   `rand()` seed, and `mdb_dkey()` for `mtest6`), run with the same seeds
-//!   in fresh directories. Both must exit 0 with nothing on stderr and print
-//!   the same stdout (pointer values aside). The environments they leave
-//!   must be the same as far as the C tools can tell: `mdb_stat -e -f -ff
-//!   -a` (pages, depths, entries, the free list page by page; the map
-//!   address line is dropped, as C records `MDB_FIXEDMAP` addresses and
-//!   Rust does not) and `mdb_dump -a` print the same, the C peer's
-//!   `check-freelist` (a full page audit) passes on both, and the
-//!   Rust-linked `mdb_stat`/`mdb_dump` read the Rust-written environment
-//!   exactly as the C tools do.
-//! * `mdb_load.c`, `mdb_dump.c`, `mdb_copy.c`, `mdb_stat.c` linked against
-//!   either library work on each other's output: C `mdb_load` then
-//!   Rust-linked `mdb_dump`, Rust-linked `mdb_load` then C `mdb_dump`, and
-//!   Rust-linked `mdb_copy` (plain and `-c`) checked with the C tools
+//! # `mtest.c` .. `mtest6.c`
+//!
+//! Each is built once against the C library and once against the Rust
+//! `liblmdb.a`. The build uses `tests/c/mtest_shim.h`: a fixed `rand()`
+//! seed, and `mdb_dkey()` for `mtest6`. Both builds run with the same
+//! seeds in fresh directories.
+//!
+//! * Both must exit 0 with nothing on stderr and print the same stdout,
+//!   pointer values aside.
+//! * The environments that they leave must be the same as far as the C
+//!   tools can tell. `mdb_stat -e -f -ff -a` and `mdb_dump -a` print the
+//!   same. `mdb_stat` shows pages, depths, entries and the free list page
+//!   by page. Its map address line is dropped, because C records
+//!   `MDB_FIXEDMAP` addresses and Rust does not.
+//! * `check-freelist` of the C peer, a full page audit, passes on both.
+//! * The Rust-linked `mdb_stat`/`mdb_dump` read the Rust-written
+//!   environment exactly as the C tools do.
+//!
+//! # The tools
+//!
+//! `mdb_load.c`, `mdb_dump.c`, `mdb_copy.c` and `mdb_stat.c` linked against
+//! either library work on the output of each other:
+//!
+//! * C `mdb_load`, then Rust-linked `mdb_dump`,
+//! * Rust-linked `mdb_load`, then C `mdb_dump`,
+//! * Rust-linked `mdb_copy` (plain and `-c`), checked with the C tools
 //!   against the source.
-//! * LMDB 1.0's own `mtest.c` .. `mtest5.c` (`tests/lmdb-c/1.0`, with
-//!   1.0's `lmdb.h`), built against C LMDB 1.0 and against the LMDB 1.0
-//!   stub `liblmdb10.a` (a program built for C 1.0, whose new
-//!   environments the stub makes LMDB 1.0 files without being asked;
-//!   `mtest.c` sets 1 KiB pages with `mdb_env_set_pagesize`), compared the
-//!   same way with C 1.0's `mdb_stat` and `mdb_dump`.
+//!
+//! # LMDB 1.0
+//!
+//! The `mtest.c` .. `mtest5.c` of LMDB 1.0 itself (`tests/lmdb-c/1.0`,
+//! with the `lmdb.h` of 1.0) are built against C LMDB 1.0 and against the
+//! LMDB 1.0 stub `liblmdb10.a`. That is a program built for C 1.0: the
+//! stub makes its new environments LMDB 1.0 files without being asked.
+//! `mtest.c` sets 1 KiB pages with `mdb_env_set_pagesize`. They are
+//! compared the same way, with the `mdb_stat` and `mdb_dump` of C 1.0.
 
 mod common;
 
@@ -36,10 +49,13 @@ use common::*;
 /// The seeds every `mtest*` program runs with.
 const SEEDS: [u32; 2] = [MTEST_SEED, 7];
 
-/// `0x...` (a `%p` value) replaced by `PTR`. On Windows, where `%p` is 16
-/// hex digits without `0x`, words of that form; on illumos and Solaris,
-/// where it is hex digits without `0x` and as many as the value needs, the
-/// hex word after `key:` or `data:` (where the programs print pointers).
+/// `0x...` (a `%p` value) replaced by `PTR`.
+///
+/// * On Windows `%p` is 16 hex digits without `0x`, so words of that form
+///   are replaced.
+/// * On illumos and Solaris it is hex digits without `0x`, as many as the
+///   value needs. There the hex word after `key:` or `data:` is replaced,
+///   which is where the programs print pointers.
 fn without_pointers(s: &str) -> String {
     let solarish = cfg!(any(target_os = "illumos", target_os = "solaris"));
     if cfg!(windows) || solarish {
@@ -81,16 +97,16 @@ fn without_pointers(s: &str) -> String {
     out
 }
 
-/// stdout of `tool args env` linked against `lib`; it must succeed.
+/// stdout of `tool args env` linked against `lib`. It must succeed.
 fn tool_output(tool: &str, lib: Lib, args: &[&str], env: &Path) -> String {
     let exe = builder().tool(tool, lib);
     let out = run_ok(command_as(&exe, tool).args(args).arg(env));
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// `text` without the lines that show the recorded map address (C records
-/// it for `MDB_FIXEDMAP` environments, Rust writes 0: `KNOWN_C_BUGS.md`
-/// row 9).
+/// `text` without the lines that show the recorded map address. C records
+/// it for `MDB_FIXEDMAP` environments, and Rust writes 0
+/// (`KNOWN_C_BUGS.md` row 9).
 fn without_map_address(text: &str) -> String {
     text.lines()
         .filter(|l| !l.trim_start().starts_with("Map address") && !l.starts_with("mapaddr="))
@@ -111,8 +127,9 @@ fn c_view_with(lib: Lib, env: &Path) -> (String, String) {
     (without_map_address(&stat), without_map_address(&dump))
 }
 
-/// `mdb_dump -a`, except where C 1.0's `mdb_dump` refuses `-a` because
-/// `env` has no named databases (0.9's dumps the main DB then).
+/// `mdb_dump -a`, except where the `mdb_dump` of C 1.0 refuses `-a`
+/// because `env` has no named databases. That of 0.9 dumps the main DB
+/// then.
 fn dump_args(lib: Lib, env: &Path) -> &'static [&'static str] {
     if !lib.is_v10() {
         return &["-a"];
@@ -182,10 +199,12 @@ fn acceptance(prog: &str) {
     }
 }
 
-/// Runs LMDB 1.0's `prog` against C 1.0 and the 1.0 stub with every
-/// seed and compares, as [`acceptance`] does with C 1.0's tools (there is
-/// no 1.0 page audit in this crate: `interop`'s `cpeer10` is the 1.0
-/// peer; the free list is compared page by page through `mdb_stat -ff`).
+/// Runs the `prog` of LMDB 1.0 against C 1.0 and the 1.0 stub with every
+/// seed and compares, as [`acceptance`] does, with the tools of C 1.0.
+///
+/// There is no 1.0 page audit in this crate: the 1.0 peer is `cpeer10` of
+/// `interop`. The free list is compared page by page through
+/// `mdb_stat -ff`.
 fn acceptance10(prog: &str) {
     for seed in SEEDS {
         let base = builder().scratch(&format!("{prog}-10-{seed}"));
@@ -214,10 +233,10 @@ fn acceptance10(prog: &str) {
             c_view_with(Lib::C10, &rust_env),
             "{prog} 1.0 (seed {seed}): the C 1.0 tools see different environments"
         );
-        // The stub reads the file it wrote as C 1.0 does (but for the map
-        // address: C 1.0 reports its own where the file records none,
-        // KNOWN_C_BUGS.md, LMDB 1.0 section, `mdb_env_info`), also the
-        // previous snapshot (`-v`, `MDB_PREVSNAPSHOT`).
+        // The stub reads the file that it wrote as C 1.0 does, also the
+        // previous snapshot (`-v`, `MDB_PREVSNAPSHOT`). The map address is
+        // excepted: C 1.0 reports its own where the file records none
+        // (KNOWN_C_BUGS.md, LMDB 1.0 section, `mdb_env_info`).
         let dump = dump_args(Lib::C10, &rust_env);
         let dump_v: Vec<&str> = ["-v"].iter().chain(dump).copied().collect();
         for (tool, args) in [
@@ -295,9 +314,11 @@ fn mtest5_1_0() {
 }
 
 /// The seed reaches `srand()` (`tests/c/mtest_shim.h`), which the
-/// comparisons above rely on: the same seed gives the same run more than a
-/// second later, which a `time(NULL)` seed would not, and another seed
-/// another run (other values, other keys).
+/// comparisons above rely on.
+///
+/// * The same seed gives the same run more than a second later, which a
+///   `time(NULL)` seed would not.
+/// * Another seed gives another run, with other values and other keys.
 #[test]
 fn mtest_seed_takes_effect() {
     let b = builder();
@@ -343,8 +364,10 @@ fn section(out: &mut String, name: Option<&str>, flags: &[&str], pairs: &[(Vec<u
 /// A dump file with every kind of database: integer keys (4 and 8 bytes),
 /// reverse keys, sorted and reverse-sorted duplicates, fixed-size integer
 /// duplicates (enough for sub-databases), overflow values, and plain data
-/// in the main DB. The first section is the main DB, so `mdb_load`
-/// dropping its flags does not matter (`KNOWN_C_BUGS.md` row 1).
+/// in the main DB.
+///
+/// The first section is the main DB, so it does not matter that `mdb_load`
+/// drops its flags (`KNOWN_C_BUGS.md` row 1).
 fn dump_input() -> String {
     let kv = |k: Vec<u8>, v: Vec<u8>| (k, v);
     let mut s = String::new();
@@ -438,8 +461,8 @@ fn mdb_load_and_mdb_dump_across_libraries() {
     // Same pages and the same data, as the C tools see them.
     assert_eq!(c_view(&c_env), c_view(&rust_env));
     check_freelist(&rust_env);
-    // Dumps: C-loaded by the Rust-linked mdb_dump, Rust-loaded by the C
-    // mdb_dump; also per database and in printable form.
+    // Dumps: the C-loaded one by the Rust-linked mdb_dump, the Rust-loaded
+    // one by the C mdb_dump. Also per database and in printable form.
     let names = tool_output("mdb_dump", Lib::C, &["-l"], &c_env);
     assert_eq!(names.lines().count(), 6, "{names}");
     for args in [&["-a"][..], &["-a", "-p"][..]] {
@@ -454,8 +477,8 @@ fn mdb_load_and_mdb_dump_across_libraries() {
             "database {name}"
         );
     }
-    // The dump of the loaded environment loads again to the same thing
-    // (with the Rust-linked tools only).
+    // The dump of the loaded environment loads again to the same thing.
+    // This uses the Rust-linked tools only.
     let again = dir.join("again.dump");
     fs::write(
         &again,
@@ -483,7 +506,7 @@ fn copy(lib: Lib, compact: bool, src: &Path, dst: &Path) {
 
 #[test]
 fn mdb_copy_across_libraries() {
-    // `mdb_copy` writes its copies into it: on the disk, see
+    // `mdb_copy` writes its copies into it, so it is on the disk, see
     // `Builder::disk_scratch`.
     let dir = builder().disk_scratch("copy");
     // A source with free pages, so that compaction changes something.

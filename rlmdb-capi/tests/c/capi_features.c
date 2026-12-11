@@ -1,14 +1,20 @@
-/* Checks rlmdb.h's feature functions and the environment variables of the
- * C API against librlmdb: rlmdb_features, rlmdb_feature_default,
- * rlmdb_env_enable_feature, rlmdb_env_disable_feature,
- * rlmdb_env_feature_enabled and rlmdb_env_read_environment; RLMDB_FEATURES,
- * RLMDB_IGNORE_ENV and RLMDB_DEFAULT_FORMAT as a handle reads them (by
- * default) or not (after rlmdb_env_read_environment(env, 0)); the program's
- * requests winning over the variables; the error codes and their texts;
- * the features in rlmdb_version_string; and that with "split-freelist",
- * mdb_txn_id after mdb_txn_prepare is the ID the commit publishes. C LMDB
- * has none of this, so there is no C build. The only feature is
- * "split-freelist", off by default; what it does to the files is tested
+/* Checks the feature functions of rlmdb.h and the environment variables
+ * of the C API against librlmdb:
+ *
+ * - rlmdb_features, rlmdb_feature_default, rlmdb_env_enable_feature,
+ *   rlmdb_env_disable_feature, rlmdb_env_feature_enabled and
+ *   rlmdb_env_read_environment,
+ * - RLMDB_FEATURES, RLMDB_IGNORE_ENV and RLMDB_DEFAULT_FORMAT. A handle
+ *   reads them by default, and not after
+ *   rlmdb_env_read_environment(env, 0).
+ * - that the requests of the program win over the variables,
+ * - the error codes and their texts,
+ * - the features in rlmdb_version_string,
+ * - that with "split-freelist", mdb_txn_id after mdb_txn_prepare is the
+ *   ID that the commit publishes.
+ *
+ * C LMDB has none of this, so there is no C build. The only feature is
+ * "split-freelist", off by default. What it does to the files is tested
  * in Rust (rlmdb/tests/split_freelist.rs).
  *
  *   capi_features <scratch-dir>
@@ -66,8 +72,8 @@ static int enabled(MDB_env *env)
 /* How a test handle is set up before the open. */
 enum { PLAIN, NO_VARS, ENABLE, DISABLE };
 
-/* Opens a new environment set up as `setup` says; returns the open's
- * result and, if it succeeded, whether TEST is on in *on (else -1). */
+/* Opens a new environment set up as `setup` says. Returns the result of
+ * the open. If it succeeded, *on says whether TEST is on, else it is -1. */
 static int open_with(int setup, int *on)
 {
 	MDB_env *env;
@@ -260,11 +266,15 @@ static void test_variables(void)
 	unsetenv("RLMDB_DEFAULT_FORMAT");
 }
 
-/* The IDs of a write transaction that deletes `n` values of 2000 bytes
- * (two overflow pages each at 1 KiB pages) with "split-freelist" on or
- * off: in *before mdb_txn_id while it is open, in *prepared after
- * mdb_txn_prepare, in *after the last txnid of mdb_env_info after the
- * commit. 0 on success. */
+/* The IDs of a write transaction that deletes `n` values of 2000 bytes,
+ * with "split-freelist" on or off. At 1 KiB pages each value has two
+ * overflow pages.
+ *
+ * - *before gets mdb_txn_id while the transaction is open.
+ * - *prepared gets it after mdb_txn_prepare.
+ * - *after gets the last txnid of mdb_env_info after the commit.
+ *
+ * Returns 0 on success. */
 static int split_ids(int split, size_t *before, size_t *prepared, size_t *after)
 {
 	static char buf[2000];
@@ -315,11 +325,11 @@ static int split_ids(int split, size_t *before, size_t *prepared, size_t *after)
 }
 
 /* "split-freelist": a transaction that frees over 1000 pages saves them
- * in records of about 120 page numbers (one 1 KiB page each) and commits
- * under a higher ID (the second of the two meta pages it writes, of the
- * other parity than the one it began with); mdb_txn_id reports that ID
- * after mdb_txn_prepare, and it is the one published. Without the
- * feature the ID does not change. */
+ * in records of about 120 page numbers, which is one 1 KiB page each. It
+ * commits under a higher ID. That is the second of the two meta pages
+ * that it writes, of the other parity than the one that it began with.
+ * mdb_txn_id reports that ID after mdb_txn_prepare, and it is the one
+ * published. Without the feature the ID does not change. */
 static void test_split_freelist(void)
 {
 	size_t before, prepared, after;

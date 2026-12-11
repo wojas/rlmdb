@@ -3,21 +3,25 @@
  *   capi_nolock <scratch-dir>
  *
  * Built like capi_write.c: against the C library (the oracle) and against
- * the Rust library with -DLMDB_RUST. Without a lock file C tracks no
- * readers: a write transaction of the same process reuses pages that a
- * live read transaction still reads (lmdb.h makes avoiding that the
- * caller's job), so values the read transaction returned change under it.
- * The Rust library tracks the read transactions of the process in memory
- * (KNOWN_C_BUGS.md row 35) and keeps their pages. Each build checks what its
- * library does there (NOLOCK_READERS() below); everything else, including
- * what mdb_env_info, mdb_reader_list and mdb_reader_check report, must be
- * the same, and the trace ("T ..." lines) must be identical.
+ * the Rust library with -DLMDB_RUST.
+ *
+ * Without a lock file C tracks no readers. A write transaction of the
+ * same process reuses pages that a live read transaction still reads, so
+ * values that the read transaction returned change under it. lmdb.h makes
+ * avoiding that the job of the caller. The Rust library tracks the read
+ * transactions of the process in memory (KNOWN_C_BUGS.md row 35) and
+ * keeps their pages.
+ *
+ * Each build checks what its library does there (NOLOCK_READERS() below).
+ * Everything else must be the same, including what mdb_env_info,
+ * mdb_reader_list and mdb_reader_check report. The trace ("T ..." lines)
+ * must be identical.
  *
  * The second part opens the environment twice in the process, both
- * handles with MDB_NOLOCK (as C allows): the Rust library makes them share
- * one reader table and writer lock, so a reader of one handle keeps its
- * pages while the other commits, and their writers are serialised (C
- * coordinates nothing between them, nor within one handle).
+ * handles with MDB_NOLOCK, as C allows. The Rust library makes them share
+ * one reader table and writer lock. So a reader of one handle keeps its
+ * pages while the other commits, and their writers are serialised. C
+ * coordinates nothing between them, nor within one handle.
  *
  * Prints "capi_nolock: N checks, F failures" and exits 1 on failures.
  */
@@ -43,7 +47,7 @@ static int checks, failures;
 #define OK(expr) RC(expr, 0)
 
 /* The documented difference: without a lock file C reuses pages of live
- * read transactions (c_cond holds), the Rust library does not (rust_cond). */
+ * read transactions (c_cond holds). The Rust library does not (rust_cond). */
 #ifdef LMDB_RUST
 #define NOLOCK_READERS(c_cond, rust_cond) CHECK(rust_cond)
 #else
@@ -130,8 +134,8 @@ static void check_reader_table(MDB_env *env, const char *when)
 		info.me_maxreaders, b.s);
 }
 
-/* Opens the environment at `path` with MDB_NOLOCK, and its main DB (a DBI
- * is per handle: C installs the comparator in mdb_dbi_open). */
+/* Opens the environment at `path` with MDB_NOLOCK, and its main DB. A DBI
+ * is per handle: C installs the comparator in mdb_dbi_open. */
 static MDB_env *open_nolock(const char *path, MDB_dbi *dbi)
 {
 	MDB_env *env;
@@ -300,7 +304,7 @@ int main(int argc, char **argv)
 	valbuf = malloc(2 * psize);
 	check_reader_table(env, "empty");
 
-	/* (A commit that changes nothing does not write a meta page.) */
+	/* A commit that changes nothing does not write a meta page. */
 	OK(mdb_txn_begin(env, NULL, 0, &txn));
 	OK(mdb_dbi_open(txn, NULL, 0, &dbi));
 	OK(mdb_txn_commit(txn));
@@ -348,8 +352,9 @@ int main(int argc, char **argv)
 	}
 	mdb_txn_abort(r);
 
-	/* With no reader left, the writers reuse the pages it kept: the file
-	 * stops growing (in the Rust build too, so aborting unregistered it). */
+	/* With no reader left, the writers reuse the pages that it kept, so
+	 * the file stops growing. That holds in the Rust build too, so aborting
+	 * unregistered it. */
 	commit_round(env, dbi, 15);
 	OK(mdb_env_info(env, &info));
 	last_free = info.me_last_pgno;
