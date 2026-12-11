@@ -30,14 +30,18 @@
 //!   that a frame of the caller stops. With MinGW-w64 at opt-level 1 that
 //!   was exit code 3 from its C runtime.
 //!
-//! The aborting cases run in a child process: the test binary re-runs
-//! itself with `ROBUST_CAPI_CHILD=<scenario>`.
+//! The aborting cases run in a child process. The test binary re-runs
+//! itself with `ROBUST_CAPI_CHILD=<scenario>`. The parent makes the
+//! directory of the child's environment and removes it after the child
+//! has ended.
 
 use std::ffi::CString;
 use std::os::raw::{c_int, c_void};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+
+use tempfile::TempDir;
 
 use rlmdb::consts::*;
 use rlmdb_capi::cursor::*;
@@ -47,16 +51,29 @@ use rlmdb_capi::txn::*;
 use rlmdb_capi::write::*;
 use rlmdb_capi::{MDB_cursor, MDB_env, MDB_txn, MDB_val, Profile};
 
-fn scratch(name: &str) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "robust-capi-{}-{name}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// The variable that names the directory for the environment of a child
+/// process.
+///
+/// The parent makes the directory and removes it after the child has
+/// ended. The child cannot remove it itself, because it aborts.
+const CHILD_DIR: &str = "ROBUST_CAPI_DIR";
+
+/// A new directory for the environment of one test. It is removed when
+/// dropped.
+///
+/// It is under `$RLMDB_TEST_SCRATCH` if that is set, which CI points at a
+/// file system in memory. Else it is under `target/tmp`. No test here
+/// copies an environment, so none of them needs a disk.
+fn scratch(name: &str) -> TempDir {
+    let root = match std::env::var_os("RLMDB_TEST_SCRATCH") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
+    };
+    std::fs::create_dir_all(&root).unwrap();
+    tempfile::Builder::new()
+        .prefix(&format!("robust-capi-{name}-"))
+        .tempdir_in(root)
+        .unwrap()
 }
 
 fn val(bytes: &[u8]) -> MDB_val {
@@ -77,12 +94,23 @@ fn empty() -> MDB_val {
 struct Fixture {
     env: *mut MDB_env,
     dbi: u32,
-    dir: PathBuf,
+    /// The directory of the environment, if the fixture owns it. It is
+    /// removed after the environment is closed. A child process uses the
+    /// directory of its parent, which removes it ([`CHILD_DIR`]).
+    _dir: Option<TempDir>,
 }
 
 impl Fixture {
+    /// A fixture in a new directory of its own.
     fn new(name: &str, keys: &[&[u8]]) -> Fixture {
         let dir = scratch(name);
+        let mut f = Fixture::open(dir.path(), keys);
+        f._dir = Some(dir);
+        f
+    }
+
+    /// A fixture in `dir`, which the caller removes.
+    fn open(dir: &Path, keys: &[&[u8]]) -> Fixture {
         let path = CString::new(dir.to_str().unwrap()).unwrap();
         let mut env = ptr::null_mut();
         let mut txn = ptr::null_mut();
@@ -101,7 +129,11 @@ impl Fixture {
             }
             assert_eq!(mdb_txn_commit(txn), 0);
         }
-        Fixture { env, dbi, dir }
+        Fixture {
+            env,
+            dbi,
+            _dir: None,
+        }
     }
 
     fn begin(&self, flags: u32) -> *mut MDB_txn {
@@ -119,7 +151,7 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         // SAFETY: every transaction of the fixture has ended.
         unsafe { mdb_env_close(self.env) };
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // The directory is removed after this, when the fields drop.
     }
 }
 
@@ -362,7 +394,8 @@ fn robust_reentrant_call_during_commit_gets_einval() {
 
 /// The aborting scenarios, run in a child process.
 fn child_scenario(name: &str) {
-    let f = Fixture::new(name, &[b"a", b"c"]);
+    let dir = std::env::var_os(CHILD_DIR).expect(CHILD_DIR);
+    let f = Fixture::open(Path::new(&dir), &[b"a", b"c"]);
     // SAFETY: lmdb.h contract, except for what the comparator does.
     unsafe {
         let (mut k, mut d) = (val(b"b"), val(b"v"));
@@ -459,7 +492,10 @@ impl std::fmt::Display for ChildEnd {
     }
 }
 
+/// Runs scenario `name` of [`child_scenario`] in a child process. The
+/// directory of its environment is removed when the child has ended.
 fn run_child(name: &str) -> ChildEnd {
+    let dir = scratch(name);
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -469,6 +505,7 @@ fn run_child(name: &str) -> ChildEnd {
             "1",
         ])
         .env("ROBUST_CAPI_CHILD", name)
+        .env(CHILD_DIR, dir.path())
         .output()
         .unwrap();
     ChildEnd {

@@ -22,6 +22,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] 
 
 [dev-dependencies]
 cc = "1"
+tempfile = "3"
 # Not used as Rust crates: depending on them makes cargo build the three
 # libraries (static and shared) before this package's integration tests,
 # which link C programs against them or load them.
