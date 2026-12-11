@@ -1,10 +1,11 @@
-//! Scenarios in which both peers of a pair write (stage 3): turns of
-//! writes by each implementation on the same databases, bulk deletes,
-//! `mdb_drop`, copies, a full map, and writers that die with the writer
-//! lock held.
+//! Scenarios in which both peers of a pair write (stage 3).
+//!
+//! They cover turns of writes by each implementation on the same
+//! databases, bulk deletes, `mdb_drop`, copies, a full map, and writers
+//! that die with the writer lock held.
 //!
 //! As everywhere, every write is verified by the other implementation and
-//! by C, and page usage is audited by C and the reader (`audit`).
+//! by C. Page usage is audited by C and the reader (`audit`).
 
 use std::time::Duration;
 
@@ -20,8 +21,8 @@ fn verify_all(pair: &Pair, env: &TestEnv, ds: &DataSet) -> Result<()> {
     verify_by(&pair.verifiers(), env, ds)
 }
 
-/// `reader-loop <db> 0` (one snapshot check of writer-loop data) with every
-/// verifier.
+/// Runs `reader-loop <db> 0` with every verifier. That is one snapshot
+/// check of writer-loop data.
 fn check_loop_data(pair: &Pair, env: &TestEnv, db: &str) -> Result<()> {
     for peer in pair.verifiers() {
         peer.on("reader-loop", env).args([db, "0"]).run()?;
@@ -29,11 +30,13 @@ fn check_loop_data(pair: &Pair, env: &TestEnv, db: &str) -> Result<()> {
     Ok(())
 }
 
-/// Both peers write the same databases in turns (fill, delete a third,
-/// refill, delete half, delete the rest, refill with `MDB_APPEND`), and all
-/// verifiers check the data after every turn. Then writer loops of both
-/// take turns on the same counters: `#commits` continues exactly where the
-/// other implementation left it.
+/// Both peers write the same databases in turns, and all verifiers check
+/// the data after every turn.
+///
+/// The turns are: fill, delete a third, refill, delete half, delete the
+/// rest, refill with `MDB_APPEND`. Then writer loops of both take turns on
+/// the same counters. `#commits` continues exactly where the other
+/// implementation left it.
 pub fn alternating_writers(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 256 * MIB)?;
     let (a, b) = (pair.writer, pair.reader);
@@ -83,10 +86,13 @@ pub fn alternating_writers(pair: Pair) -> Result<()> {
 }
 
 /// Bulk deletes by one implementation, verified by the other and C, with a
-/// page audit after each round: the reader deletes a third of everything,
-/// the writer the rest (all pages but the DB records go to the free list),
-/// the reader refills (reusing the free pages) and the writer deletes every
-/// second item.
+/// page audit after each round.
+///
+/// 1. The reader deletes a third of everything.
+/// 2. The writer deletes the rest. All pages but the DB records go to the
+///    free list.
+/// 3. The reader refills, which reuses the free pages.
+/// 4. The writer deletes every second item.
 pub fn delete_heavy(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 512 * MIB)?;
     let (w, r) = (pair.writer, pair.reader);
@@ -146,8 +152,9 @@ pub fn delete_heavy(pair: Pair) -> Result<()> {
         full.last_pgno, empty.last_pgno, refilled.last_pgno
     ));
     // Without reuse the refill and the deletes would at least double the
-    // file; with reuse it grows by fragmentation only (overflow values need
-    // runs of consecutive free pages): C ends at about 1.4 times.
+    // file. With reuse it grows by fragmentation only, because overflow
+    // values need runs of consecutive free pages. C ends at about 1.4
+    // times.
     ensure!(
         refilled.last_pgno < full.last_pgno * 7 / 4,
         "the refill did not reuse the freed pages: last_pgno {} after, {} before",
@@ -157,10 +164,12 @@ pub fn delete_heavy(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `mdb_drop` by the writer: two DBs emptied, two deleted (one with
-/// sub-DBs). The others verify that the emptied ones exist with their flags
-/// and no data and the deleted ones are gone; the audit finds every page
-/// of the dropped trees in the free list. Then the reader writes into the
+/// `mdb_drop` by the writer: two DBs emptied and two deleted, one of them
+/// with sub-DBs.
+///
+/// The others verify that the emptied ones exist with their flags and no
+/// data, and that the deleted ones are gone. The audit finds every page of
+/// the dropped trees in the free list. Then the reader writes into the
 /// emptied DBs, re-creates the deleted ones, and reuses the freed pages.
 pub fn drop_clear_dbs(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 256 * MIB)?;
@@ -227,10 +236,11 @@ pub fn drop_clear_dbs(pair: Pair) -> Result<()> {
         "drop: tree pages {} -> {}, free pages {} -> {}",
         full.pages_tree, dropped.pages_tree, full.pages_free, dropped.pages_free
     ));
-    // Only the main DB (records of the emptied DBs) is left: one leaf, or
-    // with 256-byte pages a small tree. The drops may take a few new pages
-    // for the grown free list, which lists every page of the dropped trees
-    // (with 1 KiB pages one overflow page per 128).
+    // Only the main DB is left, with the records of the emptied DBs. It is
+    // one leaf, or a small tree with 256-byte pages. The drops may take a
+    // few new pages for the grown free list, which lists every page of the
+    // dropped trees. With 1 KiB pages the list takes one overflow page per
+    // 128 pages.
     ensure!(
         dropped.pages_tree == dropped.db("-")?.pages()
             && dropped.last_pgno <= full.last_pgno + 16 + dropped.pages_freedb,
@@ -283,10 +293,12 @@ fn first_difference(a: &[u8], b: &[u8], psize: u32) -> String {
 }
 
 /// Plain and compacting copies of one snapshot by the writer, the reader
-/// and C, each verified and dumped by the other implementations and
+/// and C.
+///
+/// Each copy is verified and dumped by the other implementations, and
 /// audited. Plain copies of the same snapshot must be byte-identical up to
-/// the last page (they copy the pages as they are), and so must compacted
-/// ones (C's compaction is a deterministic tree walk).
+/// the last page, because they copy the pages as they are. Compacted ones
+/// must be too, because C's compaction is a deterministic tree walk.
 pub fn copy_cross(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 256 * MIB)?;
     let sets = [
@@ -382,8 +394,8 @@ fn is_map_full(out: &Output) -> bool {
     out.code() == Some(3) && out.stderr.contains("MDB_MAP_FULL")
 }
 
-/// The output of a command that must fail with `MDB_MAP_FULL` (a peer
-/// that does not implement a step fails as not implemented instead).
+/// The output of a command that must fail with `MDB_MAP_FULL`. A peer
+/// that does not implement a step fails as not implemented instead.
 fn expect_map_full(out: Output) -> Result<()> {
     if is_map_full(&out) {
         return Ok(());
@@ -395,19 +407,23 @@ fn expect_map_full(out: Output) -> Result<()> {
     }
 }
 
-/// A 4 MiB map: a fill too large for it fails with `MDB_MAP_FULL` in both
-/// implementations and leaves the environment intact (the failed
-/// transaction left nothing, earlier commits stay, the audit is clean). A
-/// writer loop on the nearly full map fails cleanly or not at all. Then the
-/// reader grows the map (`--mapsize`), the fill succeeds, and the writer
-/// opens with the new size recorded in the meta page.
+/// A 4 MiB map that fills up.
+///
+/// 1. A fill too large for the map fails with `MDB_MAP_FULL` in both
+///    implementations and leaves the environment intact. The failed
+///    transaction left nothing, earlier commits stay, and the audit is
+///    clean.
+/// 2. A writer loop on the nearly full map fails cleanly or not at all.
+/// 3. The reader grows the map (`--mapsize`), and the fill succeeds.
+/// 4. The writer opens with the new size, which is recorded in the meta
+///    page.
 pub fn map_full(pair: Pair) -> Result<()> {
     let env = pair.env()?;
     create(pair.writer, &env, 4 * MIB)?;
     let base = DataSet::new("base", 500, 101);
     base.fill(pair.writer, &env, &[])?;
-    // 100 values of 60000 bytes: more than the map at every page size
-    // (with 16 KiB pages each takes 64 KiB, with 1 KiB pages 59 KiB).
+    // 100 values of 60000 bytes are more than the map at every page size.
+    // With 16 KiB pages each takes 64 KiB, with 1 KiB pages 59 KiB.
     let big = DataSet::new("huge", 300, 102).with(&["--big", "60000"]);
 
     for peer in pair.peers() {
@@ -470,9 +486,9 @@ pub fn map_full(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// Spawn `writer-loop` of `peer` and kill it with SIGKILL `delay` seconds
-/// after its first commit: usually inside a write transaction, sometimes in
-/// the middle of a commit.
+/// Spawns `writer-loop` of `peer` and kills it with SIGKILL `delay`
+/// seconds after its first commit. That is usually inside a write
+/// transaction, and sometimes in the middle of a commit.
 fn kill_writer_loop(peer: Peer, env: &TestEnv, seed: u32, delay: f64) -> Result<()> {
     let mut wl = peer
         .on("writer-loop", env)
@@ -483,8 +499,8 @@ fn kill_writer_loop(peer: Peer, env: &TestEnv, seed: u32, delay: f64) -> Result<
     wl.kill()
 }
 
-/// A short writer loop of `peer` that must get the writer lock (within 30
-/// seconds, else the lock was not recovered).
+/// A short writer loop of `peer` that must get the writer lock. If it does
+/// not within 30 seconds, the lock was not recovered.
 fn writer_gets_lock(peer: Peer, env: &TestEnv, seed: u32) -> Result<()> {
     peer.on("writer-loop", env)
         .args(["kw", "0.1", &seed.to_string(), "--max-commits", "20"])
@@ -494,31 +510,33 @@ fn writer_gets_lock(peer: Peer, env: &TestEnv, seed: u32) -> Result<()> {
         .map_err(|e| e.context(format!("{peer} could not write after a writer was killed")))
 }
 
-/// A writer killed with SIGKILL while it holds the writer lock, inside a
-/// write transaction (`hold-writer`, then writer loops killed at random
-/// points). The other implementation must get the lock and write; nothing
-/// of the killed transactions may be visible; the data and page usage stay
+/// A writer is killed with SIGKILL while it holds the writer lock, inside
+/// a write transaction.
+///
+/// First a `hold-writer` is killed, then writer loops at random points.
+/// The other implementation must get the lock and write. Nothing of the
+/// killed transactions may be visible. The data and page usage stay
 /// consistent.
 ///
-/// Linux and FreeBSD: the writer lock is a robust process-shared mutex.
-/// With another process keeping the environment open, the next writer gets
-/// `EOWNERDEAD`, recovers (`mdb_mutex_failed`) and continues.
+/// What happens to the lock depends on the platform:
 ///
-/// macOS: the writer lock is a POSIX semaphore, which is not robust (in C
-/// too): while another process has the environment open, the next writer
-/// waits forever; the scenario checks that it does wait. Once no process
-/// has the environment open, the next opener is exclusive and re-creates
-/// the semaphores, and writing works again. The same holds for the mutex
-/// under QEMU user emulation ([`robust_mutexes`](super::robust_mutexes)).
-///
-/// Windows: the writer lock is a named mutex, which the kernel abandons when
-/// its owner dies: the next writer gets `WAIT_ABANDONED` (C's
-/// `MDB_OWNERDEAD`), recovers and continues, as on Linux.
-///
-/// OpenBSD, NetBSD, DragonFly: 0.9 lock files use POSIX semaphores, as on
-/// macOS; the System V semaphore set of a 1.0 lock file is released by the
-/// kernel when its holder dies (`SEM_UNDO`), so the next writer gets it
-/// ([`writer_lock_recovers`](super::writer_lock_recovers)).
+/// * Linux and FreeBSD: the writer lock is a robust process-shared mutex.
+///   With another process keeping the environment open, the next writer
+///   gets `EOWNERDEAD`, recovers (`mdb_mutex_failed`) and continues.
+/// * macOS: the writer lock is a POSIX semaphore, which is not robust, in
+///   C too. While another process has the environment open, the next
+///   writer waits forever. The scenario checks that it does wait. Once no
+///   process has the environment open, the next opener is exclusive and
+///   re-creates the semaphores, and writing works again. The same holds
+///   for the mutex under QEMU user emulation
+///   ([`robust_mutexes`](super::robust_mutexes)).
+/// * Windows: the writer lock is a named mutex, which the kernel abandons
+///   when its owner dies. The next writer gets `WAIT_ABANDONED`, which is
+///   C's `MDB_OWNERDEAD`. It recovers and continues, as on Linux.
+/// * OpenBSD, NetBSD, DragonFly: 0.9 lock files use POSIX semaphores, as
+///   on macOS. The System V semaphore set of a 1.0 lock file is released
+///   by the kernel when its holder dies (`SEM_UNDO`), so the next writer
+///   gets it ([`writer_lock_recovers`](super::writer_lock_recovers)).
 pub fn killed_writer(pair: Pair) -> Result<()> {
     let robust = super::writer_lock_recovers(pair.format);
     let env = new_env(&pair, 512 * MIB)?;
@@ -529,8 +547,8 @@ pub fn killed_writer(pair: Pair) -> Result<()> {
         .args(["kw", "0", "1"])
         .run()?;
 
-    // Keeps the environment open, so that the next opener is not exclusive
-    // (an exclusive opener re-initialises the lock file).
+    // Keeps the environment open, so that the next opener is not
+    // exclusive. An exclusive opener re-initialises the lock file.
     let mut keeper = pair
         .reference()
         .on("hold-env", &env)
@@ -598,13 +616,15 @@ pub fn killed_writer(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// The write script of [`same_writes_same_pages`]: every fill variant,
-/// deletes of each kind, `mdb_drop` both ways, a deterministic writer loop
-/// (nested transactions, aborts; bounded by commits, not time) and
-/// `nested-test`. The item counts are [`Pair::scaled`] (keys, or the
-/// duplicates of DBs whose keys have sub-DBs, and the items per
-/// transaction): the script of the OS page size is the same at every
-/// page size.
+/// The write script of [`same_writes_same_pages`].
+///
+/// It has every fill variant, deletes of each kind, `mdb_drop` both ways,
+/// a deterministic writer loop and `nested-test`. The writer loop has
+/// nested transactions and aborts. It is bounded by commits, not time.
+///
+/// The item counts are [`Pair::scaled`]: the keys, or the duplicates of
+/// DBs whose keys have sub-DBs, and the items per transaction. The script
+/// of the OS page size is the same at every page size.
 fn same_writes(pair: &Pair) -> Vec<Vec<String>> {
     let n = |count: u32| pair.scaled_arg(count);
     let step = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
@@ -794,10 +814,14 @@ fn same_writes(pair: &Pair) -> Vec<Vec<String>> {
 }
 
 /// The writer and the reader each run the same script of writes on an
-/// environment of their own; after every step the two data files must
-/// hold the same pages: the same trees on the same page numbers with the
-/// same contents, the same free lists and the same meta pages
-/// ([`crate::pagecmp`]; bytes C leaves uninitialised are not compared).
+/// environment of their own. After every step the two data files must
+/// hold the same pages.
+///
+/// That means the same trees on the same page numbers with the same
+/// contents, the same free lists and the same meta pages
+/// ([`crate::pagecmp`]). Bytes that C leaves uninitialised are not
+/// compared.
+///
 /// So the Rust write path makes exactly C's decisions: page allocation and
 /// reuse, split points, free-list records, sub-page growth, overflow
 /// placement.

@@ -1,11 +1,13 @@
 //! Every interop scenario on LMDB 1.0 environments with an external peer
-//! ([`interop::Peer::External`]) in a pair: with C 1.0 (`cpeer10`), Rust
-//! (`rpeer`) and C on rlmdb (`cpeer_capi`) both ways, and it on both
-//! sides. C 1.0 verifies and audits as the reference.
+//! ([`interop::Peer::External`]) in a pair. It is paired with C 1.0
+//! (`cpeer10`), Rust (`rpeer`) and C on rlmdb (`cpeer_capi`), both ways,
+//! and with itself on both sides. C 1.0 verifies and audits as the
+//! reference.
 //!
-//! Skipped (`[interop] SKIPPED`) unless `INTEROP_PEER` names a peer that
-//! opens 1.0 environments (README.md, "External peers"). Test names are
-//! `<pair>::<scenario>`, e.g. `external_writes_c10_reads::mvcc_hold_reader`.
+//! The tests are skipped (`[interop] SKIPPED`) unless `INTEROP_PEER` names
+//! a peer that opens 1.0 environments (README.md, "External peers"). Test
+//! names are `<pair>::<scenario>`, e.g.
+//! `external_writes_c10_reads::mvcc_hold_reader`.
 
 mod external_writes_c10_reads {
     interop::scenario_tests!(

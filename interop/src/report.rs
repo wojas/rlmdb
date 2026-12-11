@@ -1,8 +1,8 @@
 //! Parsers for the output of peer commands.
 //!
-//! Peers print `key=value` tokens separated by spaces, one record per line
-//! (`README.md` lists every command's lines). Both peers must print the same
-//! format, so these parsers double as its specification.
+//! Peers print `key=value` tokens separated by spaces, one record per
+//! line. `README.md` lists the lines of every command. Both peers must
+//! print the same format, so these parsers double as its specification.
 
 use std::str::FromStr;
 
@@ -157,7 +157,8 @@ impl CreateReport {
 pub struct WriteReport {
     /// Keys written or deleted.
     pub keys: u64,
-    /// For fill: entries in the DB afterwards; for delete: entries deleted.
+    /// For a fill, the entries in the DB afterwards. For a delete, the
+    /// entries deleted.
     pub entries: u64,
     /// Transactions committed.
     pub txns: u64,
@@ -418,8 +419,9 @@ pub struct ReaderLoopReport {
     pub first_commit: u64,
     /// `#commits` of the last snapshot.
     pub last_commit: u64,
-    /// Steps back of `#commits` tolerated as C LMDB's reader meta race
-    /// (`KNOWN_C_BUGS.md` row 31; `cpeer` only, `rpeer` prints 0).
+    /// Steps back of `#commits` tolerated as the reader meta race of
+    /// C LMDB (`KNOWN_C_BUGS.md` row 31). Only `cpeer` has them, `rpeer`
+    /// prints 0.
     pub meta_races: u64,
 }
 

@@ -1,20 +1,25 @@
-//! Scenarios with environments of both formats open at once: one rlmdb
-//! process with an LMDB 0.9 and an LMDB 1.0 environment (`rpeer
-//! formats-loop`), next to the C peer of each release on its own
-//! environment. `tests/mixed_formats.rs` runs them.
+//! Scenarios with environments of both formats open at once.
 //!
-//! What can go wrong is shared state in the process: the per-format page
-//! layouts and lock-file descriptors, the registry of open environments,
-//! the semaphores and mutexes of two lock-file versions, the default
-//! format. Each environment must still look to its C peer exactly as one
-//! of its own release.
+//! One rlmdb process has an LMDB 0.9 and an LMDB 1.0 environment open
+//! (`rpeer formats-loop`). The C peer of each release works on its own
+//! environment next to it. `tests/mixed_formats.rs` runs the scenarios.
+//!
+//! What can go wrong is shared state in the process:
+//!
+//! * the per-format page layouts and lock-file descriptors,
+//! * the registry of open environments,
+//! * the semaphores and mutexes of two lock-file versions,
+//! * the default format.
+//!
+//! Each environment must still look to its C peer exactly as one of its
+//! own release.
 
 use super::{audit, create, finish_reader_loop, log, loop_secs, Pair, MIB};
 use crate::report::{ReaderLoopReport, WriterLoopReport};
 use crate::{ensure, Error, Format, Peer, Result, TestEnv};
 
-/// The line of `rpeer formats-loop`'s output that starts with `prefix`
-/// (`writer format=0.9`, `reader format=1.0`, ...).
+/// The line of the output of `rpeer formats-loop` that starts with
+/// `prefix`, such as `writer format=0.9` or `reader format=1.0`.
 fn line_of<'a>(stdout: &'a str, prefix: &str) -> Result<&'a str> {
     stdout
         .lines()
@@ -26,15 +31,21 @@ fn line_of<'a>(stdout: &'a str, prefix: &str) -> Result<&'a str> {
         })
 }
 
-/// Both formats in one process. `rpeer formats-loop` keeps a 0.9 and a 1.0
-/// environment open and runs a writer loop on each (one thread each) while
-/// its main thread checks snapshots of both; at the same time C 0.9 runs a
-/// writer loop on the 0.9 environment and C 1.0 one on the 1.0
-/// environment, with reader loops of the C peer and of C on rlmdb on each.
-/// Per environment the writer lock serialises the writers (`#commits` ends
-/// at exactly 1 + the sum of their commits), every reader sees consistent
-/// snapshots, the file keeps its format and passes the audit of its C
-/// release and of rlmdb.
+/// Both formats in one process.
+///
+/// `rpeer formats-loop` keeps a 0.9 and a 1.0 environment open. It runs a
+/// writer loop on each, in one thread each, while its main thread checks
+/// snapshots of both. At the same time C 0.9 runs a writer loop on the
+/// 0.9 environment, and C 1.0 one on the 1.0 environment. Reader loops of
+/// the C peer and of C on rlmdb run on each.
+///
+/// For each environment these must hold:
+///
+/// * The writer lock serialises the writers: `#commits` ends at exactly
+///   1 + the sum of their commits.
+/// * Every reader sees consistent snapshots.
+/// * The file keeps its format.
+/// * The file passes the audit of its C release and of rlmdb.
 pub fn formats_in_one_process() -> Result<()> {
     let envs = [
         TestEnv::new()?.with_format(Format::V09),

@@ -5,11 +5,11 @@
 //! subprocesses.
 //!
 //! The second oracle, LMDB 1.0, is built the same way from the vendored 1.0
-//! sources in `../tests/lmdb-c/1.0` (the pinned `mdb.RE/1.0` commit, see
-//! `README.md`): the functions ending in `10` ([`mdb_stat10`], [`mtest10`],
-//! [`cpeer10`] …). Its executables are named after the 0.9 ones with `10`
-//! appended, after an underscore when the name ends in a digit
-//! (`mdb_stat10`, `mtest10`, `mtest2_10`).
+//! sources in `../tests/lmdb-c/1.0`. That is the pinned `mdb.RE/1.0`
+//! commit, see `README.md`. The functions ending in `10` return its
+//! programs ([`mdb_stat10`], [`mtest10`], [`cpeer10`] …). Its executables
+//! are named after the 0.9 ones with `10` appended, after an underscore
+//! when the name ends in a digit (`mdb_stat10`, `mtest10`, `mtest2_10`).
 //!
 //! One more C program is linked at test time: [`cpeer_capi`], the C peer
 //! linked against the *Rust* `librlmdb.a` of `rlmdb-capi`.
@@ -52,7 +52,7 @@ pub fn mdb_copy() -> &'static Path {
 
 /// The upstream test programs `mtest`, `mtest2` … `mtest5`, by name.
 ///
-/// (`mtest6` needs an `MDB_DEBUG` build and is not built, as upstream.)
+/// `mtest6` needs an `MDB_DEBUG` build and is not built, as upstream.
 pub fn mtest(name: &str) -> Option<&'static Path> {
     let p = match name {
         "mtest" => env!("INTEROP_MTEST"),
@@ -74,16 +74,18 @@ pub fn writeops() -> &'static Path {
     Path::new(env!("INTEROP_WRITEOPS"))
 }
 
-/// [`writeops`] built against LMDB 1.0; its optional sixth argument sets
+/// [`writeops`] built against LMDB 1.0. Its optional sixth argument sets
 /// the page size of a new environment (`mdb_env_set_pagesize`).
 pub fn writeops10() -> &'static Path {
     Path::new(env!("INTEROP_WRITEOPS10"))
 }
 
 /// [`writeops10`] against a 1.0 library built with `-DNDEBUG`, as C
-/// release builds are: no `mdb_assert`s. For scripts that trip an assertion
-/// on a state C's arithmetic handles (see `interop/build.rs`); every other
-/// test takes the upstream flags of [`writeops10`].
+/// release builds are. It has no `mdb_assert`s.
+///
+/// It is for scripts that trip an assertion on a state that C's
+/// arithmetic handles, see `interop/build.rs`. Every other test takes the
+/// upstream flags of [`writeops10`].
 pub fn writeops10_ndebug() -> &'static Path {
     Path::new(env!("INTEROP_WRITEOPS10_NDEBUG"))
 }
@@ -95,11 +97,13 @@ pub fn cpeer10() -> &'static Path {
     Path::new(env!("INTEROP_CPEER10"))
 }
 
-/// `c/layout_dump.c` built against the LMDB 1.0 `mdb.c`: the same lines as
-/// [`layout_dump`] where the structures agree, plus the 1.0-only values
-/// (`mp_txnid`, `MDB_ovpage`, the parts of `MDB_LOCK_FORMAT`, the maximum
-/// key size per page size). It creates and removes small environments in a
-/// fresh directory under `$TMPDIR`.
+/// `c/layout_dump.c` built against the LMDB 1.0 `mdb.c`.
+///
+/// It prints the same lines as [`layout_dump`] where the structures agree,
+/// plus the values that only 1.0 has: `mp_txnid`, `MDB_ovpage`, the parts
+/// of `MDB_LOCK_FORMAT`, and the maximum key size per page size. It
+/// creates and removes small environments in a fresh directory under
+/// `$TMPDIR`.
 pub fn layout_dump10() -> &'static Path {
     Path::new(env!("INTEROP_LAYOUT_DUMP10"))
 }
@@ -124,17 +128,17 @@ pub fn mdb_copy10() -> &'static Path {
     Path::new(env!("INTEROP_MDB_COPY10"))
 }
 
-/// The upstream LMDB 1.0 `mdb_drop` tool (1.0 only; 0.9 has no `mdb_drop`).
+/// The upstream LMDB 1.0 `mdb_drop` tool. 0.9 has no `mdb_drop`.
 pub fn mdb_drop10() -> &'static Path {
     Path::new(env!("INTEROP_MDB_DROP10"))
 }
 
-/// The upstream LMDB 1.0 test programs, by their upstream name (`mtest`,
-/// `mtest2` … `mtest5`, `mtest_remap`, `mtest_enc`, `mtest_enc3`); see
+/// The upstream LMDB 1.0 test programs, by their upstream name: `mtest`,
+/// `mtest2` … `mtest5`, `mtest_remap`, `mtest_enc`, `mtest_enc3`. See
 /// [`MTESTS10`].
 ///
-/// Not built: `mtest6` (needs `MDB_DEBUG`), `mtest_enc2` and `mtest_enc4`
-/// (they load the libsodium crypto module).
+/// Not built: `mtest6`, which needs `MDB_DEBUG`, and `mtest_enc2` and
+/// `mtest_enc4`, which load the libsodium crypto module.
 pub fn mtest10(name: &str) -> Option<&'static Path> {
     let p = match name {
         "mtest" => env!("INTEROP_MTEST10"),
@@ -178,9 +182,9 @@ pub fn lmdb10_src() -> &'static Path {
     Path::new(env!("INTEROP_LMDB10_SRC"))
 }
 
-/// System libraries a C program needs next to the Rust `librlmdb.a` (as
-/// `rlmdb-capi/DETAILS.md` lists them; on macOS the compiler driver adds
-/// them).
+/// The system libraries that a C program needs next to the Rust
+/// `librlmdb.a`, as `rlmdb-capi/DETAILS.md` lists them. On macOS the
+/// compiler driver adds them.
 fn rust_native_libs() -> &'static [&'static str] {
     if cfg!(all(windows, target_env = "msvc")) {
         &[
@@ -298,10 +302,12 @@ const STATICLIB: &str = if cfg!(target_env = "msvc") {
     "librlmdb.a"
 };
 
-/// The Rust `librlmdb.a` built by cargo for the `librlmdb` package of
-/// `rlmdb-capi` (a dev-dependency of this crate, so it is built before the
-/// tests), among cargo's outputs for the running test executable
-/// ([`built_file`]).
+/// The Rust `librlmdb.a` that cargo built for the `librlmdb` package of
+/// `rlmdb-capi`.
+///
+/// That package is a dev-dependency of this crate, so it is built before
+/// the tests. The file is looked for among the outputs of cargo for the
+/// running test executable ([`built_file`]).
 pub fn rust_staticlib() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     built_file(STATICLIB).ok_or_else(|| {
@@ -314,20 +320,26 @@ pub fn rust_staticlib() -> Result<PathBuf> {
 }
 
 /// The file `name` that cargo built for the profile of the running test
-/// executable: in `target/<profile>` (where cargo copies the outputs of
-/// the packages it was asked to build), in `deps` (cargo before 1.100) or
-/// in `build/<package>/<hash>/out` (cargo 1.100, also for dependencies).
-/// The newest if there are several: a target directory may hold the
-/// outputs of older builds.
+/// executable. It is looked for in:
+///
+/// * `target/<profile>`, where cargo copies the outputs of the packages it
+///   was asked to build,
+/// * `deps` (cargo before 1.100),
+/// * `build/<package>/<hash>/out` (cargo 1.100, also for dependencies).
+///
+/// If there are several, the newest is returned. A target directory may
+/// hold the outputs of older builds.
 pub fn built_file(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     find_built_file(&exe, name)
 }
 
-/// The directory of cargo's outputs for this build profile
+/// The directory of the outputs of cargo for this build profile
 /// (`target/<profile>`), found from the path of the running test
-/// executable. Cargo before 1.100 puts that in `target/<profile>/deps`;
-/// cargo 1.100's build directory keeps it in
+/// executable.
+///
+/// Cargo before 1.100 puts that executable in `target/<profile>/deps`.
+/// The build directory of cargo 1.100 keeps it in
 /// `target/<profile>/build/<package>/<hash>/out`.
 fn profile_dir(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
@@ -364,9 +376,11 @@ fn find_built_file(exe: &Path, name: &str) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
-/// Links `cpeer_capi` from the recipe `build.rs` wrote and the Rust
-/// `librlmdb.a`; returns its path. Written under a temporary name and
-/// renamed, so concurrent test processes never run a half-written file.
+/// Links `cpeer_capi` from the recipe that `build.rs` wrote and the Rust
+/// `librlmdb.a`. Returns its path.
+///
+/// It is written under a temporary name and renamed, so concurrent test
+/// processes never run a half-written file.
 fn link_cpeer_capi() -> Result<PathBuf> {
     let recipe_path = env!("INTEROP_CPEER_CAPI_LINK");
     let recipe = std::fs::read_to_string(recipe_path)?;
@@ -416,12 +430,13 @@ fn link_cpeer_capi() -> Result<PathBuf> {
 }
 
 /// The C peer linked against the Rust `librlmdb.a` of `rlmdb-capi`
-/// ([`crate::Peer::COnRust`]): the same C program as [`cpeer`], compiled
-/// against the same LMDB 0.9 `lmdb.h` and rlmdb's `rlmdb.h`, with the
-/// library swapped.
+/// ([`crate::Peer::COnRust`]).
 ///
-/// Linked once per test process (the first call), so it always uses the
-/// `librlmdb.a` the tests were built with.
+/// It is the same C program as [`cpeer`], compiled against the same
+/// LMDB 0.9 `lmdb.h` and rlmdb's `rlmdb.h`, with the library swapped.
+///
+/// It is linked once per test process, at the first call, so it always
+/// uses the `librlmdb.a` that the tests were built with.
 pub fn cpeer_capi() -> Result<&'static Path> {
     static PATH: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
     match PATH.get_or_init(|| link_cpeer_capi().map_err(|e| e.message().to_owned())) {
@@ -440,9 +455,10 @@ mod tests {
         std::fs::write(p, b"x").unwrap();
     }
 
-    /// Both layouts of cargo's outputs: `deps` (before 1.100) and
-    /// `build/<package>/<hash>/out` (1.100), with a file of a dependency
-    /// that only the new layout keeps in its unit's directory.
+    /// Both layouts of the outputs of cargo: `deps` (before 1.100) and
+    /// `build/<package>/<hash>/out` (1.100). The test has a file of a
+    /// dependency that only the second layout keeps in the directory of
+    /// its unit.
     #[test]
     fn built_files_in_both_layouts() {
         let scratch = crate::testenv::temp_root().unwrap();

@@ -80,7 +80,7 @@ fn scalar_types_are_64_bit() {
     for t in ["pgno_t", "txnid_t", "size_t"] {
         assert_eq!(get(&format!("sizeof({t})")), 8, "{t}");
     }
-    // 8 bytes but on illumos and Solaris (an unsigned int).
+    // 8 bytes, except on illumos and Solaris, where it is an unsigned int.
     assert_eq!(get("sizeof(pthread_t)"), sys::PTHREAD_SIZE as u64);
     assert_eq!(get("sizeof(indx_t)"), 2);
     assert_eq!(get("sizeof(pid_t)"), 4);
@@ -110,7 +110,8 @@ fn node() {
     assert_eq!(get("NODESIZE"), 8);
     assert_eq!(get("offsetof(MDB_node.mn_data)"), 8);
     assert_eq!(get("alignof(MDB_node)"), 2);
-    // Little-endian hosts: mn_lo first; big-endian hosts swap lo and hi.
+    // Little-endian hosts have mn_lo first. Big-endian hosts swap lo and
+    // hi.
     let (lo, hi) = if cfg!(target_endian = "little") {
         (0, 2)
     } else {
@@ -167,8 +168,8 @@ fn meta() {
 #[test]
 fn reader_slot() {
     assert_eq!(get("sizeof(MDB_reader)"), 64);
-    // mrb_tid: a pthread_t (8 bytes, or 4 on illumos and Solaris), a DWORD
-    // on Windows.
+    // mrb_tid is a pthread_t, which has 8 bytes, or 4 on illumos and
+    // Solaris. On Windows it is a DWORD.
     let (tid_off, tid_size) = if cfg!(windows) || sys::PTHREAD_SIZE == 4 {
         (12, 4)
     } else {
@@ -252,10 +253,11 @@ fn lock_file_header() {
     }
 }
 
-/// Sizes and alignments of the C types the lock file's fields come from,
-/// as the Rust library is compiled against them (`libc` on Unix; on
-/// Windows mdb.c's `MDB_PID_T` is `int`, and `pthread_t`,
-/// `pthread_mutex_t` and `mdb_mutex_t` are `HANDLE`s).
+/// Sizes and alignments of the C types that the fields of the lock file
+/// come from, as the Rust library is compiled against them.
+///
+/// On Unix they come from `libc`. On Windows mdb.c's `MDB_PID_T` is `int`,
+/// and `pthread_t`, `pthread_mutex_t` and `mdb_mutex_t` are `HANDLE`s.
 #[cfg(unix)]
 mod sys {
     use std::mem::{align_of, size_of};
@@ -276,12 +278,16 @@ mod sys {
     pub const MUTEX_ALIGN: usize = align_of::<*mut std::ffi::c_void>();
 }
 
-/// Every value `layout_dump` prints that has a counterpart in the Rust
-/// library, as the library sees it: constants from `rlmdb::consts` and
-/// `rlmdb::format::layout`, sizes of the fields of its decoded structs, and
-/// the lock-file lines of `lock_lines`. On Linux the lock-file offsets
-/// depend on `sizeof(pthread_mutex_t)`, which both sides take from the
-/// platform's C headers (`libc` on the Rust side).
+/// Every value that `layout_dump` prints and that has a counterpart in the
+/// Rust library, as the library sees it:
+///
+/// * constants from `rlmdb::consts` and `rlmdb::format::layout`,
+/// * sizes of the fields of its decoded structs,
+/// * the lock-file lines of `lock_lines`.
+///
+/// On Linux the lock-file offsets depend on `sizeof(pthread_mutex_t)`.
+/// Both sides take it from the C headers of the platform, the Rust side
+/// through `libc`.
 fn rust_layout() -> Vec<(String, u64)> {
     use rlmdb::consts as c;
     use rlmdb::format::layout as l;
@@ -289,8 +295,8 @@ fn rust_layout() -> Vec<(String, u64)> {
     use std::mem::{align_of, size_of, size_of_val};
 
     // The lock file names its locks (semaphores, Windows mutexes) or holds
-    // them (pthread mutexes); semaphores and Android's mutexes are not
-    // robust.
+    // them (pthread mutexes). Semaphores and the mutexes of Android are
+    // not robust.
     let sem = lockfile::LOCK_V09.objects.stores_names();
     let robust = lockfile::ROBUST_SUPPORTED;
     let mutex_align = if sem { 1 } else { sys::MUTEX_ALIGN };
@@ -512,10 +518,11 @@ const NOT_COMPARED: &[(&str, &str)] = &[
     ("alignof(MDB_txninfo)", "Rust decodes byte slices and has no struct alignment"),
 ];
 
-/// The Rust library's layout constants equal the C build's, for every value
-/// `layout_dump` prints (on macOS and on Linux, where the lock file embeds
-/// `pthread_mutex_t`s). A value `layout_dump` starts printing must be added
-/// to [`rust_layout`] or [`NOT_COMPARED`].
+/// The layout constants of the Rust library equal those of the C build,
+/// for every value that `layout_dump` prints. This holds on macOS and on
+/// Linux, where the lock file embeds `pthread_mutex_t`s. A value that
+/// `layout_dump` starts printing must be added to [`rust_layout`] or
+/// [`NOT_COMPARED`].
 #[test]
 fn rust_layout_matches_c() {
     let l = layout();

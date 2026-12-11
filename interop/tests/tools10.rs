@@ -1,18 +1,24 @@
-//! The tools of `rlmdb-tools` on LMDB 1.0 environments against C 1.0's
-//! (`mdb_load10`, `mdb_stat10`, `mdb_dump10`, `mdb_drop10`, `mdb_copy10`):
-//! the same standard output, messages and exit codes, and the same files.
-//! The Rust tools run as `rtools <tool>` (`src/bin/rtools.rs`); both sides
-//! run with `argv[0]` set to the tool's name, so messages that name the
-//! program compare byte for byte. The tools' options and usage lines are
-//! those of 0.9 (`rlmdb-tools/tests` compares them with C 0.9's), 1.0's
-//! `-v` and 1.0's `-i` of `mdb_dump` and `mdb_load` (incremental dumps,
-//! compared here byte for byte), so only those options are compared here.
+//! The tools of `rlmdb-tools` on LMDB 1.0 environments against those of
+//! C 1.0 (`mdb_load10`, `mdb_stat10`, `mdb_dump10`, `mdb_drop10`,
+//! `mdb_copy10`): the same standard output, messages and exit codes, and
+//! the same files.
 //!
-//! One difference is not ported (`KNOWN_C_BUGS.md`, section "LMDB 1.0"):
-//! C 1.0's `mdb_env_info` reports the process's own map address when the
-//! file records none, so `mdb_stat10 -e` prints it and `mdb_dump10` writes
-//! it as `mapaddr=` into every dump. rlmdb reports what the file records
-//! (0), as 0.9 does; [`c10`] puts C 1.0's output in that form.
+//! The Rust tools run as `rtools <tool>` (`src/bin/rtools.rs`). Both sides
+//! run with `argv[0]` set to the name of the tool, so messages that name
+//! the program compare byte for byte.
+//!
+//! The options and usage lines of the tools are those of 0.9, which
+//! `rlmdb-tools/tests` compares with C 0.9's, plus two of 1.0: `-v`, and
+//! the `-i` of `mdb_dump` and `mdb_load` (incremental dumps, compared here
+//! byte for byte). So only those two options are compared here.
+//!
+//! # A difference that is not ported
+//!
+//! C 1.0's `mdb_env_info` reports the map address of the process itself
+//! when the file records none (`KNOWN_C_BUGS.md`, section "LMDB 1.0"). So
+//! `mdb_stat10 -e` prints it, and `mdb_dump10` writes it as `mapaddr=`
+//! into every dump. rlmdb reports what the file records (0), as 0.9 does.
+//! [`c10`] puts the output of C 1.0 in that form.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,8 +38,8 @@ struct Run {
 }
 
 /// The output of `child` (the command `label`) once it has exited. A tool
-/// that hangs is killed after the peers' time limit and fails the test
-/// with its command line, instead of blocking the test run.
+/// that hangs is killed after the time limit of the peers. It then fails
+/// the test with its command line, instead of blocking the test run.
 fn wait(child: std::process::Child, label: &str) -> std::process::Output {
     interop::wait_with_output(child, label).unwrap_or_else(|e| panic!("{e}"))
 }
@@ -76,12 +82,16 @@ fn c10_bin(tool: &str) -> &'static Path {
     }
 }
 
-/// C 1.0's `tool` with `args`, as `argv[0] = tool`, its output as
-/// rlmdb's tool prints it for a file without a recorded map address (an
-/// environment created without `MDB_FIXEDMAP`, as all of [`c10_env`]'s):
-/// `mdb_stat -e`'s `Map address` is a NULL `%p` (`0x0` on macOS, `(nil)`
-/// with glibc) and `mdb_dump` has no `mapaddr=` line (see the module
-/// documentation).
+/// C 1.0's `tool` with `args`, as `argv[0] = tool`. Its output is put in
+/// the form in which the tool of rlmdb prints it for a file without a
+/// recorded map address. That is an environment created without
+/// `MDB_FIXEDMAP`, as all of [`c10_env`] are.
+///
+/// * The `Map address` of `mdb_stat -e` is a NULL `%p`: `0x0` on macOS,
+///   `(nil)` with glibc.
+/// * `mdb_dump` has no `mapaddr=` line.
+///
+/// See the module documentation.
 fn c10(tool: &str, args: &[&str], stdin: &[u8]) -> Run {
     let mut run = c10_raw(tool, args, stdin);
     let null = rlmdb_tools::cfmt::pointer(0);
@@ -109,7 +119,8 @@ fn c10_raw(tool: &str, args: &[&str], stdin: &[u8]) -> Run {
 }
 
 /// The map address recorded in the newest meta page of the environment at
-/// `env` (`mm_address`; not 0 only for `MDB_FIXEDMAP` creators).
+/// `env` (`mm_address`). It is not 0 only for creators with
+/// `MDB_FIXEDMAP`.
 fn recorded_map_address(env: &Path) -> u64 {
     let e = rlmdb::Environment::builder()
         .flags(EnvironmentFlags::READ_ONLY | EnvironmentFlags::NO_LOCK)
@@ -129,10 +140,12 @@ fn rust(tool: &str, args: &[&str], stdin: &[u8]) -> Run {
     rust_var(tool, args, stdin, None)
 }
 
-/// Runs `tool args` (the environment last) on both sides and requires the
-/// same result, but for the exit code of `mdb_stat -r` without `-a`, `-s`
-/// or `-f`, which is 1 in C 1.0 as in 0.9 and 0 in rlmdb
-/// (`KNOWN_C_BUGS.md` row 2).
+/// Runs `tool args`, with the environment last, on both sides and requires
+/// the same result.
+///
+/// The one exception is the exit code of `mdb_stat -r` without `-a`, `-s`
+/// or `-f`. It is 1 in C 1.0 as in 0.9, and 0 in rlmdb (`KNOWN_C_BUGS.md`
+/// row 2).
 fn assert_same(tool: &str, args: &[&str]) -> Run {
     let env = Path::new(args.last().expect("an environment"));
     let mut c = if recorded_map_address(env) == 0 {
@@ -153,9 +166,9 @@ fn assert_same(tool: &str, args: &[&str]) -> Run {
     r
 }
 
-/// A new temporary directory: under `$RLMDB_TEST_SCRATCH` if set (CI
-/// points it at a file system in memory), else in the system's temporary
-/// directory. Copies go to [`disk_tmp`].
+/// A new temporary directory. It is under `$RLMDB_TEST_SCRATCH` if set,
+/// which CI points at a file system in memory, else in the temporary
+/// directory of the system. Copies go to [`disk_tmp`].
 fn tmp() -> tempfile::TempDir {
     let mut b = tempfile::Builder::new();
     b.prefix("interop-tools10-");
@@ -169,10 +182,11 @@ fn tmp() -> tempfile::TempDir {
 }
 
 /// A new temporary directory under `target/tmp`, on the disk, whatever
-/// `$RLMDB_TEST_SCRATCH` says, for the targets of copies: C and rlmdb
-/// write them with `O_DIRECT` on Linux, which a disk file system honours
-/// (writes aligned to its logical block size) and tmpfs ignores
-/// (`interop::TestEnv::derived_on_disk`).
+/// `$RLMDB_TEST_SCRATCH` says. It is for the targets of copies.
+///
+/// C and rlmdb write them with `O_DIRECT` on Linux. A disk file system
+/// honours that, with writes aligned to its logical block size, and tmpfs
+/// ignores it (`interop::TestEnv::derived_on_disk`).
 fn disk_tmp() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("interop-tools10-")
@@ -193,11 +207,16 @@ fn maxkey10(ps: usize) -> usize {
     (((ps - 24) / 2) & !1) - 2 - 56
 }
 
-/// `mdb_dump` input with `db_pagesize=ps`: a main DB with small values,
-/// overflow values and (where the page allows) keys longer than 511 bytes;
-/// a DUPSORT DB with keys whose duplicates fit a sub-page and keys whose
-/// duplicates need a sub-DB; a DUPFIXED DB; an INTEGERKEY DB. With
-/// `empty_key`, the main DB also has a record with an empty key.
+/// `mdb_dump` input with `db_pagesize=ps`:
+///
+/// * a main DB with small values, overflow values and, where the page
+///   allows, keys longer than 511 bytes,
+/// * a DUPSORT DB with keys whose duplicates fit a sub-page and keys whose
+///   duplicates need a sub-DB,
+/// * a DUPFIXED DB,
+/// * an INTEGERKEY DB.
+///
+/// With `empty_key`, the main DB also has a record with an empty key.
 fn dump_input(ps: usize, empty_key: bool) -> String {
     let max = maxkey10(ps);
     let header = |name: Option<&str>, flags: &str| {
@@ -289,10 +308,13 @@ fn assert_same_files(c: &Path, r: &Path, what: &str) {
         .unwrap_or_else(|e| panic!("{what}: {e}"));
 }
 
-/// `mdb_load -F 1.0` (and with `RLMDB_DEFAULT_FORMAT=1.0`) against
-/// `mdb_load10`: the same messages, and page for page the same file
-/// (`interop::pagecmp`). Not byte for byte: C 1.0 leaves stale bytes of its
-/// scratch page in the unused space of pages and sub-pages, rlmdb zeros.
+/// `mdb_load -F 1.0`, and `mdb_load` with `RLMDB_DEFAULT_FORMAT=1.0`,
+/// against `mdb_load10`: the same messages, and page for page the same
+/// file (`interop::pagecmp`).
+///
+/// The files are not the same byte for byte. C 1.0 leaves stale bytes of
+/// its scratch page in the unused space of pages and sub-pages, and rlmdb
+/// leaves zeros.
 #[test]
 fn mdb_load_f_1_0_matches_mdb_load10() {
     for ps in [1024, 4096, 65536] {
@@ -339,9 +361,9 @@ fn mdb_load_skips_empty_keys_like_mdb_load10() {
 }
 
 /// `mdb_load -N` commits after every 100 records it stores, not counting
-/// the ones it skips (the key exists), as `mdb_load10` (and C 0.9's, in
-/// `rlmdb-tools/tests/load.rs`): when the input breaks off, the same
-/// records are committed and the same rolled back.
+/// the ones it skips because the key exists. `mdb_load10` does the same,
+/// and so does C 0.9's (`rlmdb-tools/tests/load.rs`). When the input
+/// breaks off, the same records are committed and the same rolled back.
 #[test]
 fn mdb_load_n_batches_like_mdb_load10() {
     let dir = tmp();
@@ -371,9 +393,9 @@ fn mdb_load_n_batches_like_mdb_load10() {
     }
 }
 
-/// A 1.0 environment of `ps`-byte pages for the read-only tools: the
-/// [`dump_input`] data, loaded by C 1.0, with one database dropped by C
-/// 1.0, so that the free list is not empty.
+/// A 1.0 environment of `ps`-byte pages for the read-only tools. It has
+/// the [`dump_input`] data, loaded by C 1.0. C 1.0 then dropped one
+/// database, so that the free list is not empty.
 fn c10_env(dir: &Path, ps: usize) -> PathBuf {
     let env = new_env(dir, &format!("env{ps}"));
     let c = c10("mdb_load", &[s(&env)], dump_input(ps, false).as_bytes());
@@ -459,23 +481,25 @@ fn mdb_drop_matches_mdb_drop10() {
     let dir = tmp();
     let src = c10_env(dir.path(), 4096);
     drop_runs(dir.path(), &src, "two");
-    // Three named databases: more than the two handles the tool opens with
-    // (mdb_env_set_maxdbs(env, 2)), so emptying the main DB reuses handles.
+    // Three named databases. That is more than the two handles that the
+    // tool opens with (mdb_env_set_maxdbs(env, 2)), so emptying the main
+    // DB reuses handles.
     let three = new_env(dir.path(), "three");
     let c = c10("mdb_load", &[s(&three)], dump_input(1024, false).as_bytes());
     assert_eq!(c.code, 0, "{c:?}");
     drop_runs(dir.path(), &three, "three");
 }
 
-/// Each `mdb_drop` run of C 1.0 and rlmdb on its own copy of `src`: same
-/// output, same file, same view of it through C 1.0's tools.
+/// Each `mdb_drop` run of C 1.0 and rlmdb on its own copy of `src`. They
+/// must give the same output, the same file and the same view of it
+/// through the tools of C 1.0.
 fn drop_runs(dir: &Path, src: &Path, tag: &str) {
     for (i, opts) in [
         &["-s", "dup"][..],
         &["-d", "-s", "fix"][..],
         &["-d", "-s", "dup"][..],
-        // The main DB: C 1.0 deletes its named databases first, so their
-        // pages are freed (0.9 leaks them, KNOWN_C_BUGS.md row 21).
+        // The main DB. C 1.0 deletes its named databases first, so their
+        // pages are freed. 0.9 leaks them (KNOWN_C_BUGS.md row 21).
         &[][..],
         &["-s", "nope"][..],
         &["-d", "-s", "intk"][..],
@@ -557,11 +581,14 @@ fn mdb_copy_matches_mdb_copy10() {
 }
 
 /// `-v` (`MDB_PREVSNAPSHOT`) of `mdb_stat`, `mdb_dump` and `mdb_copy`
-/// against C 1.0's, on environments whose last commit (C 1.0's `mdb_drop`)
-/// freed pages: the same output, and with `mdb_copy -v -c` the same file.
-/// `mdb_copy -v` without `-c` differs (`KNOWN_C_BUGS.md` row 69): C 1.0's
-/// copy keeps the latest commit's meta page, rlmdb's is a copy of the
-/// previous snapshot; the two files differ in that page only.
+/// against those of C 1.0, on environments whose last commit freed pages.
+/// That commit is an `mdb_drop` by C 1.0.
+///
+/// The output must be the same, and with `mdb_copy -v -c` the file too.
+/// `mdb_copy -v` without `-c` differs (`KNOWN_C_BUGS.md` row 69). The copy
+/// of C 1.0 keeps the meta page of the latest commit. The copy of rlmdb is
+/// a copy of the previous snapshot. The two files differ in that page
+/// only.
 #[test]
 fn dash_v_matches_c10() {
     let dir = tmp();
@@ -683,8 +710,8 @@ fn last_txnid(env: &Path) -> u64 {
     e.info().unwrap().last_txnid as u64
 }
 
-/// The page size of a new 1.0 environment that asks for none (the OS
-/// page size, as in C 1.0).
+/// The page size of a new 1.0 environment that asks for none. It is the OS
+/// page size, as in C 1.0.
 fn default_page_size10() -> usize {
     let dir = tmp();
     let e = rlmdb::Environment::builder()
@@ -701,10 +728,12 @@ fn copy_env(src: &Path, dir: &Path, name: &str) -> PathBuf {
     dst
 }
 
-/// `mdb_dump -i` against `mdb_dump10 -i`: the same incremental dumps on
-/// standard output and in `-f` files, and the same messages and exit
-/// codes for the txnids `sscanf("%zu")` reads or refuses, for a missing
-/// environment and for `-f` files that exist or cannot be created.
+/// `mdb_dump -i` against `mdb_dump10 -i`. They must give:
+///
+/// * the same incremental dumps on standard output and in `-f` files,
+/// * the same messages and exit codes for the txnids that `sscanf("%zu")`
+///   reads or refuses, for a missing environment, and for `-f` files that
+///   exist or cannot be created.
 #[test]
 fn mdb_dump_i_matches_mdb_dump10() {
     let dir = tmp();
@@ -778,11 +807,14 @@ fn mdb_dump_i_matches_mdb_dump10() {
     assert_eq!(c.code, 1, "{c:?}");
 }
 
-/// `mdb_load -i` against `mdb_load10 -i`: the dump of a C 1.0 environment
-/// since a copy of it, from standard input and with `-f`, makes copies of
-/// that copy the same file with both; a new environment (1.0 in both, the
-/// OS page size) gets the same pages; a missing directory and a missing
-/// `-f` file give the same messages.
+/// `mdb_load -i` against `mdb_load10 -i`.
+///
+/// * The dump of a C 1.0 environment since a copy of it is loaded from
+///   standard input and with `-f`. Both tools make copies of that copy the
+///   same file.
+/// * A new environment gets the same pages. It is 1.0 in both, at the OS
+///   page size.
+/// * A missing directory and a missing `-f` file give the same messages.
 #[test]
 fn mdb_load_i_matches_mdb_load10() {
     let dir = tmp();
@@ -862,12 +894,15 @@ fn mdb_load_i_matches_mdb_load10() {
     }
 }
 
-/// Where rlmdb's tools differ from C 1.0's on purpose (rlmdb only): a dump
-/// cut inside a header or a page is an error (`KNOWN_C_BUGS.md` row 66;
-/// C 1.0 reports success, or reads for ever); an LMDB 0.9 environment
-/// cannot be dumped or loaded incrementally (C 1.0 does not open it);
-/// `mdb_load -i` makes a new environment 1.0 whatever the variable says,
-/// and refuses `-F 0.9` as a usage error.
+/// Where the tools of rlmdb differ from those of C 1.0 on purpose. Only
+/// rlmdb runs here.
+///
+/// * A dump cut inside a header or a page is an error (`KNOWN_C_BUGS.md`
+///   row 66). C 1.0 reports success, or reads for ever.
+/// * An LMDB 0.9 environment cannot be dumped or loaded incrementally.
+///   C 1.0 does not open it.
+/// * `mdb_load -i` makes a new environment 1.0 whatever the variable says,
+///   and refuses `-F 0.9` as a usage error.
 #[test]
 fn incremental_tools_beyond_c10() {
     let dir = tmp();
@@ -911,7 +946,7 @@ fn incremental_tools_beyond_c10() {
     let r = rust_bin_run("mdb_load", &["-i", s(&v09)], &dump);
     let stderr = r.stderr.replace("\r\n", "\n");
     assert_eq!((r.code, stderr), (1, enotsup("mdb_env_incr_load")));
-    // -i always means 1.0: -F 0.9 with it is a usage error before
+    // -i always means 1.0. -F 0.9 with it is a usage error before
     // anything is opened, in either order.
     let new09 = new_env(dir.path(), "new09");
     for args in [["-F", "0.9", "-i"], ["-i", "-F", "0.9"]] {

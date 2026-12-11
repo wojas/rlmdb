@@ -3,12 +3,13 @@
 use std::fmt;
 
 /// A harness failure: a peer exited with an error, an output did not parse,
-/// or a check failed. The message includes the command line and the peer's
-/// output where that helps.
+/// or a check failed. The message includes the command line and the output
+/// of the peer where that helps.
 ///
-/// A peer that exits with status 4 does not implement the command yet (or
-/// an LMDB call of `COnRust` failed with `ENOSYS`); such errors are marked
-/// [`is_not_implemented`](Self::is_not_implemented) so that
+/// A peer that exits with status 4 does not implement the command yet. It
+/// exits the same way when an LMDB call of `COnRust` failed with `ENOSYS`.
+/// Such errors are marked
+/// [`is_not_implemented`](Self::is_not_implemented), so that
 /// [`scenario_tests!`](crate::scenario_tests) can report the scenario as
 /// skipped instead of failed.
 #[derive(Debug)]

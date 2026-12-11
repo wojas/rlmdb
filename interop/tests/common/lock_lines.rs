@@ -1,9 +1,12 @@
 //! The Rust side of the lock-file lines of `layout_dump` (LMDB 0.9) and
-//! `layout_dump10` (LMDB 1.0): every offset, size and constant of
-//! `MDB_txninfo`, `MDB_txbody`, `MDB_reader` and `MDB_rxbody`, as the
-//! descriptor the library uses (`rlmdb::format::lockfile::LockLayout`) has
-//! it. Included by `layout.rs` (version 1) and `lockfile10.rs` (both
-//! versions) with `#[path]`.
+//! `layout_dump10` (LMDB 1.0).
+//!
+//! These are every offset, size and constant of `MDB_txninfo`,
+//! `MDB_txbody`, `MDB_reader` and `MDB_rxbody`, as the descriptor that the
+//! library uses has it (`rlmdb::format::lockfile::LockLayout`).
+//!
+//! `layout.rs` (version 1) and `lockfile10.rs` (both versions) include
+//! this file with `#[path]`.
 
 #![allow(dead_code)] // each test file uses a subset
 
@@ -59,8 +62,9 @@ fn lock_field_names(layout: &LockLayout) -> (&'static str, Option<&'static str>)
     }
 }
 
-/// `MNAME_LEN`, the size of each named lock field: an `int` with SysV
-/// semaphores (`mtb_semid`, `mt2_wlocked`), else the reader lock field.
+/// `MNAME_LEN`, the size of each named lock field. With SysV semaphores it
+/// is an `int` (`mtb_semid`, `mt2_wlocked`), else the size of the reader
+/// lock field.
 fn lock_field_size(layout: &LockLayout) -> usize {
     match layout.objects {
         LockObjects::SysVSemaphores => std::mem::size_of::<libc::c_int>(),
@@ -165,8 +169,8 @@ pub fn rust_lock_lines(layout: &LockLayout) -> Vec<(String, u64)> {
     v.into_iter().map(|(n, x)| (n, x as u64)).collect()
 }
 
-/// Compares every lock-file line of `c` (a `layout_dump` output) with the
-/// descriptor `layout`; returns the differences, one per line.
+/// Compares every lock-file line of `c`, a `layout_dump` output, with the
+/// descriptor `layout`. Returns the differences, one per line.
 pub fn lock_line_mismatches(c: &Layout, layout: &LockLayout) -> Vec<String> {
     let rust = rust_lock_lines(layout);
     let mut mismatches = Vec::new();

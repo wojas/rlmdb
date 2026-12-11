@@ -6,8 +6,8 @@
 use interop::scenarios::{self, DataSet};
 use interop::{Peer, TestEnv};
 
-/// An environment with a filled DB "d" (written by C) and some free pages;
-/// returns the data set as it is after the deletion.
+/// An environment with a filled DB "d", written by C, and some free pages.
+/// Returns the data set as it is after the deletion.
 pub fn filled_env() -> interop::Result<(TestEnv, DataSet)> {
     let env = TestEnv::new()?;
     scenarios::create(Peer::C, &env, 64 << 20)?;
@@ -53,10 +53,12 @@ pub fn leak_a_page(env: &TestEnv) -> std::io::Result<()> {
     )
 }
 
-/// List the main DB's root page in the first free DB record: `mm_dbs[0]`
-/// (free DB) is at 16 + 24 in the meta page, `md_root` at +40; a one-level
-/// free DB's root is its leaf. Its first node: `mp_ptrs[0]` at 16, node
-/// header 8 bytes, key (8-byte txnid), then `[count, pgno...]`.
+/// Lists the root page of the main DB in the first free DB record.
+///
+/// `mm_dbs[0]`, the free DB, is at 16 + 24 in the meta page, and `md_root`
+/// at +40. The root of a one-level free DB is its leaf. The first node of
+/// that leaf is found through `mp_ptrs[0]` at 16. It has a node header of
+/// 8 bytes, the key (an 8-byte txnid), then `[count, pgno...]`.
 pub fn use_a_page_twice(env: &TestEnv) -> std::io::Result<()> {
     let data = std::fs::read(env.data_file())?;
     let (meta, psize) = newest_meta(&data);
@@ -87,11 +89,14 @@ pub fn wrong_data_sets() -> Vec<DataSet> {
     ]
 }
 
-/// Start `peer`'s `reader-loop` on writer-loop data at `#commits` 4, then
-/// commit an older `#commits` (2) with C's `mdb_load`, consistent with the
-/// rest of the data, and no commit after it; the reader loop's output. It
-/// must fail: only a step back that C's reader meta race explains and that
-/// the next snapshot repairs is tolerated (`KNOWN_C_BUGS.md` row 31).
+/// Starts the `reader-loop` of `peer` on writer-loop data at `#commits` 4.
+/// Then it commits an older `#commits` (2) with C's `mdb_load`, consistent
+/// with the rest of the data, and no commit after it. Returns the output
+/// of the reader loop.
+///
+/// The loop must fail. Only a step back that C's reader meta race explains
+/// and that the next snapshot repairs is tolerated (`KNOWN_C_BUGS.md`
+/// row 31).
 pub fn reader_loop_after_step_back(peer: Peer) -> interop::Result<interop::Output> {
     let env = TestEnv::new()?;
     scenarios::create(Peer::C, &env, 64 << 20)?;

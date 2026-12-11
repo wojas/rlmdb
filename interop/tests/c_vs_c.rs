@@ -1,6 +1,6 @@
 //! Every interop scenario with the C peer on both sides.
 //!
-//! This validates the harness itself: if a scenario fails here, the bug is
+//! This validates the harness itself. If a scenario fails here, the bug is
 //! in the scenario, the C peer or the harness, not in the Rust library.
 //! The other eight ordered pairs of {C, Rust, COnRust} have one file each
 //! with the same line (`rust_writes_c_reads.rs`, ...).
@@ -101,16 +101,16 @@ fn check_freelist_rejects_a_page_used_twice() -> interop::Result<()> {
 }
 
 /// The structural comparison of data files (`interop::pagecmp`) sees real
-/// differences (one more key, a changed value byte) and ignores bytes C
-/// leaves uninitialised (a node's padding byte).
+/// differences: one more key, a changed value byte. It ignores bytes that
+/// C leaves uninitialised: the padding byte of a node.
 #[test]
 fn pagecmp_detects_differences() -> interop::Result<()> {
     use interop::pagecmp::compare_data_files;
     let make = || -> interop::Result<TestEnv> {
         let env = TestEnv::new()?;
         scenarios::create(Peer::C, &env, 64 << 20)?;
-        // Keys of 10..13 bytes, 31-byte values: odd node sizes, so leaf
-        // nodes have a padding byte.
+        // Keys of 10..13 bytes and 31-byte values give odd node sizes, so
+        // leaf nodes have a padding byte.
         scenarios::DataSet::new("d", 500, 1)
             .with(&["--valsize", "31"])
             .fill(Peer::C, &env, &[])?;

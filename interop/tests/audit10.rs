@@ -2,12 +2,16 @@
 //! check-freelist` (`c/cpeer_pagewalk.c` built against the 1.0 library)
 //! and the structural comparison of `interop::pagecmp`.
 //!
-//! The files are written by the C 1.0 programs alone: `mdb_load10` creates
-//! an environment with the page size its input names (`db_pagesize=`, any
-//! power of two from 256 to 65536), `cpeer10` fills and deletes through the
-//! public API (at the OS page size when it creates the environment itself),
-//! `mdb_copy10` copies, and the upstream `mtest*` programs write theirs. A
-//! broken file is a copy of a good one with a few bytes changed, as
+//! The files are written by the C 1.0 programs alone:
+//!
+//! * `mdb_load10` creates an environment with the page size that its input
+//!   names (`db_pagesize=`, any power of two from 256 to 65536).
+//! * `cpeer10` fills and deletes through the public API. When it creates
+//!   the environment itself, it does so at the OS page size.
+//! * `mdb_copy10` copies.
+//! * The upstream `mtest*` programs write theirs.
+//!
+//! A broken file is a copy of a good one with a few bytes changed, as
 //! `tests/c_vs_c.rs` does for 0.9. The bytes to change are found with the
 //! 1.0 offsets of `DUAL_FORMAT.md` §1, decoded here independently of
 //! `rlmdb`.
@@ -28,7 +32,7 @@ fn run_any(bin: &Path, args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]>) 
     run_tool_any_status(bin, &args, cwd, stdin).expect("run a C program")
 }
 
-/// Run a C program; it must succeed.
+/// Runs a C program. It must succeed.
 fn run(bin: &Path, args: &[&str], stdin: Option<&[u8]>) -> Output {
     let out = run_any(bin, args, None, stdin);
     assert!(out.success(), "{out}");
@@ -59,9 +63,9 @@ fn assert_audit_fails(env: &TestEnv, expect: &str) {
     assert!(out.stderr.contains(expect), "expected `{expect}`: {out}");
 }
 
-/// A new, empty 1.0 environment: with `psize`-byte pages, created by
-/// `mdb_load10` from an empty dump; with `None`, created by `cpeer10
-/// create` at the OS page size.
+/// A new, empty 1.0 environment. With `psize`, it has pages of that many
+/// bytes and is created by `mdb_load10` from an empty dump. With `None`,
+/// it is created by `cpeer10 create` at the OS page size.
 fn new_env10(psize: Option<usize>) -> TestEnv {
     let env = TestEnv::new().expect("temp env");
     match psize {
@@ -83,12 +87,14 @@ fn new_env10(psize: Option<usize>) -> TestEnv {
     env
 }
 
-/// The data sets [`fill10`] writes into an environment of `psize`-byte
-/// pages, as `cpeer10` arguments `<db> <count> <seed> [options]`, and the
-/// `delete --every` applied to some. `plain` has overflow values of two
-/// pages and more, `dups` and `fixed` (DUPSORT, DUPFIXED) have up to
-/// `psize / 16` values per key, so some keys keep them in a sub-page and
-/// others in a sub-DB.
+/// The data sets that [`fill10`] writes into an environment of
+/// `psize`-byte pages, as `cpeer10` arguments
+/// `<db> <count> <seed> [options]`, and the `delete --every` applied to
+/// some.
+///
+/// `plain` has overflow values of two pages and more. `dups` and `fixed`
+/// (DUPSORT, DUPFIXED) have up to `psize / 16` values per key, so some
+/// keys keep them in a sub-page and others in a sub-DB.
 fn data_sets(psize: usize) -> Vec<(Vec<String>, Option<u32>)> {
     let dups = (psize / 16).max(40).to_string();
     let big = (2 * psize + 100).to_string();
@@ -107,9 +113,9 @@ fn data_sets(psize: usize) -> Vec<(Vec<String>, Option<u32>)> {
     ]
 }
 
-/// Fill `env` (pages of `psize` bytes) with [`data_sets`] and delete from
-/// some, which leaves pages in the free list. Every write is a `cpeer10`
-/// command.
+/// Fills `env` (pages of `psize` bytes) with [`data_sets`] and deletes
+/// from some, which leaves pages in the free list. Every write is a
+/// `cpeer10` command.
 fn fill10(env: &TestEnv, psize: usize) {
     let sets = data_sets(psize);
     for (set, _) in &sets {
@@ -140,8 +146,8 @@ fn verify10(env: &TestEnv, psize: usize) {
     }
 }
 
-/// An environment of `psize`-byte pages (`None`: the OS page size) with
-/// [`fill10`]'s data, and its page size.
+/// An environment of `psize`-byte pages with the data of [`fill10`], and
+/// its page size. `None` is the OS page size.
 fn filled_env10(psize: Option<usize>) -> (TestEnv, usize) {
     let env = new_env10(psize);
     let psize = psize.unwrap_or_else(|| File10::read(&env).psize);
@@ -272,8 +278,8 @@ impl File10 {
             .collect()
     }
 
-    /// The root page of named DB `name` (1.0 stores the name with its
-    /// terminating NUL as the key in the main DB).
+    /// The root page of named DB `name`. 1.0 stores the name with its
+    /// terminating NUL as the key in the main DB.
     fn named_root(&self, name: &str) -> u64 {
         let key = [name.as_bytes(), b"\0"].concat();
         let node = self
@@ -319,11 +325,13 @@ fn copy_env(env: &TestEnv) -> TestEnv {
 
 // ---- check-freelist on good files ---------------------------------------------
 
-/// `cpeer10 check-freelist` passes on C 1.0 files of every page size:
-/// named DBs, DUPSORT values in sub-pages and sub-DBs, DUPFIXED (`P_LEAF2`
-/// sub-pages and pages), `MDB_INTEGERKEY`, overflow values (also in the
-/// free DB at small page sizes) and free pages; its counts agree with what
-/// was written.
+/// `cpeer10 check-freelist` passes on C 1.0 files of every page size, and
+/// its counts agree with what was written.
+///
+/// The files have named DBs, DUPSORT values in sub-pages and sub-DBs,
+/// DUPFIXED (`P_LEAF2` sub-pages and pages), `MDB_INTEGERKEY`, overflow
+/// values and free pages. At small page sizes the free DB has overflow
+/// values too.
 #[test]
 fn audit_passes_on_c10_files() {
     for psize in [Some(256), Some(1024), Some(4096), None, Some(65536)] {
@@ -352,11 +360,12 @@ fn audit_passes_on_c10_files() {
     }
 }
 
-/// Plain and compacting copies by `mdb_copy10` and `cpeer10 copy` pass:
-/// the compacting copy is snapshot 1, all of its pages stamped 1. Its
-/// sub-pages keep the `mp_txnid` they had (C copies leaf pages as they
-/// are), which can be above the snapshot: the audit checks the txnid of
-/// pages, not of sub-pages.
+/// Plain and compacting copies by `mdb_copy10` and `cpeer10 copy` pass.
+///
+/// The compacting copy is snapshot 1, with all of its pages stamped 1.
+/// Its sub-pages keep the `mp_txnid` they had, because C copies leaf pages
+/// as they are. That txnid can be above the snapshot: the audit checks the
+/// txnid of pages, not of sub-pages.
 #[test]
 fn audit_passes_on_copies_of_c10_files() {
     let (env, _) = filled_env10(Some(1024));
@@ -390,11 +399,16 @@ fn audit_passes_on_copies_of_c10_files() {
     }
 }
 
-/// The environments of the upstream 1.0 test programs pass (`mtest10`
-/// uses 1 KiB pages; the encrypted ones cannot be opened without their
-/// key and are left out, and on OpenBSD `mtest_remap`, where C 1.0's
-/// `MDB_REMAP_CHUNKS` fails its own assertions for some of the sequences
-/// its unseeded, there random, `rand()` gives it; see `mtests10_run`).
+/// The environments of the upstream 1.0 test programs pass. `mtest10` uses
+/// 1 KiB pages.
+///
+/// Two kinds are left out:
+///
+/// * The encrypted ones, which cannot be opened without their key.
+/// * `mtest_remap` on OpenBSD. C 1.0's `MDB_REMAP_CHUNKS` fails its own
+///   assertions there for some of the sequences that `rand()` gives it.
+///   That `rand()` is unseeded and therefore random on OpenBSD. See
+///   `mtests10_run`.
 #[test]
 fn audit_passes_on_mtest10_files() {
     for name in bins::MTESTS10
@@ -428,9 +442,10 @@ fn audit_reports_a_leaked_page() {
     );
 }
 
-/// The first page number of the first free DB record becomes the main DB's
-/// root. The free DB of a 16 KiB-page environment is one leaf whose records
-/// are inline; at small page sizes the record would be on an overflow page.
+/// The first page number of the first free DB record becomes the root of
+/// the main DB. The free DB of a 16 KiB-page environment is one leaf whose
+/// records are inline. At small page sizes the record would be on an
+/// overflow page.
 #[test]
 fn audit_reports_a_page_used_twice() {
     let (env, _) = filled_env10(Some(16384));
@@ -448,9 +463,9 @@ fn audit_reports_a_page_used_twice() {
     );
 }
 
-/// Every reachable page's `mp_txnid` must be in `1..=snapshot`: a leaf, a
-/// branch page and the first page of an overflow run, set to 0 and to the
-/// next txnid.
+/// The `mp_txnid` of every reachable page must be in `1..=snapshot`. The
+/// test sets that of a leaf, of a branch page and of the first page of an
+/// overflow run to 0 and to the next txnid.
 #[test]
 fn audit_reports_a_bad_mp_txnid() {
     let (env, psize) = filled_env10(Some(1024));
@@ -544,8 +559,8 @@ fn audit_reports_0_9_sub_page_flags() {
 
 // ---- pagecmp ----------------------------------------------------------------
 
-/// Two identical runs of the C 1.0 programs leave the same pages; a node's
-/// pad byte (after a key of odd length) is not compared, its key is.
+/// Two identical runs of the C 1.0 programs leave the same pages. The pad
+/// byte of a node, after a key of odd length, is not compared. Its key is.
 #[test]
 fn pagecmp_finds_identical_c10_runs_equal() {
     for psize in [Some(1024), None] {

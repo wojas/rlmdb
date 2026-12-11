@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// `pread` of all of `buf` at `off` (`FileExt::read_exact_at` on Unix,
-/// `seek_read` on Windows).
+/// `pread` of all of `buf` at `off`. This is `FileExt::read_exact_at` on
+/// Unix and `seek_read` on Windows.
 pub fn read_exact_at(file: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
     #[cfg(unix)]
     return std::os::unix::fs::FileExt::read_exact_at(file, buf, off);
@@ -49,14 +49,16 @@ pub fn write_all_at(file: &File, buf: &[u8], off: u64) -> io::Result<()> {
     }
 }
 
-/// A command that runs `exe` with `argv[0] = name`, so that the program's
-/// messages name it as `name` (`arg0` on Unix).
+/// A command that runs `exe` with `argv[0] = name`, so that the messages
+/// of the program name it as `name`. On Unix this is `arg0`.
 ///
-/// On Windows `argv[0]` is the program as named: the command runs `name`,
-/// from a directory put first on the child's `PATH` that has it as
-/// `name.exe`: `exe`'s own directory if that is its file name, else a
-/// directory next to it with a copy of `exe` under that name (the C 1.0
-/// tools are `mdb_stat10.exe` & co.).
+/// On Windows `argv[0]` is the program as named. The command therefore
+/// runs `name`, from a directory that is put first on the `PATH` of the
+/// child and that has it as `name.exe`. That directory is:
+///
+/// * the directory of `exe`, if `name.exe` is its file name,
+/// * else a directory next to it with a copy of `exe` under that name.
+///   The C 1.0 tools are `mdb_stat10.exe` & co.
 pub fn command_as(exe: &Path, name: &str) -> Command {
     #[cfg(unix)]
     {
@@ -105,9 +107,10 @@ fn named_copy_dir(exe: &Path, name: &str) -> io::Result<std::path::PathBuf> {
     };
     if !fresh(&target) {
         std::fs::create_dir_all(&dir)?;
-        // Copied under a temporary name and renamed, for concurrent tests
-        // (threads of one test binary too, hence the counter); a copy that
-        // is running cannot be replaced, and is the same file.
+        // The copy is made under a temporary name and renamed, for
+        // concurrent tests. Threads of one test binary are concurrent too,
+        // hence the counter. A copy that is running cannot be replaced,
+        // and is the same file.
         static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = dir.join(format!("{name}.{}.{n}.tmp", std::process::id()));
@@ -122,14 +125,18 @@ fn named_copy_dir(exe: &Path, name: &str) -> io::Result<std::path::PathBuf> {
     Ok(dir)
 }
 
-/// What the system says about process `pid` while it runs: the process
-/// itself with its state, and on Windows also the processes it started,
-/// any crash reporter (`WerFault`), and what each of its threads waits
-/// for. For the message about a command that ran into its time limit,
-/// taken before the command is killed: it tells a process that waits for
-/// a lock or a pipe from one that is busy or has crashed. Empty if the
-/// listing program cannot be run or does not finish within 60 seconds
-/// (it may hang on the same cause as the process).
+/// What the system says about process `pid` while it runs.
+///
+/// That is the process itself with its state. On Windows it is also the
+/// processes that it started, any crash reporter (`WerFault`), and what
+/// each of its threads waits for.
+///
+/// This is for the message about a command that ran into its time limit.
+/// It is taken before the command is killed. It tells a process that
+/// waits for a lock or a pipe from one that is busy or has crashed.
+///
+/// Empty if the listing program cannot be run or does not finish within
+/// 60 seconds. It may hang on the same cause as the process.
 pub fn process_report(pid: u32) -> String {
     #[cfg(windows)]
     let cmd = {
@@ -154,8 +161,8 @@ pub fn process_report(pid: u32) -> String {
     String::from_utf8_lossy(&out).trim_end().to_owned()
 }
 
-/// What `cmd` writes to stdout, if it finishes within `limit`; it is
-/// killed then. Empty if it cannot be started or does not finish.
+/// What `cmd` writes to stdout, if it finishes within `limit`. It is
+/// killed at the limit. Empty if it cannot be started or does not finish.
 fn stdout_within(mut cmd: Command, limit: Duration) -> Vec<u8> {
     let Ok(mut child) = cmd
         .stdin(Stdio::null())
@@ -173,7 +180,7 @@ fn stdout_within(mut cmd: Command, limit: Duration) -> Vec<u8> {
         }
         buf
     });
-    // The output is complete when the pipe closes; then, or at the limit,
+    // The output is complete when the pipe closes. Then, or at the limit,
     // the process is stopped if it has not exited by itself.
     let deadline = Instant::now() + limit;
     while !reader.is_finished() && Instant::now() < deadline {
@@ -187,10 +194,13 @@ fn stdout_within(mut cmd: Command, limit: Duration) -> Vec<u8> {
     }
 }
 
-/// Kill `child` (if it is still running) and reap it, waiting at most
-/// `limit` for it to go: a process blocked inside the system, on a file
-/// system that no longer answers for example, may not end when killed,
-/// and an unbounded wait would hang the caller with it. Whether it is gone.
+/// Kills `child`, if it is still running, and reaps it. Returns whether
+/// it is gone.
+///
+/// It waits at most `limit` for the process to go. A process blocked
+/// inside the system, on a file system that no longer answers for
+/// example, may not end when killed. An unbounded wait would hang the
+/// caller with it.
 pub(crate) fn kill_within(child: &mut Child, limit: Duration) -> bool {
     let _ = child.kill();
     let deadline = Instant::now() + limit;
@@ -203,9 +213,11 @@ pub(crate) fn kill_within(child: &mut Child, limit: Duration) -> bool {
     }
 }
 
-/// The program running as process `pid` now (`ps`; `tasklist` on
-/// Windows), `None` if there is none: for messages about a reader slot
-/// whose process should be gone, as Windows recycles process ids quickly.
+/// The program running as process `pid` now, or `None` if there is none.
+///
+/// It comes from `ps`, or from `tasklist` on Windows. This is for messages
+/// about a reader slot whose process should be gone, as Windows recycles
+/// process ids quickly.
 pub fn process_name(pid: u32) -> Option<String> {
     #[cfg(windows)]
     let out = Command::new("tasklist")

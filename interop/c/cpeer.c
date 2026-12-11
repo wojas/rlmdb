@@ -4,7 +4,7 @@
  *
  * See interop/README.md for the protocol: the commands, their
  * arguments, their output lines and their exit codes. Options may appear
- * anywhere after the command; everything else is positional.
+ * anywhere after the command. Everything else is positional.
  */
 #include <errno.h>
 #include <stdarg.h>
@@ -14,18 +14,18 @@
 
 #include "cpeer.h"
 
-/* --prevsnapshot: LMDB 1.0's flag, which 0.9's lmdb.h (cpeer, and
- * cpeer_capi, built with it) does not define; rlmdb takes it in both
- * formats. */
+/* --prevsnapshot is a flag of LMDB 1.0. LMDB 0.9's lmdb.h does not define
+ * it, and cpeer and cpeer_capi are built with that header. rlmdb takes the
+ * flag in both formats. */
 #ifdef MDB_PREVSNAPSHOT
 #define CPEER_PREVSNAPSHOT	MDB_PREVSNAPSHOT
 #else
 #define CPEER_PREVSNAPSHOT	0x2000000
 #endif
 
-/* The open top-level write transaction, if any. die() aborts it so that a
+/* The open top-level write transaction, if any. die() aborts it, so that a
  * failing peer releases the writer lock instead of leaving other processes
- * blocked on it (named semaphores, used on macOS, are not robust). */
+ * blocked on it. Named semaphores, used on macOS, are not robust. */
 static MDB_txn *write_txn;
 
 MDB_txn *
@@ -205,8 +205,8 @@ open_env(const struct opts *o, unsigned int extra_flags)
 #ifdef LMDB_RUST
 	{
 		/* Plain compatibility mode: the matrix compares what the peers
-		 * write with C byte for byte, so every feature that is on by
-		 * default is off here (none is so far). */
+		 * write with C byte for byte. So every feature that is on by
+		 * default is off here. No feature is on by default. */
 		const char *const *name;
 		int state;
 		for (name = rlmdb_features(); *name; name++) {
@@ -271,8 +271,8 @@ subdb_name(int v10, const MDB_val *key)
 }
 
 /* --format 0.9|1.0: what this program can open. cpeer (LMDB 0.9) and cpeer10
- * (LMDB 1.0) open their own release's format only; cpeer_capi (C on rlmdb)
- * asks for either with rlmdb_env_set_format(). */
+ * (LMDB 1.0) open the format of their own release only. cpeer_capi (C on
+ * rlmdb) asks for either with rlmdb_env_set_format(). */
 static int
 parse_format(const char *s)
 {
@@ -297,8 +297,8 @@ parse_format(const char *s)
 static int cmd_commands(struct opts *o);
 
 /* formats-loop: an LMDB 0.9 and an LMDB 1.0 environment in one process.
- * rpeer only: a C library handles one format (cpeer_capi could, through
- * rlmdb_env_set_format(), but nothing needs it). */
+ * Only rpeer has it, because a C library handles one format. cpeer_capi
+ * could do it through rlmdb_env_set_format(), but nothing needs it. */
 static int
 cmd_formats_loop(struct opts *o)
 {
@@ -477,9 +477,9 @@ main(int argc, char **argv)
 			continue;
 		if (o.npos < c->min_pos || o.npos > c->max_pos)
 			die(EXIT_USAGE, "usage: cpeer %s", c->usage);
-		/* Line-buffered stdout so lines reach the harness at once. (The
-		 * Windows C runtime buffers fully for _IOLBF: the READY lines the
-		 * harness waits for are flushed explicitly.) */
+		/* Line-buffered stdout, so lines reach the harness at once. The
+		 * Windows C runtime buffers fully for _IOLBF. So the READY lines
+		 * that the harness waits for are flushed explicitly. */
 		setvbuf(stdout, NULL, _IOLBF, 0);
 		return c->run(&o);
 	}
