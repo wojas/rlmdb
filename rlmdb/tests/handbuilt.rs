@@ -1,9 +1,10 @@
 //! A data file assembled byte by byte with the `rlmdb::format` writers, read
 //! by both C (`mdb_dump`, `mdb_stat`, `mdb_cursor_get`) and Rust.
 //!
-//! This pins down the layout knowledge independently of any C-written file
-//! and of the Rust write path: meta pages, page headers, node headers,
-//! overflow runs, `F_SUBDATA` records, `P_SUBP` sub-pages and sub-DBs.
+//! This pins down the layout knowledge independently of any C-written
+//! file: meta pages, page headers, node headers, overflow runs,
+//! `F_SUBDATA` records, `P_SUBP` sub-pages and sub-DBs. It was written
+//! ahead of the Rust write path.
 
 mod common;
 
@@ -1138,8 +1139,8 @@ fn queue_walks_in_a_write_txn_are_not_bounded_by_the_file() {
 /// So the commit stores a free list that names pages twice. For a 7-page
 /// file of 3 levels of fan-out 3 that is 41 entries, and "bad sequence" in
 /// `mdb_stat -ff`. Every later write transaction then hands a page out
-/// twice in C, and fails with `MDB_CORRUPTED` in rlmdb. With 20 levels of
-/// 4 the list outgrows memory first.
+/// twice. Those of rlmdb failed with `MDB_CORRUPTED`. With 20 levels of 4
+/// the list outgrows memory first.
 ///
 /// `clear_db` fails with `MDB_CORRUPTED` once the walk has visited more
 /// pages than the file has, or listed more (`KNOWN_C_BUGS.md` row 50). It

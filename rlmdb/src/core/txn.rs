@@ -833,12 +833,16 @@ impl<'env> RoTxn<'env> {
                 // That txnid never goes back. While a writer of ours
                 // rewrites a meta page, it names the snapshot that the
                 // writer began from, which is on the other meta page
-                // (`RwTxn::write_meta`). So if the txnid did not move, no
-                // writer of ours touched our meta page while we copied it.
+                // (`RwTxn::write_meta`).
                 //
-                // A writer may reuse the pages of the snapshot from
-                // txnid + 3 on (see `find_oldest`). Every such writer
-                // begins after the second check and sees our publication.
+                // So if the txnid did not move, two things hold:
+                //
+                // * No writer of ours touched our meta page while we
+                //   copied it.
+                // * Every writer that may reuse the pages of the snapshot
+                //   begins after the second check and sees our
+                //   publication. Such a writer has txnid + 3 or more, see
+                //   `find_oldest`.
                 let txnid = shared.publish_current_txnid(slot);
                 let copy = copy_meta(env, (txnid & 1) as usize);
                 let Some(meta) = torn.check(copy, || shared.txnid() != txnid)? else {
@@ -1091,7 +1095,8 @@ mod tests {
 
     /// A copy that fails validation while the published txnid stays is a
     /// copy of a bad page. The begin fails after that one copy, with the
-    /// validation error, and gives its reader slot back.
+    /// validation error, as it did before torn copies were retried. It
+    /// gives its reader slot back.
     #[test]
     fn a_bad_copy_fails_when_the_txnid_did_not_move() {
         for no_lock in [false, true] {

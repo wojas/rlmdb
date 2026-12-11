@@ -565,8 +565,8 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    /// Versions of `insert_node` and `delete_node` that move one pointer
-    /// at a time, as C's loops do.
+    /// `insert_node` and `delete_node` as they were before, when they
+    /// moved one pointer at a time.
     /// [`pointer_moves_match_the_per_pointer_loop`] compares against them.
     fn insert_node_reference(
         l: &Layout,

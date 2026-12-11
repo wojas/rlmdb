@@ -42,6 +42,7 @@
 //! without the slot: in a split, in a merge, in a fixup that copies the
 //! stack of another cursor, or in a read operation that moves the cursor.
 //! The old slot then simply misses, and the page is searched by number.
+//! That is exactly what happened before slots existed.
 //!
 //! Slots are recorded where they are known for free:
 //!
@@ -200,8 +201,8 @@ impl WCursor {
     }
 
     /// Makes this cursor what [`WCursor::new`] returns, in place. Cursors
-    /// are large, and building one and moving it into its arena slot is a
-    /// measurable part of every `mdb_put`.
+    /// are large, and building one and moving it into its arena slot was
+    /// a measurable part of every `mdb_put`.
     ///
     /// The slot hints are left as they are, because they are checked
     /// before use.

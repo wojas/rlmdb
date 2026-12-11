@@ -254,8 +254,8 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
     }
 }
 
-/// `cursorops` takes its script on stdin. Passed on the command line, the
-/// script of the test above fails on FreeBSD with `E2BIG`: `ARG_MAX` is
+/// `cursorops` takes its script on stdin. The test above once passed it
+/// on the command line, and failed on FreeBSD with `E2BIG`: `ARG_MAX` is
 /// 256 KiB there.
 ///
 /// This script cannot be passed on the command line anywhere:
@@ -476,7 +476,7 @@ fn item(k: &str, d: &str) -> Option<(Vec<u8>, Vec<u8>)> {
 ///
 /// In C it returns its current item again: `mdb_cursor_del0` marks the
 /// sub-cursor of every cursor at or after the deleted node `C_DEL`
-/// (KNOWN_C_BUGS.md row 29).
+/// (KNOWN_C_BUGS.md row 29). rlmdb once did the same.
 #[test]
 fn next_after_a_delete_before_the_cursor() {
     let dir = common::tempdir();
@@ -510,7 +510,7 @@ fn next_after_a_delete_before_the_cursor() {
 /// item.
 ///
 /// In C it returns its item again: `mdb_xcursor_init2` only adds
-/// `C_INITIALIZED` (KNOWN_C_BUGS.md row 29).
+/// `C_INITIALIZED` (KNOWN_C_BUGS.md row 29). rlmdb once did the same.
 #[test]
 fn next_after_another_cursor_adds_a_duplicate() {
     let dir = common::tempdir();
@@ -624,7 +624,7 @@ fn next_after_last_sees_items_added_after_it() {
 /// one of the page. Because of the stale `C_EOF`, `mdb_cursor_del0` skips
 /// setting up the sub-cursor for the key that the cursor moved onto. So
 /// `MDB_GET_CURRENT` fails with `EINVAL` in C (KNOWN_C_BUGS.md row 28).
-/// The model test found this, with seed 28.
+/// rlmdb once did the same. The model test found this, with seed 28.
 #[test]
 fn delete_by_a_cursor_with_a_stale_eof() {
     let dir = common::tempdir();

@@ -132,10 +132,11 @@ pub(crate) struct WriteState {
     /// `RwTxn::save_split_free_pgs`.
     pub(crate) split_from: Option<u64>,
     /// Handles that `drop_db` closed in this transaction or in its
-    /// committed children. A nested transaction that aborts reopens them.
+    /// committed children.
     ///
     /// Each entry holds the slot index, the slot of the environment and
-    /// its sequence number before the close.
+    /// its sequence number before the close. With these, a nested
+    /// transaction that aborts can reopen the handles.
     pub(crate) dropped: Vec<(usize, DbiSlot, u32)>,
     /// Spare byte buffers for the temporary pages and node data of puts
     /// and splits, see [`RwTxn::take_scratch`]. C uses `me_pbuf` and stack
@@ -166,8 +167,8 @@ const SPARE_CURSORS: usize = 16;
 ///
 /// [`RwTxn::begin`] takes them. The end of the transaction empties them
 /// and gives them back. So the next write transaction fills the same
-/// memory and does not allocate it again. Without this, a small
-/// transaction would allocate a dozen vectors and free them again.
+/// memory and does not allocate it again. Before this, a small
+/// transaction allocated a dozen vectors and freed them again.
 ///
 /// C allocates its write transaction once per environment, with its dirty
 /// list and free list (`me_txn0`, `me_dirty_list`, `me_free_pgs`). The
@@ -720,7 +721,7 @@ impl<'env> RwTxn<'env> {
     ///
     /// C sets the flag on these paths too, or, on a corrupt page, asserts
     /// or crashes. Some Rust paths that detect a corrupt page part-way
-    /// through do not set it themselves.
+    /// through once did not set it.
     pub(crate) fn fail_unless_clean(&mut self, e: &Error) {
         let clean = matches!(
             e,

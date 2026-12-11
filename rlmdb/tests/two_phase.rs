@@ -628,8 +628,8 @@ fn failed_meta_writes() {
 
 /// Two handles without a lock file, in two processes. After the other
 /// process rolled back, the readers of this process take the previous
-/// snapshot. The txnid that they knew is of no use: its meta page holds no
-/// snapshot then.
+/// snapshot. They once kept the txnid that they knew, whose meta page
+/// then holds no snapshot.
 #[test]
 fn no_lock_rollback_by_another_process() {
     for (format, ps) in formats() {
@@ -651,9 +651,9 @@ fn no_lock_rollback_by_another_process() {
 /// The next write transaction of the first process builds on the second
 /// `t`.
 ///
-/// The lock file names the same txnid for both, so a rollback makes the
-/// meta page that the process wrote last ambiguous. A writer must not
-/// begin from it.
+/// A writer once began from the meta page that its process wrote last,
+/// while the lock file named that txnid. A rollback makes that ambiguous:
+/// the lock file names the same txnid for both.
 #[test]
 fn txnid_reused_by_another_process() {
     let c = common::c_tools();

@@ -1206,8 +1206,8 @@ mod tests {
         }
     }
 
-    /// The first commit after a reader began freed most of its pages.
-    /// Otherwise [`check_pinned`] would test nothing.
+    /// The first commit after a reader began freed most of its pages. So
+    /// [`check_pinned`] tests something.
     fn assert_freed_most(pinned: &Pinned<'_>, id: u64, freed: &PageUse) {
         let n = pinned
             .pages
