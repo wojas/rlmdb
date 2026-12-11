@@ -14,11 +14,12 @@ set -eu
 # Upstream repository and the pinned commits. To move to another commit,
 # change it here and run the script.
 LMDB_URL=https://github.com/openldap/openldap
-# mdb.RE/0.9: the LMDB_0.9.37 release (0.9.36 plus ITS#10615, ITS#10642 and
-# ITS#10643, then the release itself: version and man pages).
+# mdb.RE/0.9: the LMDB_0.9.37 release. It is 0.9.36 plus ITS#10615,
+# ITS#10642 and ITS#10643, then the release itself, that is the version
+# and the man pages.
 LMDB09_COMMIT=ff3f48f7ba57ed482567ed23b0019c5eabada293
-# mdb.RE/1.0: the LMDB_1.0.3 release (1.0.2 plus the same fixes, then the
-# release itself; see interop/README.md).
+# mdb.RE/1.0: the LMDB_1.0.3 release. It is 1.0.2 plus the same fixes,
+# then the release itself. See interop/README.md.
 LMDB10_COMMIT=d4dc8e21ddbcb0c3d6a53b3c19c87559fad2b402
 
 # Files of libraries/liblmdb taken at each commit. The 1.0 list is what
@@ -86,9 +87,10 @@ for v in 0.9 1.0; do
   fi
 done
 
-# rlmdb-capi/include/lmdb.h, the public header of the rlmdb libraries: the
-# 1.0 lmdb.h with this comment in front, generated here so that the two
-# cannot drift (rlmdb-capi's tests check it too).
+# rlmdb-capi/include/lmdb.h is the public header of the rlmdb libraries.
+# It is the 1.0 lmdb.h with the comment below in front. It is generated
+# here, so that the two cannot drift. The tests of rlmdb-capi check it
+# too.
 capi_h=$top/rlmdb-capi/include/lmdb.h
 {
   cat <<'EOF'

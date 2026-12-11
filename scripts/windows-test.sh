@@ -13,19 +13,21 @@
 #                    for the command (default env.cmd), see below
 #   WINDOWS_FULL=1   send every file instead of the changes since last time
 #
-# The checkout is sent as it is on disk (tracked files and new files that
-# are not ignored, through a temporary index; the real index is not
-# touched) with `git archive`, as a zip, and unpacked with the `tar` that
-# Windows 10 ships, into <workdir>\src. Only files that changed since the
-# previous run (whose tree is remembered in this checkout's git directory)
-# are sent, so cargo on the Windows side rebuilds only what changed; files
-# deleted here are deleted there. No git is needed on Windows, and no
-# credentials go there.
+# The checkout is sent as it is on disk: the tracked files and the new
+# files that are not ignored. They are collected through a temporary
+# index, so the real index is not touched. `git archive` packs them as a
+# zip, and the `tar` that Windows 10 ships unpacks it into <workdir>\src.
 #
-# <workdir>\<WINDOWS_ENV> is run (`call`) before the command, from <workdir>;
-# it sets up the machine's toolchain. `scripts/windows-env.cmd` is that file
-# for a work directory that holds its own rustup, cargo and MSYS2 (its
-# comments say how to set them up): copy it there as env.cmd.
+# Only files that changed since the previous run are sent, so cargo on the
+# Windows side rebuilds only what changed. The tree of the previous run is
+# remembered in the git directory of this checkout. Files deleted here are
+# deleted there. No git is needed on Windows, and no credentials go there.
+#
+# <workdir>\<WINDOWS_ENV> is run with `call` before the command, from
+# <workdir>. It sets up the toolchain of the machine.
+# `scripts/windows-env.cmd` is that file for a work directory that holds
+# its own rustup, cargo and MSYS2. Its comments say how to set them up.
+# Copy it there as env.cmd.
 #
 # The command then runs in <workdir>\src, under cmd.exe.
 set -eu

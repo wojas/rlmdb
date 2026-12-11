@@ -1,25 +1,32 @@
 # Formatting, lints, rustdoc and the tests on every push and pull request,
-# on the platforms rlmdb is tested on (Windows: windows.yml). The tests
-# build the C reference library from tests/lmdb-c with the runner's C
-# compiler; no git history or network access is needed after the checkout.
+# on the platforms that rlmdb is tested on. Windows has its own workflow,
+# windows.yml. The tests build the C reference library from tests/lmdb-c
+# with the C compiler of the runner. No git history or network access is
+# needed after the checkout.
 #
 # Linux x86-64 runs the whole test suite. Linux arm64 and macOS run the
-# platform suite (RLMDB_TEST_SCOPE=platform, see interop/README.md): what
-# depends on the platform (unit and format tests, the lock file, readers
-# and concurrency, the C API, tools and install tests, the differential
-# tests at the OS page size, the reader and lock-file scenarios of the
-# interop matrix and a smoke set of the others); the rest of the matrix,
-# the other page sizes, the mutation and model tests are SKIPPED there.
-# nightly.yml runs the whole suite on every platform.
+# platform suite (RLMDB_TEST_SCOPE=platform, see interop/README.md). The
+# platform suite is what depends on the platform:
+#
+# * unit and format tests,
+# * the lock file, readers and concurrency,
+# * the C API, tools and install tests,
+# * the differential tests at the OS page size,
+# * the reader and lock-file scenarios of the interop matrix, and a smoke
+#   set of the others.
+#
+# The rest of the matrix, the other page sizes, the mutation tests and the
+# model tests are SKIPPED there. nightly.yml runs the whole suite on every
+# platform.
 #
 # RLMDB_DEFAULT_FORMAT, RLMDB_FEATURES and RLMDB_IGNORE_ENV are deliberately
-# not set: the tests assume they are unset (see scripts/check-all.sh).
+# not set. The tests assume that they are unset, see scripts/check-all.sh.
 name: CI
 
 on:
-  # Pushes to main and pull requests, not both for a branch with a pull
-  # request (that ran every check twice). A branch without a pull request
-  # runs nothing; start it by hand with workflow_dispatch.
+  # Pushes to main and pull requests. A branch with a pull request does
+  # not trigger both, which would run every check twice. A branch without
+  # a pull request runs nothing. Start it by hand with workflow_dispatch.
   push:
     branches: [main]
   pull_request:
@@ -35,8 +42,8 @@ jobs:
   check:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # About three times the usual run (8 to 15 minutes): a test that hangs
-    # is stopped then.
+    # About three times the usual run, which takes 8 to 15 minutes. A test
+    # that hangs is stopped then.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -65,16 +72,25 @@ jobs:
         run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      # The tests' environments go to a file system in memory (a tmpfs, an
-      # APFS RAM disk), RLMDB_TEST_SCRATCH: the tests and the C peers commit
-      # synced, and on the runner's disk every commit waits for a flush (on
-      # macOS a full one, F_FULLFSYNC). The targets of copies stay on the
-      # disk, in target/tmp: they are written with O_DIRECT on Linux, which
-      # only a disk file system checks (the test helpers say why, e.g.
-      # rlmdb/tests/common/mod.rs, disk_tempdir). The size only caps the
-      # contents: the whole suite on 4 cores had 1.4 GiB there at most, the
-      # platform suite 0.9 GiB, the whole suite with macOS's 16 KiB pages
-      # on 3 cores 1.3 GiB.
+      # The environments of the tests go to a file system in memory, named
+      # by RLMDB_TEST_SCRATCH. It is a tmpfs on Linux and an APFS RAM disk
+      # on macOS.
+      #
+      # The tests and the C peers commit synced, and on the disk of the
+      # runner every commit waits for a flush. On macOS that is a full
+      # flush, F_FULLFSYNC.
+      #
+      # The targets of copies stay on the disk, in target/tmp. They are
+      # written with O_DIRECT on Linux, which only a disk file system
+      # checks. The test helpers say why, for example disk_tempdir in
+      # rlmdb/tests/common/mod.rs.
+      #
+      # The size only caps the contents. The most that was there:
+      #
+      # * 1.4 GiB for the whole suite on 4 cores,
+      # * 0.9 GiB for the platform suite,
+      # * 1.3 GiB for the whole suite with the 16 KiB pages of macOS on 3
+      #   cores.
       - name: scratch in memory (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -97,8 +113,9 @@ jobs:
     # NetBSD, illumos, Solaris and Android and passes clippy there. The
     # runner has no sysroot of these systems for the C reference library,
     # so the interop and bench build scripts skip it (RLMDB_SKIP_C_BUILD,
-    # see interop/build.rs). bsd.yml runs the tests in FreeBSD and OmniOS
-    # (illumos) VMs weekly, nightly.yml in a Termux container (Android).
+    # see interop/build.rs). bsd.yml runs the tests weekly, in FreeBSD and
+    # OmniOS (illumos) VMs. nightly.yml runs them in a Termux container
+    # (Android).
     name: Check BSD, illumos, Solaris and Android targets
     runs-on: ubuntu-latest
     timeout-minutes: 15
