@@ -426,9 +426,10 @@ impl<'env> RwTxn<'env> {
             return Err(e);
         }
         core.dirty = spare.dirty;
-        // With MDB_WRITEMAP the dirty pages are the map's (C:
-        // `mdb_page_alloc` takes `me_map + pgno * psize`). C 1.0 keeps no
-        // dirty list then, so it never runs out of room and never spills.
+        // With MDB_WRITEMAP the dirty pages are pages of the map. C's
+        // `mdb_page_alloc` takes `me_map + pgno * psize` then. C 1.0 also
+        // keeps no dirty list with the flag. So it never runs out of room
+        // and never spills.
         let write_map = env.write_map();
         if write_map {
             core.dirty

@@ -240,8 +240,8 @@ impl<'env> RwTxn<'env> {
                     PageInit::Data(data) => (self.layout().page_hdr, data),
                 };
                 let slot = self.core.dirty.find(pgno).ok_or_else(corrupted)?;
-                // With MDB_WRITEMAP the loose page is a page of the map: a
-                // damaged file could make it the page copied from.
+                // With MDB_WRITEMAP the loose page is a page of the map. A
+                // damaged file could make it the page that is copied from.
                 let dst = self.core.dirty.at(slot, pgno).ok_or_else(corrupted)?;
                 let (d, s) = (dst.as_ptr_range(), src.as_ptr_range());
                 if d.start < s.end && s.start < d.end {
@@ -311,9 +311,9 @@ impl<'env> RwTxn<'env> {
                 data,
             },
         };
-        // mdb_page_dirty (with MDB_WRITEMAP the page in the map, which
-        // must not be the one copied from: a damaged free list can name
-        // it, see `page_touch_slow`)
+        // mdb_page_dirty. With MDB_WRITEMAP the new dirty page is the page
+        // in the map. It must not be the page copied from. A damaged free
+        // list can name that page, see `page_touch_slow`.
         let Some(slot) = self.core.dirty.add(pgno, len, new) else {
             self.w.flags |= TXN_ERROR;
             return Err(MdbError::Corrupted.into());

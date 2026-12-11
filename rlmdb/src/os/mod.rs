@@ -332,10 +332,13 @@ mod tests {
     use crate::format::layout::Format;
     use std::io::Write;
 
-    /// A writable map: pages are claimed only inside the map and the file,
-    /// past the meta pages and away from the page they are copied from;
-    /// what is written through them is in the file, and the meta pages are
-    /// written with `write_meta` only.
+    /// A writable map and the pages claimed from it.
+    ///
+    /// * Pages are claimed only inside the map and the file.
+    /// * They lie past the meta pages.
+    /// * They do not overlap the page they are copied from.
+    /// * What is written through them is in the file.
+    /// * The meta pages are written with `write_meta` only.
     #[test]
     fn map_pages() {
         let mut f = tempfile::tempfile().unwrap();

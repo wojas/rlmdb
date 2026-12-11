@@ -1060,8 +1060,8 @@ impl Environment {
         self.flags.load(Ordering::Relaxed) & MDB_RDONLY != 0
     }
 
-    /// Whether the environment writes through a writable map
-    /// (`MDB_WRITEMAP`, which a read-only open drops).
+    /// Whether the environment writes through a writable map, with
+    /// `MDB_WRITEMAP`. A read-only open drops the flag.
     #[inline]
     pub(crate) fn write_map(&self) -> bool {
         self.flags.load(Ordering::Relaxed) & MDB_WRITEMAP != 0
@@ -1293,9 +1293,11 @@ impl Environment {
         self.sync_pages(force, pages)
     }
 
-    /// `mdb_env_sync0`: [`Environment::sync`] where the data file holds
-    /// `pages` pages that may need it (with `WRITE_MAP`: the map is synced
-    /// that far; a commit passes its `next_pgno`).
+    /// `mdb_env_sync0`: [`Environment::sync`] for a data file whose first
+    /// `pages` pages may need it.
+    ///
+    /// With `WRITE_MAP` the map is synced that far. A commit passes its
+    /// `next_pgno`.
     pub(crate) fn sync_pages(&self, force: bool, pages: u64) -> Result<()> {
         let flags = self.flags.load(Ordering::Relaxed);
         if flags & MDB_RDONLY != 0 {
@@ -1314,8 +1316,8 @@ impl Environment {
             .and_then(|n| n.checked_mul(self.page_size))
             .unwrap_or(usize::MAX);
         self.data_map().sync(0, len, asynchronous)?;
-        // C: `msync` does not flush the drive's cache on macOS (nor the
-        // file's metadata on Windows).
+        // C does the same. On macOS `msync` does not flush the drive's
+        // cache. On Windows it does not flush the file's metadata.
         if !asynchronous && cfg!(any(target_vendor = "apple", windows)) {
             os::fdatasync(&self.data_file)?;
         }
@@ -1819,8 +1821,8 @@ pub(crate) fn pick_index(metas: &[Meta; 2], pick: Pick) -> usize {
 /// Makes the data file as long as a map of `len` bytes needs, before the
 /// file is mapped. Two cases need that ([`os::map_needs_file_length`]):
 ///
-/// * A writable map (`write_map`, `MDB_WRITEMAP`). C's `mdb_env_map` sets
-///   the length with `ftruncate` or `SetEndOfFile`.
+/// * A writable map, which `write_map` asks for with `MDB_WRITEMAP`. C's
+///   `mdb_env_map` sets the length with `ftruncate` or `SetEndOfFile`.
 /// * LMDB 0.9 on Windows. C's `mdb_env_map` sets the length there with
 ///   `SetEndOfFile`, with or without the flag.
 ///

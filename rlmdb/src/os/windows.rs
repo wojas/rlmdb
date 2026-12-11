@@ -18,7 +18,8 @@
 //! environment opened for writing with `MDB_WRITEMAP`. Its views are
 //! readable and writable (`PAGE_READWRITE`, `FILE_MAP_WRITE`). Its write
 //! transactions write their pages through the view, as C does.
-//! `FlushViewOfFile` and `FlushFileBuffers` sync them ([`DataMap::sync`]).
+//! [`DataMap::sync`] syncs them with `FlushViewOfFile` and
+//! `FlushFileBuffers`.
 //!
 //! ## LMDB 0.9 (mdb.c line 4110)
 //!
@@ -681,9 +682,11 @@ fn unmap_view(ptr: *mut u8) {
     }
 }
 
-/// A map of the data file (`me_map`): read-only, or (`MDB_WRITEMAP`)
-/// readable and writable, as on Unix (see the documentation of `DataMap`
-/// in `unix.rs`, also for the pages written through it).
+/// A map of the data file (`me_map`).
+///
+/// The map is read-only, or readable and writable with `MDB_WRITEMAP`, as
+/// on Unix. The documentation of `DataMap` in `unix.rs` says more, also
+/// about the pages written through the map.
 ///
 /// Handing out `&[u8]` into this map is sound for the same reasons as for
 /// the Unix map, see the documentation of `DataMap` in `unix.rs`:
@@ -705,7 +708,7 @@ fn unmap_view(ptr: *mut u8) {
 pub struct DataMap {
     ptr: *mut u8,
     len: usize,
-    /// A writable view (`MDB_WRITEMAP`).
+    /// Whether the view is writable, for `MDB_WRITEMAP`.
     writable: bool,
     /// End of the meta pages: `slice` refuses offsets below it.
     meta_end: usize,
@@ -719,11 +722,12 @@ pub struct DataMap {
     section: HANDLE,
 }
 
-// SAFETY: the view never moves after creation. Extending the section of a
+// SAFETY: The view never moves after creation. Extending the section of a
 // reserved view only makes more of it readable, and the kernel serialises
 // that. Concurrent reads from several threads are fine. Writes go only to
-// pages that no other thread reads, or they are volatile, as on Unix. The
-// section handle may be used from any thread.
+// pages that no other thread reads, or they are volatile. The
+// documentation of `DataMap` in `unix.rs` says why. The section handle
+// may be used from any thread.
 unsafe impl Send for DataMap {}
 // SAFETY: see above.
 unsafe impl Sync for DataMap {}
@@ -731,10 +735,10 @@ unsafe impl Sync for DataMap {}
 /// Maps the data file of an environment of `format`, as the C release of
 /// that format does on Windows. See the module documentation.
 ///
-/// The map is read-only, or also writable with `writable`
-/// (`MDB_WRITEMAP`). 0.9 extends the file to the map size first
-/// ([`DataMap::map_view`]). 1.0 lets it grow with the writes
-/// ([`DataMap::map_reserved`]).
+/// The map is read-only, or also writable if `writable` is set for
+/// `MDB_WRITEMAP`. 0.9 extends the file to the map size first, see
+/// [`DataMap::map_view`]. 1.0 lets it grow with the writes, see
+/// [`DataMap::map_reserved`].
 pub fn map_data(
     file: File,
     len: usize,
@@ -751,13 +755,12 @@ pub fn map_data(
 /// Whether a map for writing of a `format` data file needs the file to be
 /// as long as the map before it is mapped.
 ///
-/// LMDB 0.9 does, with `MDB_WRITEMAP` or without. `mdb_env_map` sets the
-/// length with `SetEndOfFile`, or a writable mapping of the map size
-/// extends it, because Windows maps at most the length of the file.
+/// LMDB 0.9 does, with `MDB_WRITEMAP` or without. Windows maps at most
+/// the length of the file. So `mdb_env_map` sets the length with
+/// `SetEndOfFile`, or a writable mapping of the map size extends the file.
 ///
 /// The reserved views of 1.0 follow the file as it grows. Its writable
-/// views do too, because new pages are committed
-/// ([`DataMap::commit_pages`]).
+/// views do too, because [`DataMap::commit_pages`] commits new pages.
 pub fn map_needs_file_length(format: Format, _writable: bool) -> bool {
     format == Format::V09
 }
@@ -914,9 +917,11 @@ impl DataMap {
         DataMap::map_view(file, len, random, false)
     }
 
-    /// `map_readonly`, or with `writable` (`MDB_WRITEMAP`) a
-    /// view for writing too (`PAGE_READWRITE`, `FILE_MAP_WRITE`), as C 0.9
+    /// Maps the file as `map_readonly` does, or also for writing, as C 0.9
     /// maps it.
+    ///
+    /// With `writable`, for `MDB_WRITEMAP`, the view is `PAGE_READWRITE`
+    /// and `FILE_MAP_WRITE`.
     pub fn map_view(file: File, len: usize, random: bool, writable: bool) -> io::Result<DataMap> {
         let _ = random;
         if len == 0 {
@@ -990,9 +995,15 @@ impl DataMap {
         Some(unsafe { std::slice::from_raw_parts(self.ptr.add(offset), len) })
     }
 
-    /// For [`MapPage::claim`](super::MapPage::claim): the address of `len`
-    /// bytes at `offset` of a writable map, if the range is not empty and
-    /// lies inside the view and the file, past the meta pages.
+    /// The address of `len` bytes at `offset` of a writable map, for
+    /// [`MapPage::claim`](super::MapPage::claim).
+    ///
+    /// It returns `None` in these cases:
+    ///
+    /// * The map is not writable.
+    /// * The range is empty.
+    /// * The range reaches past the view or the file.
+    /// * The range starts inside the meta pages.
     pub(super) fn writable_ptr(&self, offset: usize, len: usize) -> Option<*mut u8> {
         let end = offset.checked_add(len)?;
         if !self.writable || len == 0 || end > self.len || offset < self.meta_end {
@@ -1005,10 +1016,11 @@ impl DataMap {
         Some(unsafe { self.ptr.add(offset) })
     }
 
-    /// Writes `bytes` at `offset` of the meta pages of a writable map with
-    /// volatile writes (see `DataMap::write_meta` in `unix.rs`). Returns
-    /// `false`, writing nothing, if the map is not writable or the range is
-    /// not inside the meta pages and the file.
+    /// Writes `bytes` at `offset` of the meta pages of a writable map, with
+    /// volatile writes. `DataMap::write_meta` in `unix.rs` says why.
+    ///
+    /// It returns `false` and writes nothing if the map is not writable, or
+    /// if the range is not inside the meta pages and the file.
     pub fn write_meta(&self, offset: usize, bytes: &[u8]) -> bool {
         let Some(end) = offset.checked_add(bytes.len()) else {
             return false;
@@ -1021,28 +1033,33 @@ impl DataMap {
             return false;
         }
         for (i, b) in bytes.iter().enumerate() {
-            // SAFETY: offset + i < end <= len, inside the writable view and
-            // the file. The meta pages are never handed out as slices;
-            // everyone reads them with volatile reads, and only the
-            // writer, holding the writer lock, writes them.
+            // SAFETY: offset + i < end <= len, so the byte is inside the
+            // view. The check above made sure that the view is writable
+            // and that the byte is inside the file. The meta pages are
+            // never handed out as slices. Everyone reads them with volatile
+            // reads. Only the writer writes them, and it holds the writer
+            // lock.
             unsafe { ptr::write_volatile(self.ptr.add(offset + i), *b) };
         }
         true
     }
 
-    /// `MDB_MSYNC` (`FlushViewOfFile`) of `len` bytes at `offset` of the
-    /// view, cut at its end. It starts the writes and returns, like
-    /// `MS_ASYNC` (`asynchronous` makes no difference); the caller flushes
-    /// the file (`FlushFileBuffers`) for `MS_SYNC`, as C's `mdb_env_sync`
-    /// does.
+    /// Calls `FlushViewOfFile` on `len` bytes at `offset` of the view. C
+    /// names this call `MDB_MSYNC`.
+    ///
+    /// The range is cut at the end of the view. The call starts the writes
+    /// and returns, like `MS_ASYNC`. So `asynchronous` makes no
+    /// difference. For `MS_SYNC` the caller then flushes the file with
+    /// `FlushFileBuffers`, as C's `mdb_env_sync` does.
     pub fn sync(&self, offset: usize, len: usize, asynchronous: bool) -> io::Result<()> {
         let _ = asynchronous;
         let end = offset.saturating_add(len).min(self.len);
         if offset >= end {
             return Ok(());
         }
-        // SAFETY: [offset, end) lies inside our view; flushing writes no
-        // bytes of the view, it only writes them back to the file.
+        // SAFETY: [offset, end) lies inside our view, because `end` was
+        // cut at the length of the view above. Flushing changes no bytes
+        // of the view. It only writes them back to the file.
         let ok = unsafe {
             FlushViewOfFile(
                 self.ptr.add(offset) as *const core::ffi::c_void,

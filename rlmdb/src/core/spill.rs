@@ -59,8 +59,8 @@ impl<'env> RwTxn<'env> {
     }
 
     fn page_spill0(&mut self, m0: CRef, need: usize) -> Result<()> {
-        // C 1.0 never spills with MDB_WRITEMAP (and its room never runs
-        // out, see `RwTxn::begin`).
+        // C 1.0 never spills with MDB_WRITEMAP. Its room never runs out
+        // either, see `RwTxn::begin`.
         if self.core.dirty.is_mapped() && !self.core.layout.spills_with_write_map() {
             return Ok(());
         }
@@ -103,8 +103,8 @@ impl<'env> RwTxn<'env> {
         }
         chosen.sort_unstable();
 
-        // Flush the spilled part of the dirty list (with MDB_WRITEMAP:
-        // only mark it clean, it is in the map).
+        // Flush the spilled part of the dirty list. With MDB_WRITEMAP this
+        // only marks the pages clean, because they are in the map.
         self.write_pages(&chosen)?;
         self.core.spilled.extend(chosen);
         Ok(())
@@ -205,7 +205,8 @@ impl<'env> RwTxn<'env> {
             .and_then(|p| p.checked_mul(ps))
             .ok_or(MdbError::PageNotFound)?;
         // With MDB_WRITEMAP the spilled page in the map is the dirty page
-        // again (C: `np = mp`); otherwise a copy of it.
+        // again, as with C's `np = mp`. Otherwise the dirty page is a copy
+        // of it.
         let map = std::sync::Arc::clone(&self.core.map);
         let init = if self.core.dirty.is_mapped() {
             NewPage::InPlace

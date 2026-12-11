@@ -6,8 +6,8 @@
  * lmdb.h) and against the Rust libraries (-DLMDB_RUST): librlmdb with
  * the lmdb.h of 0.9 and with its own headers, and the LMDB 1.0 stub.
  *
- * Both write through a writable map. What the flag changes through the
- * API is that of C:
+ * C and rlmdb both write through a writable map. What the flag changes
+ * through the API is the same in both:
  *
  * - mdb_env_get_flags reports it.
  * - mdb_env_set_flags cannot change it.

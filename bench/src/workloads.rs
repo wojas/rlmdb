@@ -91,12 +91,15 @@ fn reset_dir(dir: &Path) {
     }
 }
 
-/// The environment variable that turns on `MDB_WRITEMAP` in the workers
-/// (`--writemap`; `cbench.c` reads the same one).
+/// The environment variable that turns on `MDB_WRITEMAP` in the workers.
+///
+/// The driver sets it for `--writemap`. `cbench.c` reads the same variable.
 pub const WRITEMAP_VAR: &str = "LMDB_BENCH_WRITEMAP";
 
-/// Opens an environment of a workload, adding `MDB_WRITEMAP` when the
-/// driver asked for it (see [`WRITEMAP_VAR`]).
+/// Opens the environment of a workload.
+///
+/// It adds `MDB_WRITEMAP` when the driver asked for it with
+/// [`WRITEMAP_VAR`].
 fn open_env(dir: &Path, mut flags: EnvironmentFlags) -> Result<Environment> {
     if std::env::var_os(WRITEMAP_VAR).is_some_and(|v| v == "1") {
         flags |= EnvironmentFlags::WRITE_MAP;

@@ -164,8 +164,9 @@ fn writemap_limits_match_c() {
                 "{lib:?} {format}: length of {env}'s data file"
             );
         }
-        // On Windows C 0.9 sets the file to the map size also without the
-        // flag, and a 1.0 file grows with the pages written either way.
+        // Not on Windows. There C 0.9 sets the file to the map size also
+        // without the flag. A 1.0 file grows with the pages written, with
+        // the flag or without.
         if !cfg!(windows) {
             assert!(len(&scratch, "writemap") > len(&scratch, "plain"));
         }

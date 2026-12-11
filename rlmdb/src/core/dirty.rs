@@ -21,20 +21,27 @@
 //!
 //! # Pages of the writable map
 //!
-//! With `MDB_WRITEMAP` a dirty page is not a buffer but the page itself in
-//! the writable map (C: `mdb_page_alloc` takes `me_map + pgno * psize`),
-//! an [`os::MapPage`]: the list claims it for the transaction when the page
-//! becomes dirty ([`DirtyPages::add`]) and lets it go when the page leaves
-//! the list. Committing then has nothing to write, and a page spilled
-//! (0.9) is just no longer dirty. The list is where the transaction keeps
-//! its promise to the map (see [`os::MapPage`]): it claims a page only for
-//! a page number the transaction owns, and never two that overlap. Pages
-//! of the map are not recycled; they go back to the map.
+//! With `MDB_WRITEMAP` a dirty page is not a buffer. It is the page itself
+//! in the writable map, an [`os::MapPage`]. C does the same. Its
+//! `mdb_page_alloc` takes `me_map + pgno * psize`.
+//!
+//! The list claims a page of the map for the transaction when the page
+//! becomes dirty, in [`DirtyPages::add`]. It lets the page go when the page
+//! leaves the list. So committing has nothing to write. A page spilled in
+//! 0.9 is just no longer dirty.
+//!
+//! The list is where the transaction keeps its promise to the map, which
+//! [`os::MapPage`] describes:
+//!
+//! * It claims a page only for a page number that the transaction owns.
+//! * It never claims two pages that overlap.
+//!
+//! Pages of the map are not recycled. They go back to the map.
 //!
 //! C 0.9 keeps the dirty list of such a transaction in the order the pages
-//! became dirty (`mdb_mid2l_append`) and `mdb_page_spill` takes its pages
-//! from the end of that order, not from the highest page numbers; the
-//! list remembers the order for it ([`DirtyPages::pgnos_by_age`]). C 1.0
+//! became dirty (`mdb_mid2l_append`). `mdb_page_spill` takes pages from the
+//! end of that order, not from the highest page numbers. The list
+//! remembers the order for it, see [`DirtyPages::pgnos_by_age`]. C 1.0
 //! keeps no dirty list with the flag and never spills.
 //!
 //! # Slots
@@ -351,9 +358,11 @@ impl Default for PageSlot {
     }
 }
 
-/// The bytes of a dirty page (or overflow run): an owned buffer, or the
-/// page in the writable map (`MDB_WRITEMAP`, see the module
-/// documentation).
+/// The bytes of a dirty page or overflow run.
+///
+/// They are an owned buffer, or with `MDB_WRITEMAP` the page in the
+/// writable map. See "Pages of the writable map" in the module
+/// documentation.
 #[derive(Debug)]
 pub(crate) enum PageBuf {
     /// A buffer of the transaction's own.
@@ -391,16 +400,18 @@ pub(crate) enum NewPage<'a> {
     Zeroed,
     /// A copy of `src`, as long as the page or run.
     Copy(&'a [u8]),
-    /// `data` at offset `at`, zeros everywhere else (each byte written
-    /// once).
+    /// `data` at offset `at`, and zeros everywhere else. Each byte is
+    /// written once.
     Data { at: usize, data: &'a [u8] },
-    /// As it is in the writable map (a spilled page dirty again; only with
-    /// `MDB_WRITEMAP`).
+    /// As it is in the writable map. This is for a spilled page that
+    /// becomes dirty again, and only with `MDB_WRITEMAP`.
     InPlace,
 }
 
-/// One slot of the slab: a dirty page's number, when it became dirty
-/// ([`DirtyPages::pgnos_by_age`]) and its bytes, or nothing.
+/// One slot of the slab. It is empty, or it holds a dirty page.
+///
+/// For a dirty page it holds the page number, the bytes and the age. The
+/// age says when the page became dirty, see [`DirtyPages::pgnos_by_age`].
 #[derive(Debug, Default)]
 struct Entry {
     pgno: u64,
@@ -427,8 +438,8 @@ pub(crate) struct DirtyPages {
     /// Where buffers come from and go to. See "Recycled buffers" in the
     /// module documentation.
     pool: PagePool,
-    /// With `MDB_WRITEMAP`: the writable map that holds the dirty pages,
-    /// and the page size.
+    /// The writable map that holds the dirty pages, and the page size.
+    /// It is set only with `MDB_WRITEMAP`.
     map: Option<(Arc<DataMap>, usize)>,
     /// The age the next page to become dirty gets.
     next_age: u64,

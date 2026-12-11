@@ -338,11 +338,13 @@ pub fn file_size(file: &File) -> io::Result<u64> {
 // The data file map
 // ---------------------------------------------------------------------------
 
-/// A `MAP_SHARED` memory map of the data file (`me_map`): read-only, or
-/// readable and writable for an environment opened for writing with
-/// `MDB_WRITEMAP`, whose write transactions put their dirty pages straight
-/// into it ([`MapPage`](super::MapPage)) and write the meta page through it
-/// ([`DataMap::write_meta`]).
+/// A `MAP_SHARED` memory map of the data file (`me_map`).
+///
+/// The map is read-only, unless the environment was opened for writing
+/// with `MDB_WRITEMAP`. Then it is readable and writable. Write
+/// transactions put their dirty pages straight into it, as
+/// [`MapPage`](super::MapPage)s. They write the meta page through it with
+/// [`DataMap::write_meta`].
 ///
 /// The map may be longer than the file, because `map_size` is the maximum
 /// database size. Touching a page beyond the end of the file would raise
@@ -427,7 +429,7 @@ pub fn file_size(file: &File) -> io::Result<u64> {
 pub struct DataMap {
     ptr: *mut u8,
     len: usize,
-    /// Mapped `PROT_READ | PROT_WRITE` (`MDB_WRITEMAP`).
+    /// Whether the map is `PROT_READ | PROT_WRITE`, for `MDB_WRITEMAP`.
     writable: bool,
     /// End of the meta pages: `slice` refuses offsets below it.
     meta_end: usize,
@@ -436,11 +438,11 @@ pub struct DataMap {
     known_file_size: AtomicU64,
 }
 
-// SAFETY: the mapping itself is never changed after creation. Concurrent
+// SAFETY: The mapping itself is never changed after creation. Concurrent
 // reads from several threads are fine. Writes go only to two kinds of
-// pages, see "A writable map" above. No other thread reads the pages of a
-// write transaction (`MapPage`). The meta pages are written and read with
-// volatile accesses.
+// pages, which "A writable map" above describes. No other thread reads
+// the pages of a write transaction. The documentation of `MapPage` says
+// why. The meta pages are written and read with volatile accesses.
 unsafe impl Send for DataMap {}
 // SAFETY: see above.
 unsafe impl Sync for DataMap {}
@@ -454,11 +456,12 @@ impl DataMap {
         DataMap::map(file, len, random, false)
     }
 
-    /// Maps `len` bytes of `file` shared, read-only or (`writable`,
-    /// `MDB_WRITEMAP`) readable and writable; `file` must then be open for
-    /// writing. `random` applies `madvise(MADV_RANDOM)` (`MDB_NORDAHEAD`).
-    /// `file` is a duplicate of the data file handle, kept to refresh the
-    /// file size.
+    /// Maps `len` bytes of `file`, shared.
+    ///
+    /// The map is read-only, or readable and writable if `writable` is set
+    /// for `MDB_WRITEMAP`. `file` must then be open for writing. `random`
+    /// applies `madvise(MADV_RANDOM)` (`MDB_NORDAHEAD`). `file` is a
+    /// duplicate of the data file handle, kept to refresh the file size.
     pub fn map(file: File, len: usize, random: bool, writable: bool) -> io::Result<DataMap> {
         if len == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
@@ -547,9 +550,15 @@ impl DataMap {
         Some(unsafe { std::slice::from_raw_parts(self.ptr.add(offset), len) })
     }
 
-    /// For [`MapPage::claim`](super::MapPage::claim): the address of `len`
-    /// bytes at `offset` of a writable map, if the range is not empty and
-    /// lies inside the map and the file, past the meta pages.
+    /// The address of `len` bytes at `offset` of a writable map, for
+    /// [`MapPage::claim`](super::MapPage::claim).
+    ///
+    /// It returns `None` in these cases:
+    ///
+    /// * The map is not writable.
+    /// * The range is empty.
+    /// * The range reaches past the map or the file.
+    /// * The range starts inside the meta pages.
     pub(super) fn writable_ptr(&self, offset: usize, len: usize) -> Option<*mut u8> {
         let end = offset.checked_add(len)?;
         if !self.writable || len == 0 || end > self.len || offset < self.meta_end {
@@ -562,12 +571,15 @@ impl DataMap {
         Some(unsafe { self.ptr.add(offset) })
     }
 
-    /// Writes `bytes` at `offset` of the meta pages of a writable map with
-    /// volatile writes (`mdb_env_write_meta` with `MDB_WRITEMAP`: other
-    /// processes read the meta pages concurrently, with volatile reads, and
-    /// check what they read against the txnid in the lock file). Returns
-    /// `false`, writing nothing, if the map is not writable or the range is
-    /// not inside the meta pages and the file.
+    /// Writes `bytes` at `offset` of the meta pages of a writable map, with
+    /// volatile writes.
+    ///
+    /// This is how `mdb_env_write_meta` writes with `MDB_WRITEMAP`. Other
+    /// processes read the meta pages at the same time, with volatile reads.
+    /// They check what they read against the txnid in the lock file.
+    ///
+    /// It returns `false` and writes nothing if the map is not writable, or
+    /// if the range is not inside the meta pages and the file.
     pub fn write_meta(&self, offset: usize, bytes: &[u8]) -> bool {
         let Some(end) = offset.checked_add(bytes.len()) else {
             return false;
@@ -580,21 +592,26 @@ impl DataMap {
             return false;
         }
         for (i, b) in bytes.iter().enumerate() {
-            // SAFETY: offset + i < end <= len, inside the mapping, which is
-            // writable, and the file. The meta pages are never handed out
-            // as slices (`slice` refuses them); everyone reads them with
-            // volatile reads, and only the writer, which holds the writer
-            // lock, writes them.
+            // SAFETY: offset + i < end <= len, so the byte is inside the
+            // mapping. The check above made sure that the map is writable
+            // and that the byte is inside the file. The meta pages are
+            // never handed out as slices, because `slice` refuses them.
+            // Everyone reads them with volatile reads. Only the writer
+            // writes them, and it holds the writer lock.
             unsafe { ptr::write_volatile(self.ptr.add(offset + i), *b) };
         }
         true
     }
 
-    /// `msync` of `len` bytes at `offset` of the map, widened to whole OS
-    /// pages and cut at the end of the map: `MS_SYNC`, or `MS_ASYNC` if
-    /// `asynchronous` (`MDB_MAPASYNC`). With `MDB_WRITEMAP` this is how
-    /// the pages written through the map reach the disk (`mdb_env_sync`,
-    /// `mdb_env_write_meta`).
+    /// Calls `msync` on `len` bytes at `offset` of the map.
+    ///
+    /// The range is widened to whole OS pages and cut at the end of the
+    /// map. The call uses `MS_SYNC`, or `MS_ASYNC` if `asynchronous` is set
+    /// for `MDB_MAPASYNC`.
+    ///
+    /// With `MDB_WRITEMAP` this is how the pages written through the map
+    /// reach the disk. C does the same in `mdb_env_sync` and
+    /// `mdb_env_write_meta`.
     pub fn sync(&self, offset: usize, len: usize, asynchronous: bool) -> io::Result<()> {
         let os_page = os_page_size();
         let start = offset - offset % os_page;
@@ -607,8 +624,9 @@ impl DataMap {
         } else {
             libc::MS_SYNC
         };
-        // SAFETY: [start, end) lies inside our mapping and starts on an OS
-        // page; msync only writes the mapped pages back to the file.
+        // SAFETY: [start, end) lies inside our mapping, because `end` was
+        // cut at the length of the map above. The range starts on an OS
+        // page. msync only writes the mapped pages back to the file.
         let rc =
             unsafe { libc::msync(self.ptr.add(start) as *mut libc::c_void, end - start, flags) };
         if rc != 0 {
@@ -970,8 +988,8 @@ pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
 }
 
 /// Maps the data file of an environment, of any format, with
-/// [`DataMap::map`]. The map is read-only, or also writable with
-/// `writable` (`MDB_WRITEMAP`). Windows maps 0.9 and 1.0 files the way
+/// [`DataMap::map`]. The map is read-only, or also writable if `writable`
+/// is set for `MDB_WRITEMAP`. Windows maps 0.9 and 1.0 files the way
 /// their C releases do there.
 ///
 /// A writable map needs the file to be as long as the map, see

@@ -509,8 +509,8 @@ cmd_writer_loop(struct opts *o)
 		txn = begin_write(env);
 		version = get_counter(txn, w.main, "#commits") + 1;
 		wl_ops(&w, txn, version);
-		/* (Not with MDB_WRITEMAP, which refuses nested transactions;
-		 * the random sequence stays the same.) */
+		/* Not with MDB_WRITEMAP, which refuses nested transactions.
+		 * The random sequence stays the same. */
 		if (rnd(&w, 6) == 0 && !o->writemap) {
 			/* A nested transaction on top, committed or aborted. */
 			MDB_txn *child;

@@ -830,15 +830,22 @@ fn diff10_two_phase_commit() {
     }
 }
 
-/// `MDB_WRITEMAP` on both sides: C 1.0 writing through its map (no dirty
-/// list, no spilling) against rlmdb writing through its own, in lock step
-/// at every page size, over plain, duplicate and drop-heavy profiles
-/// (nested transactions excluded: both refuse them); the files agree page
-/// for page after every round (`pagecmp`), and both are as long as the
-/// map. Also with a dirty limit on the Rust side, which does not apply
-/// with the flag (1.0 never spills then). C 1.0 is the `-DNDEBUG` build:
-/// the upstream one asserts at the first commit with loose pages before
-/// any page came from the free DB (`KNOWN_C_BUGS.md` row 81).
+/// `MDB_WRITEMAP` on both sides, in lock step with C 1.0.
+///
+/// C 1.0 writes through its map. It keeps no dirty list and does not
+/// spill. rlmdb writes through its own map. The test runs at every page
+/// size, over plain, duplicate and drop-heavy profiles. It leaves out
+/// nested transactions, because both sides refuse them.
+///
+/// After every round the files agree page for page (`pagecmp`). Both are
+/// as long as the map.
+///
+/// One profile also sets a dirty limit on the Rust side. The limit does
+/// not apply with the flag, because C 1.0 never spills then.
+///
+/// C 1.0 is the `-DNDEBUG` build. The upstream build fails an assertion
+/// at the first commit with loose pages before any page came from the
+/// free DB. See `KNOWN_C_BUGS.md` row 81.
 #[test]
 fn diff10_write_map() {
     for ps in interop::scope::page_sizes("diff10_write_map", PAGE_SIZES) {
@@ -869,8 +876,9 @@ fn diff10_write_map() {
                 None,
             ),
         ] {
-            // C 1.0's asserting build stops at a commit with loose pages
-            // and no pages read from the free DB (KNOWN_C_BUGS.md row 81).
+            // The asserting build of C 1.0 stops at a commit with loose
+            // pages and no pages read from the free DB. See
+            // KNOWN_C_BUGS.md row 81.
             let o = C10 {
                 env_flags: MDB_WRITEMAP,
                 dirty_limit,
@@ -881,10 +889,12 @@ fn diff10_write_map() {
     }
 }
 
-/// A transaction that dirties more pages than a dirty list holds
-/// (`MDB_IDL_UM_MAX`) with `MDB_WRITEMAP` on both sides, in lock step with
-/// C 1.0: neither spills nor runs out of room (C 1.0 keeps no dirty list
-/// with the flag), and the files agree page for page.
+/// A transaction with `MDB_WRITEMAP` that dirties more pages than a dirty
+/// list holds, in lock step with C 1.0.
+///
+/// A dirty list holds `MDB_IDL_UM_MAX` pages. With the flag, C 1.0 keeps
+/// no dirty list. Neither side spills or runs out of room, and the files
+/// agree page for page.
 #[test]
 #[ignore]
 fn diff10_write_map_full_size() {

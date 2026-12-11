@@ -2110,19 +2110,23 @@ fn rust_end_top(
     }
 }
 
-/// Runs one round in lock step: each op goes to C, then to Rust, and the
-/// two outputs must be equal.
-/// Where a file's maps and its descriptors keep their own copies of its
-/// pages (OpenBSD), writes what was stored through maps of the data file
-/// in `dir` (with `MDB_WRITEMAP`, which leaves the pages in the map with
-/// `MDB_NOSYNC`) to the file, so that the checks that read it with `read`
-/// or `pread` see it (`rlmdb::flush_file_maps`; nothing elsewhere).
+/// Writes what was stored through maps of the data file in `dir` to the
+/// file.
+///
+/// This matters where a file's maps and its descriptors keep their own
+/// copies of its pages, as on OpenBSD. With `MDB_WRITEMAP` and
+/// `MDB_NOSYNC`, the pages stay in the map. The checks read the file with
+/// `read` or `pread`, and they must see those pages.
+///
+/// It calls `rlmdb::flush_file_maps`, which does nothing on other systems.
 fn flush_maps(dir: &Path) {
     if let Ok(file) = std::fs::File::open(dir.join("data.mdb")) {
         rlmdb::flush_file_maps(&file).unwrap();
     }
 }
 
+/// Runs one round in lock step. Each op goes to C, then to Rust, and the
+/// two outputs must be equal.
 pub fn run_round(o: &dyn Oracle, p: &Profile, ncur: usize, ops: Ops<'_>, tag: &str) -> Round {
     run_round_sized(o, p, ncur, ops, tag, 64 << 20)
 }

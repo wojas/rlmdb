@@ -72,9 +72,9 @@ fn file_len(dir: &Path) -> u64 {
 /// as C does.
 ///
 /// It does on Unix, with `ftruncate`. It also does for 0.9 files on
-/// Windows, which C 0.9 sets to the map size also without the flag, with
-/// `SetEndOfFile`. A 1.0 file on Windows grows with the pages written, as
-/// with the reserved section of C 1.0.
+/// Windows. C 0.9 sets those to the map size with `SetEndOfFile`, also
+/// without the flag. A 1.0 file on Windows grows with the pages written,
+/// as with the reserved section of C 1.0.
 fn extended_to_map(format: Format) -> bool {
     !cfg!(windows) || format == Format::V09
 }
@@ -193,7 +193,8 @@ fn workload(env: &Environment, write_map: bool) {
 ///
 /// * Both hold the same data.
 /// * The data file with the flag is as long as its map, 32 MiB after the
-///   resize, where C sets it to the map size ([`extended_to_map`]).
+///   resize. This holds where C sets it to the map size, see
+///   [`extended_to_map`].
 /// * A later open of it without the flag reads the same.
 fn both(
     format: Format,
@@ -253,8 +254,10 @@ fn write_map_v09() {
 }
 
 /// LMDB 1.0, also with pages smaller than the OS's and every commit
-/// synced: the meta page's `msync` starts on an OS page (C 1.0 fails
-/// there, `KNOWN_C_BUGS.md` row 82).
+/// synced.
+///
+/// The `msync` of the meta page then starts on an OS page. C 1.0 fails
+/// there, see `KNOWN_C_BUGS.md` row 82.
 #[test]
 fn write_map_v10() {
     both(Format::V10, None, EnvironmentFlags::NO_SYNC);
@@ -262,11 +265,15 @@ fn write_map_v10() {
     both(Format::V10, Some(256), EnvironmentFlags::MAP_ASYNC);
 }
 
-/// With the flag the data file is extended to the map size when the
-/// environment is opened and when the map grows, but never shortened
-/// (C's `ftruncate` would, `KNOWN_C_BUGS.md` row 57); without the flag it
-/// keeps its length. (A 1.0 file on Windows grows with the pages written
-/// instead, [`extended_to_map`]; it is never shortened either.)
+/// With the flag the data file is extended to the map size, and never
+/// shortened.
+///
+/// It is extended when the environment is opened and when the map grows.
+/// C's `ftruncate` would shorten it, see `KNOWN_C_BUGS.md` row 57. Without
+/// the flag the file keeps its length.
+///
+/// A 1.0 file on Windows grows with the pages written instead, see
+/// [`extended_to_map`]. It is never shortened either.
 #[test]
 fn file_is_extended_never_shortened() {
     for format in [Format::V09, Format::V10] {
@@ -339,9 +346,11 @@ fn file_is_extended_never_shortened() {
 }
 
 /// Read transactions of other threads keep their snapshots while a write
-/// transaction writes through the map, commits, aborts and spills: every
-/// read transaction sees the values of one generation only, and one held
-/// from the start sees the first generation to the end.
+/// transaction writes through the map.
+///
+/// The write transaction commits, aborts and spills. Every read
+/// transaction sees the values of one generation only. One held from the
+/// start sees the first generation to the end.
 #[test]
 fn readers_keep_their_snapshots() {
     const KEYS: usize = 400;
@@ -424,10 +433,14 @@ fn readers_keep_their_snapshots() {
     }
 }
 
-/// A failed sync of the meta page written through the map: the commit
-/// fails, the environment is unusable in this process (`MDB_PANIC`), and
-/// the page in the map is put back, so the next open finds the commit
-/// before it, as without the flag (`KNOWN_C_BUGS.md` row 41).
+/// A failed sync of the meta page that was written through the map.
+///
+/// These things must happen:
+///
+/// * The commit fails.
+/// * The environment is unusable in this process (`MDB_PANIC`).
+/// * The page in the map is put back. So the next open finds the commit
+///   before it, as without the flag. See `KNOWN_C_BUGS.md` row 41.
 #[test]
 fn failed_meta_sync_is_fatal() {
     for format in [Format::V09, Format::V10] {

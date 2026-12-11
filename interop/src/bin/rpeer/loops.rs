@@ -475,8 +475,8 @@ fn writer_loop(
         let mut txn = env.begin_rw_txn().check("mdb_txn_begin")?;
         let version = get_counter(&txn, w.main, "#commits")? + 1;
         w.ops(&mut txn, version)?;
-        // (Not with MDB_WRITEMAP, which refuses nested transactions; the
-        // random sequence stays the same.)
+        // Not with MDB_WRITEMAP, which refuses nested transactions. The
+        // random sequence stays the same.
         if w.rnd(6) == 0 && !o.writemap {
             // A nested transaction on top, committed or aborted.
             if nested_ops(&mut w, &mut txn, version)? {

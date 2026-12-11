@@ -824,7 +824,7 @@ fn a_failed_second_meta_write_keeps_the_commit() {
     check_pages(&again);
 }
 
-/// `WRITE_MAP`, with syncs: both meta pages are written through the map.
+/// `WRITE_MAP` with syncs. Both meta pages are written through the map.
 ///
 /// The split commit leaves the same records and meta pages as without
 /// the flag. A failed second meta write keeps the commit.

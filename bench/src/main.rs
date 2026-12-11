@@ -260,8 +260,8 @@ fn driver(o: &Options) {
                         c
                     }
                 };
-                // MDB_WRITEMAP: set or clear the variable for every
-                // worker, so a value in the shell does not leak in.
+                // Set or clear the MDB_WRITEMAP variable for every worker,
+                // so that a value from the shell does not leak in.
                 if o.writemap || (is_other && o.baseline_writemap) {
                     cmd.env(workloads::WRITEMAP_VAR, "1");
                 } else {

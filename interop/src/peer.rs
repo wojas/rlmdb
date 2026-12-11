@@ -429,8 +429,8 @@ impl PeerCmd {
     }
 
     fn command(&self) -> Result<Command> {
-        // C 1.0 writing with MDB_WRITEMAP: its NDEBUG build (see
-        // `bins::cpeer10_ndebug`).
+        // When C 1.0 writes with MDB_WRITEMAP, the peer is its NDEBUG
+        // build. See `bins::cpeer10_ndebug` for why.
         let writemap = self.args.iter().any(|a| a == "--writemap");
         let bin = match self.peer {
             Peer::C10 if writemap => bins::cpeer10_ndebug().to_path_buf(),

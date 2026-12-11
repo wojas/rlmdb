@@ -410,8 +410,9 @@ static void reset_dir(const char *dir)
 	unlink(lock_path);
 }
 
-/* Adds MDB_WRITEMAP when the driver asks for it (rlmdb-bench --writemap
- * sets LMDB_BENCH_WRITEMAP=1; src/workloads.rs reads the same variable). */
+/* Adds MDB_WRITEMAP when the driver asks for it. The driver asks with
+ * LMDB_BENCH_WRITEMAP=1, which rlmdb-bench --writemap sets.
+ * src/workloads.rs reads the same variable. */
 static MDB_env *open_env(const char *dir, unsigned flags)
 {
 	MDB_env *env;

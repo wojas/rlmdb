@@ -837,13 +837,20 @@ fn diff_two_phase_commit() {
     }
 }
 
-/// `MDB_WRITEMAP` on both sides: C 0.9 writing through its map against
-/// rlmdb writing through its own, in lock step, over the profiles of the
-/// tests above (nested transactions excluded: both refuse them). After
-/// every round the files must hold the same pages (`same_pages`, which
-/// with the flag leaves out the free pages and the bytes of overflow pages
-/// past their header: both hold what the map held before, which differs
-/// where neither side reads).
+/// `MDB_WRITEMAP` on both sides, in lock step with C 0.9.
+///
+/// C 0.9 writes through its map, and rlmdb writes through its own. The
+/// test runs over the profiles of the tests above. It leaves out nested
+/// transactions, because both sides refuse them.
+///
+/// After every round the files must hold the same pages, which
+/// `same_pages` checks. With the flag it leaves out two kinds of bytes:
+///
+/// * the free pages,
+/// * the bytes of overflow pages past their header.
+///
+/// On both sides these hold what the map held before. That differs, but
+/// neither side reads it.
 #[test]
 fn diff_write_map() {
     let c = require_c!();
@@ -889,23 +896,33 @@ fn diff_write_map() {
     }
 }
 
-/// A transaction that dirties more pages than a dirty list holds, with
-/// `MDB_WRITEMAP` on both sides, in lock step with C 0.9: C's dirty list is
-/// then in the order the pages became dirty, and `mdb_page_spill` takes
-/// the pages from its end, the ones dirtied last, not those with the
-/// highest numbers. A bulk load of values of a quarter page into random
-/// keys makes the dirty pages leaves; its puts keep landing on spilled
-/// leaves, which become dirty again (young, with low page numbers), so
-/// later spills pick other pages than the highest (up to two thirds of
-/// them); deleting four keys in five then frees leaves, and a second bulk
-/// load reuses the loose ones. Both files must agree page for page, free
-/// pages included. (Spilling the highest page numbers instead leaves the
-/// same files here: a spilled page is touched again before almost
-/// anything frees it, so the choice shows only through
-/// `mdb_rebalance`'s merge of an untouched left neighbour. The order is
-/// C's by its code, `mdb_mid2l_append` in `mdb_page_dirty`.) Spilled pages
-/// only stop being dirty: they are in the map. Ignored by default, as
-/// [`diff_spill_full_size`].
+/// A transaction with `MDB_WRITEMAP` that dirties more pages than a dirty
+/// list holds, in lock step with C 0.9.
+///
+/// With the flag, C's dirty list is in the order the pages became dirty.
+/// `mdb_page_spill` takes the pages from the end of the list. Those are
+/// the pages dirtied last, not those with the highest numbers.
+///
+/// The test runs these steps:
+///
+/// 1. A bulk load puts values of a quarter page into random keys. That
+///    makes the dirty pages leaves. Its puts keep landing on spilled
+///    leaves, which become dirty again. Those leaves are young and have
+///    low page numbers. So later spills pick other pages than the
+///    highest, up to two thirds of them.
+/// 2. Deleting four keys in five frees leaves.
+/// 3. A second bulk load reuses the loose ones.
+///
+/// Both files must agree page for page, free pages included. Spilled
+/// pages only stop being dirty, because they are in the map.
+///
+/// Spilling the highest page numbers instead leaves the same files here.
+/// A spilled page is touched again before almost anything frees it. So
+/// the choice shows only where `mdb_rebalance` merges an untouched left
+/// neighbour. The order follows C's code, where `mdb_page_dirty` calls
+/// `mdb_mid2l_append`.
+///
+/// Ignored by default, as [`diff_spill_full_size`].
 #[test]
 #[ignore]
 fn diff_write_map_spill_full_size() {
@@ -914,8 +931,8 @@ fn diff_write_map_spill_full_size() {
     let len = ps / 4;
     let n = 2 * (MDB_IDL_UM_MAX + 30_000);
     let words_per_item = 1 + len.div_ceil(8);
-    // The keys bulk_put draws for seed 1: one word per key, then
-    // ceil(len / 8) words per value.
+    // The keys that bulk_put draws for seed 1. It draws one word per key,
+    // then ceil(len / 8) words per value.
     let keys: Vec<String> = {
         let mut st = 1u64;
         (0..n)
@@ -938,8 +955,9 @@ fn diff_write_map_spill_full_size() {
     ops.push("g:0:8".into());
     let p = Profile::new(0, 0);
     let map = n * len * 4;
-    // Compared page by page, free pages included: the flags of a page
-    // freed while dirty (loose) and while spilled differ in the map.
+    // Compared page by page, free pages included. In the map, a page freed
+    // while dirty has other flags than a page freed while spilled. The
+    // first kind is called loose.
     let o = C09 {
         env_flags: MDB_WRITEMAP,
         ..C09::with_page_size(c, ps)
