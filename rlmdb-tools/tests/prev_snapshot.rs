@@ -1,9 +1,12 @@
-//! `-v` of `mdb_stat`, `mdb_dump` and `mdb_copy` (C 1.0's option,
-//! `MDB_PREVSNAPSHOT`) on LMDB 0.9 environments, whose C tools do not have
-//! it: the Rust tool with `-v` after a commit says what the C 0.9 tool said
-//! before it, and its copies hold what C 0.9's copies from before it hold
-//! (a compacting one byte for byte). C 1.0's tools are the oracle on 1.0
-//! environments (`interop/tests/tools10.rs`).
+//! `-v` of `mdb_stat`, `mdb_dump` and `mdb_copy` on LMDB 0.9 environments.
+//! `-v` is an option of C 1.0 (`MDB_PREVSNAPSHOT`), and the C tools of 0.9
+//! do not have it.
+//!
+//! So the tests compare across a commit. The Rust tool with `-v` after a
+//! commit says what the C 0.9 tool said before it. Its copies hold what
+//! the copies of C 0.9 from before the commit hold, a compacting one byte
+//! for byte. The tools of C 1.0 are the oracle on 1.0 environments
+//! (`interop/tests/tools10.rs`).
 
 mod common;
 
@@ -97,7 +100,7 @@ fn dash_v_shows_the_snapshot_before_the_last_commit() {
         "mdb_copy -v -c differs from C's copy before"
     );
     // A plain copy has the free pages too, which the last commit may have
-    // reused: compared by content only.
+    // reused. So it is compared by content only.
     let rust_plain = copy(Impl::Rust, "-v", &env, &dir.path().join("r-plain"));
     assert_eq!(rust_plain.len(), plain.len());
     // C 0.9 reads it as the snapshot before the last commit.

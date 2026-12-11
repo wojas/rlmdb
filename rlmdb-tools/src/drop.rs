@@ -4,13 +4,16 @@
 //! mdb_drop [-V] [-n] [-d] [-s subdb] dbpath
 //! ```
 //!
-//! LMDB 0.9.37 has no `mdb_drop`; this one follows LMDB's own `mdb_drop.c`
-//! as first added (it later gained `-L` and the 1.0 crypto options `-m`/`-w`,
-//! which have no 0.9 counterpart): by default the database (`-s subdb`, or
-//! the main DB) is emptied (`mdb_drop(txn, dbi, 0)`); with `-d` a named
-//! database is deleted from the environment (`mdb_drop(txn, dbi, 1)`; for
-//! the main DB this also just empties it). Everything happens in one write
-//! transaction.
+//! LMDB 0.9.37 has no `mdb_drop`. This one follows LMDB's own `mdb_drop.c`
+//! as first added. That tool later gained `-L` and the 1.0 crypto options
+//! `-m` and `-w`, which have no 0.9 counterpart.
+//!
+//! * By default the database is emptied (`mdb_drop(txn, dbi, 0)`). The
+//!   database is that of `-s subdb`, or the main DB.
+//! * With `-d` a named database is deleted from the environment
+//!   (`mdb_drop(txn, dbi, 1)`). For the main DB this also just empties it.
+//!
+//! Everything happens in one write transaction.
 
 use rlmdb::{DatabaseFlags, EnvironmentFlags};
 

@@ -1,54 +1,69 @@
-//! `mdb_dump`: write databases in the portable dump format that `mdb_load`
-//! reads (`tests/lmdb-c/0.9/mdb_dump.c`; the format is described in
-//! [`crate::dumpfmt`]).
+//! `mdb_dump`: writes databases in the portable dump format that
+//! `mdb_load` reads. The C tool is `tests/lmdb-c/0.9/mdb_dump.c`, and
+//! [`crate::dumpfmt`] describes the format.
 //!
 //! ```text
 //! mdb_dump [-V] [-f output] [-i txnid] [-l] [-n] [-p] [-v] [-a|-s subdb] dbpath
 //! ```
 //!
-//! `-v` (C 1.0's option, here for both formats) dumps the previous
-//! snapshot (`MDB_PREVSNAPSHOT`), without C 1.0's effect on other
-//! processes (`KNOWN_C_BUGS.md` row 68).
+//! `-v`, an option of C 1.0 that works here for both formats, dumps the
+//! previous snapshot (`MDB_PREVSNAPSHOT`). It does not have the effect of
+//! C 1.0 on other processes (`KNOWN_C_BUGS.md` row 68).
 //!
-//! Output and messages are those of the C tool of the environment's format.
-//! The dump format is the same for LMDB 0.9 and 1.0 environments; for a 1.0
-//! one the messages are 1.0's (`mdb_dbi_open`), and `-a`/`-l` list the
-//! records of named databases (`mdb_cursor_is_db`; 1.0 stores a name with
-//! its NUL, which 0.9's tool would skip).
+//! Output and messages are those of the C tool of the format of the
+//! environment. The dump format is the same for LMDB 0.9 and 1.0
+//! environments. For a 1.0 environment the messages are those of 1.0
+//! (`mdb_dbi_open`), and `-a` and `-l` list the records of named databases
+//! (`mdb_cursor_is_db`). 1.0 stores a name with its NUL, which the tool of
+//! 0.9 would skip.
 //!
-//! `-i txnid` is LMDB 1.0's: instead of the text dump it writes an
-//! incremental dump since transaction `txnid`
-//! ([`rlmdb::Environment::incr_dump`]: C 1.0's bytes but where C's walk
-//! takes stale free pages for pages, `KNOWN_C_BUGS.md` row 72) to
-//! standard output or, with
-//! `-f`, into a new file (`mdb_env_incr_dump`, which refuses an existing
-//! one), as `tests/lmdb-c/1.0/mdb_dump.c` does: the txnid is read as
-//! `sscanf("%zu")` reads it (`5x` is 5, `-1` is `SIZE_MAX`), and one that
-//! is not a number or is 0 is "invalid txnid" with the C library's
-//! `strerror(errno)` of the rejected txnid's parse, 0
-//! ([`crate::cfmt::crt_strerror_0`]; C's tool keeps an earlier `-i`'s
-//! `ERANGE` there with the BSD C library and on Windows,
-//! `KNOWN_C_BUGS.md` row 76); the other options but `-n` are ignored. With `-i` the options follow
-//! 1.0's tool, which opens `-f`'s file only after the environment; without
-//! it, 0.9's, which reopens standard output on it when it reads the
-//! option. With `-v` the incremental dump is one of the previous
-//! snapshot (C 1.0's holds the latest commit's meta page and pages,
-//! `KNOWN_C_BUGS.md` row 72). An LMDB 0.9 environment cannot be dumped
-//! this way:
-//! "mdb_env_incr_dump failed, error 45 Operation not supported" (the
-//! number is the platform's `ENOTSUP`).
+//! # Incremental dumps (`-i txnid`)
+//!
+//! `-i txnid` is an option of LMDB 1.0. Instead of the text dump the tool
+//! writes an incremental dump since transaction `txnid`, as
+//! `tests/lmdb-c/1.0/mdb_dump.c` does.
+//!
+//! * The dump comes from [`rlmdb::Environment::incr_dump`]. Its bytes are
+//!   those of C 1.0, except where C's walk takes stale free pages for
+//!   pages (`KNOWN_C_BUGS.md` row 72).
+//! * It goes to standard output or, with `-f`, into a new file.
+//!   `mdb_env_incr_dump` refuses an existing file.
+//! * The txnid is read as `sscanf("%zu")` reads it: `5x` is 5, `-1` is
+//!   `SIZE_MAX`.
+//! * A txnid that is not a number or is 0 is "invalid txnid", with the
+//!   `strerror(errno)` of the C library for the parse of the rejected
+//!   txnid, which is 0 ([`crate::cfmt::crt_strerror_0`]). The tool of C
+//!   keeps the `ERANGE` of an earlier `-i` there with the BSD C library
+//!   and on Windows (`KNOWN_C_BUGS.md` row 76).
+//! * The other options but `-n` are ignored.
+//! * With `-i` the options follow the tool of 1.0, which opens the file of
+//!   `-f` only after the environment. Without `-i` they follow the tool of
+//!   0.9, which reopens standard output on the file when it reads the
+//!   option.
+//! * With `-v` the incremental dump is one of the previous snapshot. The
+//!   dump of C 1.0 holds the meta page and pages of the latest commit
+//!   (`KNOWN_C_BUGS.md` row 72).
+//! * An LMDB 0.9 environment cannot be dumped this way. The message is
+//!   "mdb_env_incr_dump failed, error 45 Operation not supported", where
+//!   the number is the `ENOTSUP` of the platform.
+//!
+//! # Signals
 //!
 //! C installs handlers for `SIGPIPE`, `SIGHUP`, `SIGINT` and `SIGTERM` that
 //! make the dump stop after the current record with "Interrupted system
-//! call". The Rust tool reproduces the `SIGPIPE` case (a closed pipe on
-//! standard output), which is the common one; the other signals terminate
-//! it immediately (installing handlers would need `unsafe`). Write errors
-//! other than a closed pipe, which C ignores, are reported. Windows has no
-//! `SIGPIPE`: there C writes on to a closed pipe, its writes failing, and
-//! exits as if the dump had succeeded; so does the Rust tool. On illumos and
-//! Solaris C's handler lasts for one signal (System V `signal`), so C then
-//! dies of the next `SIGPIPE`; the Rust tool exits with 1 there too
-//! (`KNOWN_C_BUGS.md` row 77).
+//! call".
+//!
+//! * The Rust tool reproduces the `SIGPIPE` case, a closed pipe on
+//!   standard output, which is the common one.
+//! * The other signals terminate it immediately, because installing
+//!   handlers would need `unsafe`.
+//! * Write errors other than a closed pipe, which C ignores, are reported.
+//! * Windows has no `SIGPIPE`. There C writes on to a closed pipe, its
+//!   writes fail, and it exits as if the dump had succeeded. So does the
+//!   Rust tool.
+//! * On illumos and Solaris the handler of C lasts for one signal
+//!   (System V `signal`), so C then dies of the next `SIGPIPE`. The Rust
+//!   tool exits with 1 there too (`KNOWN_C_BUGS.md` row 77).
 
 use std::fs::OpenOptions;
 
@@ -71,8 +86,9 @@ const NOTFOUND: i32 = rlmdb::consts::MDB_NOTFOUND;
 const EINTR: i32 = 4;
 const EPIPE: i32 = 32;
 
-/// The database flags `mdb_dump` writes as `name=1` header lines, in its
-/// order (`dbflags[]` in `mdb_dump.c`; `mdb_load.c` reads the same names).
+/// The database flags that `mdb_dump` writes as `name=1` header lines, in
+/// its order. This is `dbflags[]` in `mdb_dump.c`, and `mdb_load.c` reads
+/// the same names.
 pub const DB_FLAG_NAMES: [(DatabaseFlags, &str); 6] = [
     (DatabaseFlags::REVERSE_KEY, "reversekey"),
     (DatabaseFlags::DUP_SORT, "dupsort"),
@@ -104,9 +120,9 @@ pub fn run(tool: &mut Tool, args: &[Vec<u8>]) -> i32 {
         return tool.usage(SYNOPSIS);
     }
     let mut o = Options::default();
-    // With -i anywhere, -f names the file of the incremental dump (C 1.0
-    // opens it after the environment); without, C 0.9's tool reopens
-    // standard output on it at once.
+    // With -i anywhere, -f names the file of the incremental dump, which
+    // C 1.0 opens after the environment. Without -i, the tool of C 0.9
+    // reopens standard output on it at once.
     let incremental = {
         let mut scan = GetOpt::new(args, OPTSTRING);
         let mut found = false;
@@ -132,8 +148,8 @@ pub fn run(tool: &mut Tool, args: &[Vec<u8>]) -> i32 {
             Opt::Arg(b'i', arg) => match scan_size(&arg) {
                 Some(txnid) if txnid != 0 => o.txnid = Some(txnid),
                 _ => {
-                    // The parse of this txnid set no errno (one that
-                    // overflows is SIZE_MAX, a valid txnid).
+                    // The parse of this txnid set no errno. One that
+                    // overflows is SIZE_MAX, a valid txnid.
                     let text = crt_strerror_0();
                     tool.eprint_prog(&[&arg, b": invalid txnid: ", text.as_bytes(), b"\n"]);
                     return EXIT_FAILURE;
@@ -247,8 +263,8 @@ pub fn run(tool: &mut Tool, args: &[Vec<u8>]) -> i32 {
 }
 
 /// `mdb_env_incr_dumpfd(env, MDB_STDOUT, txnid)`: the incremental dump
-/// goes to standard output's descriptor (on Windows its handle), not
-/// through the text output.
+/// goes to the descriptor of standard output, on Windows its handle. It
+/// does not go through the text output.
 fn incr_dump_to_stdout(env: &Environment, txnid: u64) -> Result<(), rlmdb::Error> {
     #[cfg(unix)]
     let fd = std::os::fd::AsFd::as_fd(&std::io::stdout()).try_clone_to_owned()?;
@@ -257,7 +273,7 @@ fn incr_dump_to_stdout(env: &Environment, txnid: u64) -> Result<(), rlmdb::Error
     env.incr_dump(std::fs::File::from(fd), txnid)
 }
 
-/// `-a` / `-l`: dump (or list) every named database of the main DB.
+/// `-a` / `-l`: dumps or lists every named database of the main DB.
 fn dump_all(
     tool: &mut Tool,
     env: &Environment,
@@ -310,8 +326,8 @@ fn dump_all(
     rc
 }
 
-/// `dumpit()`: the header and all records of one database. Returns C's
-/// return code (0 on success).
+/// `dumpit()`: writes the header and all records of one database. Returns
+/// C's return code, 0 on success.
 fn dump_db(
     out: &mut Output,
     env: &Environment,
@@ -377,8 +393,8 @@ fn dump_db_inner(
             Ok(None) => break NOTFOUND,
             Err(e) => break err_code(&e),
         };
-        // C checks its signal flag here; a closed pipe raised SIGPIPE
-        // (not on Windows, see the module documentation).
+        // C checks its signal flag here. A closed pipe raised SIGPIPE. Not
+        // on Windows, see the module documentation.
         if let Some(e) = out.error() {
             if !(cfg!(windows) && e.kind() == std::io::ErrorKind::BrokenPipe) {
                 let errno = io_errno(e);

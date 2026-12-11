@@ -1,18 +1,18 @@
 //! Shared helpers for the `rlmdb-tools` tests:
 //!
-//! * building the C oracle: the C library and tools from
-//!   `tests/lmdb-c/0.9` (`mdb_stat`, `mdb_dump`, `mdb_load`, `mdb_copy`,
-//!   `mtest`..`mtest5`), plus `tests/c/mdb_drop.c` (LMDB's first
-//!   `mdb_drop`, 0.9 API only) and `tests/c/holder.c` (keeps a reader
-//!   open), with the `cc` crate at test time;
-//! * running a tool of either implementation with the same `argv[0]`, so
-//!   usage and `getopt` messages can be compared byte for byte;
-//! * generating test environments: crafted dump files loaded with the C
+//! * Building the C oracle with the `cc` crate at test time. That is the C
+//!   library and tools from `tests/lmdb-c/0.9` (`mdb_stat`, `mdb_dump`,
+//!   `mdb_load`, `mdb_copy`, `mtest`..`mtest5`), plus two programs of our
+//!   own: `tests/c/mdb_drop.c`, the first `mdb_drop` of LMDB with the 0.9
+//!   API only, and `tests/c/holder.c`, which keeps a reader open.
+//! * Running a tool of either implementation with the same `argv[0]`, so
+//!   usage and `getopt` messages can be compared byte for byte.
+//! * Generating test environments: crafted dump files loaded with the C
 //!   `mdb_load`, and the `mtest` programs.
 //!
 //! The C build lives in `CARGO_TARGET_TMPDIR/rlmdb-tools-c-<hash of the
-//! sources and flags>`, built once and shared by all test binaries: the
-//! build runs under a file lock and an atomic rename publishes it.
+//! sources and flags>`. It is built once and shared by all test binaries:
+//! the build runs under a file lock, and an atomic rename publishes it.
 
 #![allow(dead_code)]
 
@@ -58,10 +58,10 @@ impl Run {
     }
 }
 
-/// `bytes` as text with `\n` line ends: on Windows the tools end lines
-/// with `\r\n` (the C runtime's text mode, which the Rust tools emulate).
-/// For comparisons with expected text; C and Rust outputs are compared as
-/// bytes.
+/// `bytes` as text with `\n` line ends. On Windows the tools end lines
+/// with `\r\n`: that is the text mode of the C runtime, which the Rust
+/// tools emulate. This is for comparisons with expected text. C and Rust
+/// outputs are compared as bytes.
 pub fn text(bytes: &[u8]) -> String {
     let s = String::from_utf8_lossy(bytes);
     if cfg!(windows) {
@@ -117,14 +117,15 @@ fn cc_build(out_dir: &Path) -> cc::Build {
         .debug(true)
         .out_dir(out_dir)
         .warnings(false);
-    // C LMDB uses no pthreads on Windows; the tools keep the C runtime's
-    // printf there, as on any Windows system (no __USE_MINGW_ANSI_STDIO).
+    // C LMDB uses no pthreads on Windows. The tools keep the printf of the
+    // C runtime there, as on any Windows system (no
+    // __USE_MINGW_ANSI_STDIO).
     if !cfg!(windows) {
         b.flag_if_supported("-pthread");
     }
-    // On Android, define `ANDROID`, as Android's build systems do: C 0.9
-    // tests it to build without robust mutexes (bionic has none; mdb.c line
-    // 297).
+    // On Android, define `ANDROID`, as the build systems of Android do.
+    // C 0.9 tests it to build without robust mutexes, which bionic does
+    // not have (mdb.c line 297).
     if cfg!(target_os = "android") {
         b.define("ANDROID", None);
     }
@@ -142,10 +143,12 @@ fn static_lib(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// The C compiler command that builds executable `exe` from `inputs`
-/// (sources, then libraries) with the include directory `include`: `-o`
-/// and `-lpthread` for GNU-style drivers, `-Fe` (objects into the
-/// executable's directory, `tests/compat/msvc` for `unistd.h`, and
-/// `advapi32.lib`, which C LMDB needs) for MSVC's `cl`.
+/// (sources, then libraries) with the include directory `include`.
+///
+/// * GNU-style drivers get `-o` and `-lpthread`.
+/// * MSVC's `cl` gets `-Fe`, with the objects going into the directory of
+///   the executable. It also gets `tests/compat/msvc` for `unistd.h`, and
+///   `advapi32.lib`, which C LMDB needs.
 fn link_program(include: &Path, exe: &Path, inputs: &[&Path]) -> Command {
     let dir = exe.parent().unwrap_or(Path::new("."));
     let compiler = cc_build(dir).get_compiler();
@@ -167,13 +170,17 @@ fn link_program(include: &Path, exe: &Path, inputs: &[&Path]) -> Command {
     cmd
 }
 
-/// A command running `exe` with `argv[0] = name`: `arg0` on Unix. On
-/// Windows, where `argv[0]` is the program as named, the command runs
-/// `name` from a directory put first on the child's `PATH` that has it as
-/// `name.exe`: `exe`'s own directory if that is its file name, else a
-/// directory next to it with a copy of `exe` under that name (the Rust
-/// tools are `rlmdb_stat.exe` & co., run as `mdb_stat` to compare their
-/// messages with C's).
+/// A command that runs `exe` with `argv[0] = name`. On Unix this is
+/// `arg0`.
+///
+/// On Windows `argv[0]` is the program as named. The command therefore
+/// runs `name`, from a directory that is put first on the `PATH` of the
+/// child and that has it as `name.exe`. That directory is:
+///
+/// * the directory of `exe`, if `name.exe` is its file name,
+/// * else a directory next to it with a copy of `exe` under that name.
+///   The Rust tools are `rlmdb_stat.exe` & co., and run as `mdb_stat` to
+///   compare their messages with C's.
 pub fn command_as(exe: &Path, name: &str) -> Command {
     #[cfg(unix)]
     {
@@ -222,9 +229,10 @@ fn named_copy_dir(exe: &Path, name: &str) -> std::io::Result<PathBuf> {
     };
     if !fresh(&target) {
         fs::create_dir_all(&dir)?;
-        // Copied under a temporary name and renamed, for concurrent tests
-        // (threads of one test binary too, hence the counter); a copy that
-        // is running cannot be replaced, and is the same file.
+        // The copy is made under a temporary name and renamed, for
+        // concurrent tests. Threads of one test binary are concurrent too,
+        // hence the counter. A copy that is running cannot be replaced,
+        // and is the same file.
         static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = dir.join(format!("{name}.{}.{n}.tmp", std::process::id()));
@@ -283,7 +291,7 @@ fn build_c() -> Result<PathBuf, String> {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     // The compiler flags are set in this file (`cc_build`, `compile_c`) and
     // taken from the environment by `cc`. The toolchain is part of the
-    // name: the MSVC and MinGW builds of one Windows checkout share
+    // name. The MSVC and MinGW builds of one Windows checkout share
     // `CARGO_TARGET_TMPDIR`, and their C runtimes format differently.
     fnv(&mut h, include_bytes!("mod.rs"));
     fnv(&mut h, target_triple().as_bytes());
@@ -334,12 +342,16 @@ fn compile_c(tmp: &Path) -> Result<(), String> {
 
 /// Returns `<base>/<name>`, filled by `build` once for all test processes.
 ///
-/// A directory with `.ok` is complete and reused as is. Otherwise the build
-/// runs under an advisory lock on `<base>/<name>.lock` (other processes wait
-/// for it and then reuse its result) in `<name>.tmp<pid>`, gets its `.ok`
-/// and is renamed into place. A directory without `.ok` is what a killed
-/// build or a partially restored CI cache left behind: it is removed first,
-/// as `rename` cannot replace a non-empty directory.
+/// A directory with `.ok` is complete and reused as is. Otherwise the
+/// build goes through these steps:
+///
+/// 1. It takes an advisory lock on `<base>/<name>.lock`. Other processes
+///    wait for it and then reuse its result.
+/// 2. It removes a directory without `.ok`, because `rename` cannot
+///    replace a non-empty directory. Such a directory is what a killed
+///    build or a partially restored CI cache left behind.
+/// 3. It builds in `<name>.tmp<pid>`.
+/// 4. The result gets its `.ok` and is renamed into place.
 fn build_shared(
     base: &Path,
     name: &str,
@@ -388,14 +400,15 @@ fn build_shared(
     Ok(dir)
 }
 
-/// Takes an exclusive advisory lock on `file`, waiting for other holders;
-/// it is released when the file is closed.
+/// Takes an exclusive advisory lock on `file`, waiting for other holders.
+/// It is released when the file is closed.
 #[cfg(all(unix, not(target_os = "solaris")))]
 fn lock_exclusive(file: &fs::File) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
     loop {
-        // SAFETY: `flock` takes a descriptor, which `file` keeps open for
-        // the duration of the call, and accesses no memory of ours.
+        // SAFETY: `flock` takes a descriptor. `file` keeps that descriptor
+        // open for the duration of the call. `flock` accesses no memory of
+        // ours.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
             return Ok(());
         }
@@ -406,9 +419,9 @@ fn lock_exclusive(file: &fs::File) -> std::io::Result<()> {
     }
 }
 
-/// Elsewhere (Windows; Solaris, which has no `flock`) the build is not
-/// locked (`File::lock`, Rust 1.89, replaces this once the MSRV allows);
-/// concurrent builds then race for the rename.
+/// Elsewhere the build is not locked, and concurrent builds race for the
+/// rename. Elsewhere means Windows, and Solaris, which has no `flock`.
+/// `File::lock` of Rust 1.89 replaces this once the MSRV allows.
 #[cfg(not(all(unix, not(target_os = "solaris"))))]
 fn lock_exclusive(_file: &fs::File) -> std::io::Result<()> {
     Ok(())
@@ -491,18 +504,21 @@ pub fn both(tool: &str, argv: &[Vec<u8>], stdin: &[u8], cwd: &Path) -> (Run, Run
 }
 
 /// Asserts that the C and the Rust tool give identical stdout, stderr and
-/// exit code (apart from the version line, see [`assert_runs_equal`]);
-/// returns the result.
+/// exit code, apart from the version line, see [`assert_runs_equal`].
+/// Returns the result.
 pub fn assert_same(tool: &str, argv: &[Vec<u8>], stdin: &[u8], cwd: &Path) -> Run {
     let (c, r) = both(tool, argv, stdin, cwd);
     assert_runs_equal(tool, argv, &c, &r);
     r
 }
 
-/// The line `-V` prints. The one intended difference between the tools:
-/// the C tools print `MDB_VERSION_STRING` of `tests/lmdb-c/0.9/lmdb.h`
-/// (`LMDB 0.9.37: (<date>)`), the Rust tools the string rlmdb's
-/// `mdb_version` returns (`LMDB 0.9.85: (rlmdb <version>)`).
+/// The line that `-V` prints. It is the one intended difference between
+/// the tools.
+///
+/// The C tools print the `MDB_VERSION_STRING` of
+/// `tests/lmdb-c/0.9/lmdb.h` (`LMDB 0.9.37: (<date>)`). The Rust tools
+/// print the string that the `mdb_version` of rlmdb returns
+/// (`LMDB 0.9.85: (rlmdb <version>)`).
 pub fn version_line(imp: Impl) -> Vec<u8> {
     let line = match imp {
         Impl::C => {
@@ -529,19 +545,25 @@ pub fn version_line(imp: Impl) -> Vec<u8> {
 }
 
 /// The usage synopsis of `mdb_load` as C 0.9 prints it, and as the Rust
-/// tool does, which also has `-F 0.9|1.0` (the format of a new
-/// environment; C 0.9 knows one format only) and LMDB 1.0's `-i` (load an
-/// incremental dump). With `\n` line ends ([`platform_lines`] gives what
-/// the tools write).
+/// tool does.
+///
+/// The Rust tool also has `-F 0.9|1.0`, the format of a new environment,
+/// because C 0.9 knows one format only. It also has the `-i` of LMDB 1.0,
+/// which loads an incremental dump. The text has `\n` line ends, and
+/// [`platform_lines`] gives what the tools write.
 pub const LOAD_USAGE_C: &[u8] = b"[-V] [-a] [-f input] [-n] [-s name] [-N] [-T] dbpath\n";
 pub const LOAD_USAGE_RUST: &[u8] =
     b"[-V] [-a] [-f input] [-F 0.9|1.0] [-i] [-n] [-s name] [-N] [-T] dbpath\n";
 
-/// The usage synopses in which the Rust tools differ from C 0.9's: (tool,
-/// C 0.9's, the Rust tool's). `mdb_load` has `-F` and C 1.0's `-i`
-/// ([`LOAD_USAGE_RUST`]); `mdb_stat`, `mdb_dump` and `mdb_copy` have C
-/// 1.0's `-v` (`MDB_PREVSNAPSHOT`), and `mdb_dump` C 1.0's `-i`, named
-/// where C 1.0's usage lines name them.
+/// The usage synopses in which the Rust tools differ from those of C 0.9,
+/// as (tool, that of C 0.9, that of the Rust tool).
+///
+/// * `mdb_load` has `-F` and the `-i` of C 1.0 ([`LOAD_USAGE_RUST`]).
+/// * `mdb_stat`, `mdb_dump` and `mdb_copy` have the `-v` of C 1.0
+///   (`MDB_PREVSNAPSHOT`).
+/// * `mdb_dump` has the `-i` of C 1.0.
+///
+/// The options are named where the usage lines of C 1.0 name them.
 pub const USAGE_DIFFS: [(&str, &[u8], &[u8]); 4] = [
     ("mdb_load", LOAD_USAGE_C, LOAD_USAGE_RUST),
     (
@@ -561,9 +583,9 @@ pub const USAGE_DIFFS: [(&str, &[u8], &[u8]); 4] = [
     ),
 ];
 
-/// `c` as the Rust `tool` should print it: each standard output line that
-/// is the C version line becomes the Rust one ([`version_line`]), and a
-/// usage line of [`USAGE_DIFFS`] the Rust tool's.
+/// `c` as the Rust `tool` should print it. Each standard output line that
+/// is the C version line becomes the Rust one ([`version_line`]). A usage
+/// line of [`USAGE_DIFFS`] becomes that of the Rust tool.
 fn expected_of_rust(tool: &str, c: &Run) -> Run {
     let (c_line, rust_line) = (version_line(Impl::C), version_line(Impl::Rust));
     let mut stdout = Vec::with_capacity(c.stdout.len());
@@ -590,9 +612,11 @@ fn expected_of_rust(tool: &str, c: &Run) -> Run {
     }
 }
 
-/// Asserts that two runs are identical, with a readable diff. The version
-/// line is the exception: where C prints its version line, Rust must print
-/// its own ([`version_line`]); so are the usage lines of [`USAGE_DIFFS`].
+/// Asserts that two runs are identical, with a readable diff.
+///
+/// There are two exceptions. Where C prints its version line, Rust must
+/// print its own ([`version_line`]). The usage lines of [`USAGE_DIFFS`]
+/// differ too.
 pub fn assert_runs_equal(tool: &str, argv: &[Vec<u8>], c: &Run, r: &Run) {
     if expected_of_rust(tool, c) != *r {
         let cmd: Vec<String> = argv
@@ -628,9 +652,10 @@ pub fn c_ok(tool: &str, argv: &[Vec<u8>], cwd: &Path) -> Vec<u8> {
     r.stdout
 }
 
-/// A fresh temporary directory for one test: under `$RLMDB_TEST_SCRATCH`
-/// if set (CI points it at a file system in memory), else under
-/// `target/tmp`. Not for the targets of copies: see [`disk_tempdir`].
+/// A fresh temporary directory for one test. It is under
+/// `$RLMDB_TEST_SCRATCH` if set, which CI points at a file system in
+/// memory, else under `target/tmp`. It is not for the targets of copies:
+/// see [`disk_tempdir`].
 pub fn tempdir() -> tempfile::TempDir {
     let root = match std::env::var_os("RLMDB_TEST_SCRATCH") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
@@ -644,10 +669,12 @@ pub fn tempdir() -> tempfile::TempDir {
 }
 
 /// A fresh temporary directory under `target/tmp`, on the disk, whatever
-/// `$RLMDB_TEST_SCRATCH` says: for tests that write copies (`mdb_copy`)
-/// into it. rlmdb and C open a copy's target with `O_DIRECT` on Linux,
-/// which a disk file system honours (writes must be aligned to its logical
-/// block size, `KNOWN_C_BUGS.md` row 34) and tmpfs ignores.
+/// `$RLMDB_TEST_SCRATCH` says. It is for tests that write copies
+/// (`mdb_copy`) into it.
+///
+/// rlmdb and C open the target of a copy with `O_DIRECT` on Linux. A disk
+/// file system honours that: writes must be aligned to its logical block
+/// size (`KNOWN_C_BUGS.md` row 34). tmpfs ignores it.
 pub fn disk_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("rlmdb-tools-")
@@ -665,8 +692,8 @@ pub fn page_size() -> usize {
     String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
-/// Copies an environment directory (its data file only; the lock file is
-/// recreated by the next opener) to `dst`.
+/// Copies an environment directory to `dst`. Only its data file is
+/// copied. The next opener recreates the lock file.
 pub fn copy_env(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
     fs::copy(src.join("data.mdb"), dst.join("data.mdb")).unwrap();
@@ -758,7 +785,7 @@ pub fn dump_text(dbs: &[DbSpec], print: bool, mapsize: usize) -> Vec<u8> {
 }
 
 /// The dump text for the C `mdb_load`, which drops the header flags of
-/// the first database (KNOWN_C_BUGS.md row 1): an empty main-DB block goes
+/// the first database (KNOWN_C_BUGS.md row 1). An empty main-DB block goes
 /// first, so every real database keeps its flags.
 pub fn dump_text_for_c(dbs: &[DbSpec], print: bool, mapsize: usize) -> Vec<u8> {
     let mut out = dump_text(&[DbSpec::new(None, &[])], print, mapsize);
@@ -766,11 +793,13 @@ pub fn dump_text_for_c(dbs: &[DbSpec], print: bool, mapsize: usize) -> Vec<u8> {
     out
 }
 
-/// An empty database block with the environment settings (`mapsize=`,
-/// `maxreaders=`, `format=`, …) of the first header of `dump`, for the
-/// database `name` (`None` = the main DB). Put in front of a dump for the
-/// C `mdb_load` so that it does not drop the first real database's flags
-/// (KNOWN_C_BUGS.md row 1).
+/// An empty database block for the database `name`, with the environment
+/// settings (`mapsize=`, `maxreaders=`, `format=`, …) of the first header
+/// of `dump`. `None` is the main DB.
+///
+/// It is put in front of a dump for the C `mdb_load`, so that the tool
+/// does not drop the flags of the first real database (KNOWN_C_BUGS.md
+/// row 1).
 pub fn empty_block_like(dump: &[u8], name: Option<&[u8]>) -> Vec<u8> {
     const FLAGS: &[&[u8]] = &[
         b"database=",
@@ -999,8 +1028,8 @@ pub fn envs() -> &'static Envs {
     })
 }
 
-/// A private copy of test environment `name` in `dir` (for tests that
-/// write, or that need the reader table to themselves).
+/// A private copy of test environment `name` in `dir`. It is for tests
+/// that write, or that need the reader table to themselves.
 pub fn env_copy(name: &str, dir: &Path) -> PathBuf {
     let src = &envs().envs[name];
     if name == "nosubdir" {
@@ -1014,9 +1043,9 @@ pub fn env_copy(name: &str, dir: &Path) -> PathBuf {
     }
 }
 
-/// The C `mdb_dump -a` plus the main DB dump of `env`, with `mapaddr=`
-/// lines removed (they record where a `MDB_FIXEDMAP` creator mapped the
-/// file, which differs between runs): a complete picture of the contents.
+/// The C `mdb_dump -a` plus the main DB dump of `env`: a complete picture
+/// of the contents. `mapaddr=` lines are removed. They record where a
+/// `MDB_FIXEDMAP` creator mapped the file, which differs between runs.
 pub fn c_dump_all(env: &Path, extra: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     for mode in [&[][..], &["-a"][..]] {

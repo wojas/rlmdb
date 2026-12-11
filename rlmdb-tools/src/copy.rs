@@ -5,21 +5,22 @@
 //! mdb_copy [-V] [-c] [-n] [-v] srcpath [dstpath]
 //! ```
 //!
-//! Without `dstpath` the copy (the data file only) is written to standard
-//! output. Options are parsed by hand, as in C: only leading arguments that
-//! are exactly `-V`, `-c`, `-n` or `-v` are options; any other argument
-//! starting with `-` makes the command line invalid.
+//! Without `dstpath` the copy, which is the data file only, is written to
+//! standard output. Options are parsed by hand, as in C. Only leading
+//! arguments that are exactly `-V`, `-c`, `-n` or `-v` are options. Any
+//! other argument that starts with `-` makes the command line invalid.
 //!
-//! `-v` (C 1.0's option, here for both formats) copies the previous
-//! snapshot (`MDB_PREVSNAPSHOT`). Without `-c` C 1.0's copy keeps the
-//! latest commit's meta page and lacks its pages (`KNOWN_C_BUGS.md` row
-//! 69); this one is a copy of the previous snapshot, as with `-c`.
+//! `-v`, an option of C 1.0 that works here for both formats, copies the
+//! previous snapshot (`MDB_PREVSNAPSHOT`). Without `-c` the copy of C 1.0
+//! keeps the meta page of the latest commit and lacks its pages
+//! (`KNOWN_C_BUGS.md` row 69). The copy of this tool is a copy of the
+//! previous snapshot, as with `-c`.
 //!
 //! C installs no-op handlers for `SIGPIPE`, `SIGHUP`, `SIGINT` and
-//! `SIGTERM`, so those signals do not interrupt it (a closed pipe is a
-//! write error). The Rust tool ignores `SIGPIPE` too (the Rust runtime
-//! does), but the other signals terminate it (installing handlers would
-//! need `unsafe`).
+//! `SIGTERM`, so those signals do not interrupt it. A closed pipe is a
+//! write error. The Rust tool ignores `SIGPIPE` too, because the Rust
+//! runtime does. The other signals terminate it, because installing
+//! handlers would need `unsafe`.
 
 use std::path::Path;
 
@@ -78,7 +79,8 @@ pub fn run(tool: &mut Tool, args: &[Vec<u8>]) -> i32 {
 }
 
 /// `mdb_env_copy2(env, path, flags)`: `path` is the directory for the
-/// copy's `data.mdb` (with `-n`, the file itself); it must not exist yet.
+/// `data.mdb` of the copy, or with `-n` the file itself. It must not exist
+/// yet.
 fn copy_to_path(env: &Environment, path: &Path, compact: bool) -> Result<(), Error> {
     env.copy_to_path(path, compact)
 }

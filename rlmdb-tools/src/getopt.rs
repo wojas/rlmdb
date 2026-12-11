@@ -104,9 +104,9 @@ pub enum Opt {
     Invalid(Vec<u8>),
 }
 
-/// An option parser over `args` (`args[0]` is the program name), following
-/// an `optstring` like `"Vaefnrs:"` (a letter followed by `:` takes an
-/// argument).
+/// An option parser over `args`, where `args[0]` is the program name. It
+/// follows an `optstring` like `"Vaefnrs:"`, in which a letter followed by
+/// `:` takes an argument.
 #[derive(Debug)]
 pub struct GetOpt<'a> {
     args: &'a [Vec<u8>],
