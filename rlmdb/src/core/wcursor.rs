@@ -1415,9 +1415,9 @@ impl<'env> RwTxn<'env> {
     /// It does what `cursor_last_for_append` through [`RwTxn::read_op`]
     /// does for such a cursor, see [`RwTxn::seek_key`].
     ///
-    /// Returns `f` of the last key, or of `None` for an empty leaf. The
-    /// cursor is then left before the first slot of the leaf (`mc_ki`
-    /// 0xffff), as there.
+    /// Returns `f` of the last key, or of `None` for an empty leaf. For an
+    /// empty leaf, the cursor is left before the first slot of the leaf
+    /// (`mc_ki` 0xffff), as there.
     pub(crate) fn seek_last<R>(
         &mut self,
         mc: CRef,

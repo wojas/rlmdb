@@ -511,9 +511,11 @@ pub fn notls_readers(pair: Pair) -> Result<()> {
 ///    previous snapshot in the lock file, and the waiting writer
 ///    overwrites the latest one (`KNOWN_C_BUGS.md` row 70).
 ///
-///    Where the shared locks die with their last user, which is everywhere
-///    but Linux and FreeBSD, the peer of the holder waits instead of a C
-///    peer. The open of a C peer fails when the holder closes (row 47).
+///    Where the shared locks are not mutexes in the lock file, they die
+///    with their last user. The peer of the holder waits there instead of
+///    a C peer, because the open of a C peer fails when the holder closes
+///    (row 47). On Linux and FreeBSD the locks are mutexes in the lock
+///    file and outlive their last user.
 ///
 /// At the end the auditors audit the file.
 pub fn prev_snapshot(pair: Pair) -> Result<()> {

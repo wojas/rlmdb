@@ -675,7 +675,7 @@ fn empty_file(layout: &Layout, ps: usize) -> Vec<u8> {
 ///
 /// C 0.9 creates none, because it uses the OS page size, but opens them.
 /// Its largest key and `MDB_DUPSORT` item (511 bytes) no longer fit their
-/// nodes, nor does a `P_LEAF2` page hold a single such item. C writes past
+/// nodes, and a `P_LEAF2` page cannot hold two such items. C writes past
 /// its pages (`KNOWN_C_BUGS.md` row 48). Splitting a `MDB_DUPFIXED` page
 /// of 512 bytes, at the first put of a 511-byte item, would be a panic
 /// here.

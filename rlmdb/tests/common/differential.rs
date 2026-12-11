@@ -1965,8 +1965,8 @@ fn bulk_put(
 /// prepared transaction that is aborted (`ta`), a commit that is rolled
 /// back (`rb:0`) and a rollback that is refused (`rb:1`).
 ///
-/// No transaction ended by `tp` is empty. The commit of C 1.0 then fails
-/// (`KNOWN_C_BUGS.md` row 61).
+/// No transaction ended by `tp` is empty. After an empty prepare, the
+/// commit of C 1.0 fails (`KNOWN_C_BUGS.md` row 61).
 pub fn two_phase_script(v10: bool) -> Vec<String> {
     let key = |i: usize| hex(format!("k{i:05}").as_bytes());
     let val = |i: usize, len: usize| hex(&vec![b'a' + (i % 26) as u8; len]);

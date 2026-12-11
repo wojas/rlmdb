@@ -10,7 +10,8 @@
 //! The options and usage lines of the tools are those of 0.9, which
 //! `rlmdb-tools/tests` compares with C 0.9's, plus two of 1.0: `-v`, and
 //! the `-i` of `mdb_dump` and `mdb_load` (incremental dumps, compared here
-//! byte for byte). So only those two options are compared here.
+//! byte for byte). Other options of the C 1.0 tools are not compared
+//! here.
 //!
 //! # A difference that is not ported
 //!

@@ -8,9 +8,9 @@
 //! Returned keys and data point into the memory map, without a copy. They
 //! stay valid until the transaction ends, as in C.
 //!
-//! In a write transaction they may point into the dirty pages of the
-//! transaction. They are then valid until the next change in that
-//! transaction, as in C.
+//! In a write transaction they are valid only until the next change in
+//! that transaction, as in C. They may point into the dirty pages of the
+//! transaction.
 //!
 //! # Output parameters
 //!
