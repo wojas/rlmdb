@@ -267,9 +267,7 @@ fn raw_entry(e: Option<(&[u8], &[u8])>) -> Option<(MDB_val, MDB_val)> {
 /// transaction ended.
 ///
 /// A cursor of a transaction with an active child works through that
-/// child, see `MDB_cursor::with_cursor`. (comment review: this comment
-/// listed "has an active child" under `MDB_BAD_TXN`. Check it against C
-/// and the tests.)
+/// child, as in C (`mdb_cursor_shadow`).
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_get(
     cursor: *mut MDB_cursor,
