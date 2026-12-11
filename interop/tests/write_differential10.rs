@@ -847,7 +847,7 @@ fn diff10_two_phase_commit() {
 ///
 /// C 1.0 is the `-DNDEBUG` build. The upstream build fails an assertion
 /// at the first commit with loose pages before any page came from the
-/// free DB. See `KNOWN_C_BUGS.md` row 81.
+/// free DB. See `KNOWN_C_BUGS.md` row 83.
 #[test]
 fn diff10_write_map() {
     for ps in interop::scope::page_sizes("diff10_write_map", PAGE_SIZES) {
@@ -880,7 +880,7 @@ fn diff10_write_map() {
         ] {
             // The asserting build of C 1.0 stops at a commit with loose
             // pages and no pages read from the free DB. See
-            // KNOWN_C_BUGS.md row 81.
+            // KNOWN_C_BUGS.md row 83.
             let o = C10 {
                 env_flags: MDB_WRITEMAP,
                 dirty_limit,

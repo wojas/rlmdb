@@ -103,7 +103,7 @@ pub fn cpeer10() -> &'static Path {
 /// ([`crate::PeerCmd`]). At their commits, the upstream build fails an
 /// assertion once a transaction has loose pages before any page came from
 /// the free DB. Release builds go on, correctly. See `KNOWN_C_BUGS.md`
-/// row 81.
+/// row 83.
 pub fn cpeer10_ndebug() -> &'static Path {
     Path::new(env!("INTEROP_CPEER10_NDEBUG"))
 }

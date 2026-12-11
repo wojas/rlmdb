@@ -1449,7 +1449,7 @@ pub fn write_map_writers(pair: Pair) -> Result<()> {
     if small && pair.peers().contains(&Peer::C10) {
         skipped(format_args!(
             "write_map_writers: C 1.0 cannot commit with MDB_WRITEMAP on pages \
-             smaller than the OS's that it was asked for (KNOWN_C_BUGS.md row 82)"
+             smaller than the OS's that it was asked for (KNOWN_C_BUGS.md row 84)"
         ));
         return Ok(());
     }

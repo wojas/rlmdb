@@ -113,9 +113,9 @@ jobs:
     # NetBSD, illumos, Solaris and Android and passes clippy there. The
     # runner has no sysroot of these systems for the C reference library,
     # so the interop and bench build scripts skip it (RLMDB_SKIP_C_BUILD,
-    # see interop/build.rs). bsd.yml runs the tests weekly, in FreeBSD and
-    # OmniOS (illumos) VMs. nightly.yml runs them in a Termux container
-    # (Android).
+    # see interop/build.rs). bsd.yml runs the tests weekly, in FreeBSD,
+    # OpenBSD and OmniOS (illumos) VMs. nightly.yml runs them in a Termux
+    # container (Android).
     name: Check BSD, illumos, Solaris and Android targets
     runs-on: ubuntu-latest
     timeout-minutes: 15

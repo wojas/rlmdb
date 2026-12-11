@@ -185,7 +185,7 @@ writing (LMDB 1.0.3):
 - [Compatibility reference](https://github.com/wojas/rlmdb/blob/main/COMPATIBILITY.md):
   how rlmdb handles each flag.
 - [C LMDB issues](https://github.com/wojas/rlmdb/blob/main/KNOWN_C_BUGS.md):
-  rows 57, 81, 82 and 83 describe the C behaviour mentioned on this
+  rows 57, 83, 84 and 85 describe the C behaviour mentioned on this
   page.
 - [`mdb_env_open`](http://www.lmdb.tech/doc/group__mdb.html#ga32a193c6bf4d7d5c5d579e71f22e9340)
   in the LMDB reference.

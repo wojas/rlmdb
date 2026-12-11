@@ -437,6 +437,15 @@ fn commit_ends_txn_of_other_thread(env: &Env, prepared: bool) {
     assert_eq!(env.get(b"lost"), None);
 }
 
+/// The texts of the two codes the checks above return.
+///
+/// On Unix, `mdb_strerror` passes both codes to the C library's
+/// `strerror`, as C LMDB does. The texts differ between systems: illumos
+/// says "Not owner" for `EPERM`, where most systems say "Operation not
+/// permitted". The test therefore compares with `strerror`.
+///
+/// On Windows, rlmdb has fixed texts for both codes. They are those of
+/// the C runtimes (see `system_strerror` in `src/platform.rs`).
 #[test]
 fn error_texts() {
     // SAFETY: mdb_strerror returns a static NUL-terminated string.
@@ -446,14 +455,19 @@ fn error_texts() {
             .unwrap()
             .to_owned()
     };
-    assert!(
-        text(libc::EPERM).contains("not permitted"),
-        "{}",
-        text(libc::EPERM)
-    );
-    assert!(
-        text(libc::EDEADLK).contains("deadlock"),
-        "{}",
-        text(libc::EDEADLK)
-    );
+    #[cfg(not(windows))]
+    for rc in [libc::EPERM, libc::EDEADLK] {
+        // SAFETY: strerror accepts any int and returns a NUL-terminated
+        // string. It is copied before the next call.
+        let system = unsafe { CStr::from_ptr(libc::strerror(rc)) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(text(rc), system, "code {rc}");
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(text(libc::EPERM), "Operation not permitted");
+        assert_eq!(text(libc::EDEADLK), "Resource deadlock avoided");
+    }
 }
