@@ -292,9 +292,12 @@ pub(crate) struct Slot {
     /// Bumped whenever the slot is freed, for [`CursorId`](crate::core::CursorId) validation.
     pub(crate) gen: u32,
     /// Nesting depth of the transaction that opened the cursor (0 = the
-    /// top-level transaction). A nested transaction keeps its ancestors'
-    /// cursors up to date (C's `mdb_cursor_shadow`), but only its own are
-    /// usable through it.
+    /// top-level transaction).
+    ///
+    /// A nested transaction keeps the cursors of its ancestors up to date
+    /// (C's `mdb_cursor_shadow`), and they are usable through it
+    /// (`RwTxn::cursor_slot`). It closes only its own
+    /// (`RwTxn::close_cursor`).
     pub(crate) owner: u32,
 }
 

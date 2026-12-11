@@ -17,7 +17,7 @@
 //! | `misc` | `cpeer_misc.c` | `create`, `stat`, `readers`, `reader-check`, `copy`, `nested-test`, `gen` |
 //! | `pagewalk` | `cpeer_pagewalk.c` | `check-freelist` |
 //!
-//! It uses only the public API of the `lmdb` crate: `rlmdb::core` for
+//! It uses only the public API of the `rlmdb` crate: `rlmdb::core` for
 //! everything except `check-freelist`, which decodes the data file itself
 //! with `rlmdb::format`.
 //!

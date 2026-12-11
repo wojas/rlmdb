@@ -31,8 +31,8 @@
 //!
 //! The functions that return an error code make C 1.0's argument checks
 //! first, in C's order. A failed check returns `EINVAL`. They also return
-//! `EINVAL` where C would crash, on a NULL handle or an environment that
-//! is not open. Then they return `ENOTSUP` without changing anything.
+//! `EINVAL` for a NULL handle, where C would crash. Then they return
+//! `ENOTSUP` without changing anything.
 //!
 //! The module functions behave as follows:
 //!

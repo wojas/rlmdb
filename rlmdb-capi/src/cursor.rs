@@ -196,7 +196,8 @@ pub unsafe extern "C" fn mdb_cursor_renew(txn: *mut MDB_txn, cursor: *mut MDB_cu
 }
 
 /// `mdb_cursor_txn`: returns the cursor's transaction handle. Returns NULL
-/// once that read-only transaction was committed or aborted.
+/// once that read-only transaction was reset, committed or aborted, until
+/// `mdb_cursor_renew` binds the cursor again.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_txn(cursor: *mut MDB_cursor) -> *mut MDB_txn {
     // SAFETY: cursor is NULL or a live handle (lmdb.h).
@@ -261,9 +262,14 @@ fn raw_entry(e: Option<(&[u8], &[u8])>) -> Option<(MDB_val, MDB_val)> {
 /// read `data`. Every operation stores its results in the arguments that
 /// are not NULL.
 ///
-/// `MDB_BAD_TXN`
-/// if the transaction was reset, has an active child or failed (checked
-/// before the operation, as in C); `EINVAL` if it ended.
+/// Returns `MDB_BAD_TXN` if the transaction was reset or failed. That is
+/// checked before the operation, as in C. Returns `EINVAL` if the
+/// transaction ended.
+///
+/// A cursor of a transaction with an active child works through that
+/// child, see `MDB_cursor::with_cursor`. (comment review: this comment
+/// listed "has an active child" under `MDB_BAD_TXN`. Check it against C
+/// and the tests.)
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_get(
     cursor: *mut MDB_cursor,
@@ -277,9 +283,9 @@ pub unsafe extern "C" fn mdb_cursor_get(
     };
     let result = c.with_cursor(|access| {
         // C checks MDB_TXN_BLOCKED before the operation and its arguments.
-        // with_cursor has checked for a reset read transaction and an
-        // active child. Whether a write transaction has failed is for the
-        // core to say.
+        // with_cursor has checked for a reset read transaction, and has
+        // picked the innermost active child for a write cursor. Whether a
+        // write transaction has failed is for the core to say.
         if let CursorAccess::Write(w, _) = &access {
             w.check_usable().map_err(|e| e.to_err_code())?;
         }

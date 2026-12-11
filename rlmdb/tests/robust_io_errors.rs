@@ -162,7 +162,8 @@ impl BrokenFd {
 #[cfg(unix)]
 impl Drop for BrokenFd {
     fn drop(&mut self) {
-        // SAFETY: As in `with`. `saved` is ours and is closed exactly once.
+        // SAFETY: These are plain descriptor calls, as in `with`. `fd` is
+        // still open, and `saved` is ours and is closed exactly once.
         unsafe {
             assert_eq!(libc::dup2(self.saved, self.fd), self.fd);
             libc::close(self.saved);

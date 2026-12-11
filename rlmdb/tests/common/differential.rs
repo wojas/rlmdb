@@ -87,9 +87,11 @@ pub trait Oracle {
     fn dirty_limit(&self) -> Option<usize> {
         None
     }
-    /// Whether the C tools can open an environment the Rust side still
-    /// holds open. The 1.0 oracle cannot until rlmdb writes 1.0's lock
-    /// file (`DUAL_FORMAT.md` stage 3): the Rust side closes first.
+    /// Whether the C tools can open an environment that the Rust side
+    /// still holds open. If not, the Rust side closes first. The 1.0
+    /// oracle says that they cannot. (comment review: the reason given
+    /// was that rlmdb did not write the lock file of 1.0 yet. It does
+    /// now. Check whether the 1.0 oracle still needs this.)
     fn shares_open_environments(&self) -> bool {
         true
     }

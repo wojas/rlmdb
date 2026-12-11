@@ -237,13 +237,16 @@ impl EnvironmentBuilder {
         self
     }
 
-    /// Environment flags. Bits that are not environment flags of LMDB 0.9
-    /// make the open fail with `EINVAL`, for either format; among them are
-    /// LMDB 1.0's `MDB_PREVSNAPSHOT` (`0x2000000`, not implemented: rlmdb
-    /// always opens the newest snapshot) and `MDB_ENCRYPT` (`0x2000`). On
-    /// OpenBSD, [`EnvironmentFlags::WRITE_MAP`] without
-    /// [`EnvironmentFlags::READ_ONLY`] makes it fail with `ENOTSUP` (see
-    /// there).
+    /// Environment flags.
+    ///
+    /// The open accepts the environment flags of LMDB 0.9 and LMDB 1.0's
+    /// `MDB_PREVSNAPSHOT` ([`EnvironmentFlags::PREV_SNAPSHOT`]), for
+    /// either format. Any other bit makes the open fail with `EINVAL`. An
+    /// example is LMDB 1.0's `MDB_ENCRYPT` (`0x2000`).
+    ///
+    /// On OpenBSD, [`EnvironmentFlags::WRITE_MAP`] without
+    /// [`EnvironmentFlags::READ_ONLY`] makes the open fail with `ENOTSUP`
+    /// (see there).
     pub fn flags(&mut self, flags: EnvironmentFlags) -> &mut Self {
         self.flags = flags;
         self

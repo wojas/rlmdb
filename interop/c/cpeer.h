@@ -10,7 +10,8 @@
  *   cpeer.c           main(), option parsing, env open helpers
  *   dataset.c         the deterministic data set (keys, values, comparators)
  *   cpeer_data.c      fill, verify, delete, drop, dump
- *   cpeer_loops.c     hold-reader, hold-env, hold-writer, writer-loop, reader-loop
+ *   cpeer_loops.c     hold-reader, hold-env, hold-writer, prepare, rollback,
+ *                     writer-loop, reader-loop
  *   cpeer_misc.c      create, stat, readers, reader-check, copy, nested-test, gen
  *   cpeer_pagewalk.c  check-freelist (raw page walk of a pinned snapshot)
  */

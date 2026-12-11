@@ -972,9 +972,10 @@ fn read_exact_at(file: &File, mut buf: &mut [u8], mut off: u64) -> io::Result<()
 mod tests {
     //! The format-dependent parts on hand-built pages of both formats, and
     //! the whole audit of LMDB 1.0 files written by the C 1.0 tools against
-    //! `cpeer10 check-freelist`. (`rlmdb` cannot open a 1.0 environment
-    //! yet, so these tests run the walk on the file without pinning a
-    //! snapshot; nothing else uses the files meanwhile.)
+    //! `cpeer10 check-freelist`. These tests run the walk on the file
+    //! without pinning a snapshot. Nothing else uses the files meanwhile.
+    //! (comment review: the reason given was that rlmdb could not open a
+    //! 1.0 environment. It can now, so the tests could pin a snapshot.)
 
     use std::ffi::OsString;
     use std::path::Path;

@@ -3,8 +3,8 @@
 //!
 //! These numbers are what the Rust implementation must reproduce;
 //! `rust_layout_matches_c` compares every one of them with the constants of
-//! the `lmdb` crate (`rlmdb::consts`, `rlmdb::format::layout`) and, for the
-//! lock file, with the version 1 descriptor the library uses
+//! the `rlmdb` crate (`rlmdb::consts`, `rlmdb::format::layout`) and, for
+//! the lock file, with the version 1 descriptor the library uses
 //! (`rlmdb::format::lockfile::LOCK_V09`).
 
 use interop::tools::{c_layout, Layout};

@@ -3,6 +3,9 @@
  * hold-reader  pins a snapshot (a read transaction) for a while: MVCC test.
  * hold-env     keeps the environment open without a read transaction.
  * hold-writer  holds the writer lock: an open write transaction.
+ * prepare      prepares a write transaction (two-phase commit), holds it,
+ *              then commits or aborts it.
+ * rollback     rolls back a committed transaction.
  * writer-loop  commits many small random write transactions.
  * reader-loop  repeatedly opens read transactions and checks invariants
  *              that every committed state of writer-loop satisfies.

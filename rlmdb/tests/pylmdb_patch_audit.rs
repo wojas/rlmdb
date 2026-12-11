@@ -19,7 +19,7 @@
 //! * a property that the C bug violated: a forged `P_DIRTY` must not let a
 //!   write land on a snapshot page.
 //!
-//! Not committed to the repository: produced by the py-lmdb patch audit.
+//! This file was produced by the py-lmdb patch audit.
 
 mod common;
 

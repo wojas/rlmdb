@@ -1131,11 +1131,15 @@ pub fn delete_verify(pair: Pair) -> Result<()> {
 /// size. On file systems that honour `O_DIRECT` that fails with `EINVAL`
 /// when the page size is below the logical block size of the device.
 ///
+/// On Windows C opens every copy target with `FILE_FLAG_NO_BUFFERING`. A
+/// copy of pages below the sector size then fails with
+/// `ERROR_INVALID_PARAMETER` (87).
+///
 /// Returns:
 ///
 /// * `None`, with a SKIPPED note, when `out` is exactly that failure: the
-///   C 1.0 peer on Linux or Android, a page size below 4 KiB, and
-///   `mdb_env_copy2` failing with `EINVAL`.
+///   C 1.0 peer on Linux, Android or Windows, a page size below 4 KiB, and
+///   `mdb_env_copy2` failing with `EINVAL`, or with error 87 on Windows.
 /// * `Some(out)` when the copy succeeded.
 /// * The error otherwise.
 pub fn copy_or_skip(

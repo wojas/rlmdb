@@ -512,8 +512,8 @@ pub fn assert_same(tool: &str, argv: &[Vec<u8>], stdin: &[u8], cwd: &Path) -> Ru
     r
 }
 
-/// The line that `-V` prints. It is the one intended difference between
-/// the tools.
+/// The line that `-V` prints. It is one of the two intended differences
+/// between the tools. The other is the usage lines of [`USAGE_DIFFS`].
 ///
 /// The C tools print the `MDB_VERSION_STRING` of
 /// `tests/lmdb-c/0.9/lmdb.h` (`LMDB 0.9.37: (<date>)`). The Rust tools

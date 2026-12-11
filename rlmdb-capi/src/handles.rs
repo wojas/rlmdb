@@ -1111,15 +1111,19 @@ pub(crate) enum CursorAccess<'a> {
 
 /// `MDB_cursor`, a cursor handle. It is opaque to C.
 pub struct MDB_cursor {
-    /// The transaction this cursor is bound to; NULL once that read-only
-    /// transaction was committed or aborted.
+    /// The transaction that this cursor is bound to. It is NULL once that
+    /// read-only transaction was reset, committed or aborted
+    /// (`MDB_txn::release_cursors`), until `mdb_cursor_renew` binds the
+    /// cursor again.
     txn: Cell<*mut MDB_txn>,
     dbi: MDB_dbi,
     /// The persistent flags of the database when the cursor was opened.
     /// They are kept because C checks `MDB_DUPSORT` and `MDB_DUPFIXED`
     /// before the transaction state in a few places.
     db_flags: c_uint,
-    /// The Rust cursor; `None` while the read transaction is reset or ended.
+    /// The Rust cursor. It is `None` once the transaction was reset or
+    /// ended, and after `mdb_txn_prepare` of a write transaction
+    /// (`MDB_txn::release_cursors`).
     inner: RefCell<Option<CursorInner>>,
 }
 

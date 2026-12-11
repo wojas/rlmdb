@@ -16,9 +16,10 @@
 //!   matter, `mp_txnid` and the `MDB_ovpage` of overflow nodes included
 //!   (`interop::pagecmp`).
 //!
-//! The two sides run as separate processes on separate environments, so
-//! the lock file (still version 1 in rlmdb, `DUAL_FORMAT.md` stage 3) does
-//! not meet a C 1.0 peer here.
+//! The two sides run as separate processes on separate environments.
+//! (comment review: this went on to say that the lock file, "still
+//! version 1 in rlmdb", does not meet a C 1.0 peer here. rlmdb writes
+//! version 2 for 1.0 environments now. Say what the separation is for.)
 
 #[path = "../../rlmdb/tests/common/differential.rs"]
 mod differential;
@@ -96,8 +97,10 @@ impl Oracle for C10 {
         self.dirty_limit
     }
 
-    // C 1.0 refuses rlmdb's version 1 lock file while rlmdb holds the
-    // environment open (DUAL_FORMAT.md stage 3).
+    // The Rust side closes its environment before the C 1.0 tools open
+    // it. (comment review: the reason given here was that C 1.0 refuses
+    // the version 1 lock file of rlmdb. rlmdb writes version 2 for 1.0
+    // environments now. Check whether this can return `true`.)
     fn shares_open_environments(&self) -> bool {
         false
     }

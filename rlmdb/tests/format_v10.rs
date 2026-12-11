@@ -602,7 +602,7 @@ fn page_usage(dir: &Path) -> (u64, std::collections::BTreeSet<u64>) {
 /// With 1 KiB pages the first duplicate of a new key can be too big for a
 /// node. It then goes straight to a new, empty sub-DB, and `MDB_APPENDDUP`
 /// appends to that empty sub-DB. C reads a node out of bounds there
-/// (`KNOWN_C_BUGS.md` row 31). rlmdb appends at index 0.
+/// (`KNOWN_C_BUGS.md` row 32). rlmdb appends at index 0.
 #[test]
 fn appenddup_into_a_new_sub_db() {
     let dir = tmp();
