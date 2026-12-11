@@ -633,7 +633,7 @@ impl MDB_txn {
         let mut innermost = ptr::null_mut();
         let mut next = self.child.get();
         // SAFETY: an active child is a live handle. It clears the `child`
-        // of its parent when it is freed.
+        // of its parent before it is freed.
         while let Some(t) = unsafe { MDB_txn::from_ptr(next) } {
             innermost = next;
             next = t.child.get();

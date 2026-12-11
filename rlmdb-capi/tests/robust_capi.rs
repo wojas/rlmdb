@@ -26,9 +26,9 @@
 //!   and the message function of `mdb_reader_list`.
 //!
 //!   Relying on the abort-on-unwind of the `extern "C"` functions
-//!   themselves would make the process die however the unwinder ends a
-//!   search that a frame of the caller stops. With MinGW-w64 at
-//!   opt-level 1 that is exit code 3 from its C runtime.
+//!   themselves made the process die however the unwinder ends a search
+//!   that a frame of the caller stops. With MinGW-w64 at opt-level 1 that
+//!   was exit code 3 from its C runtime.
 //!
 //! The aborting cases run in a child process: the test binary re-runs
 //! itself with `ROBUST_CAPI_CHILD=<scenario>`.

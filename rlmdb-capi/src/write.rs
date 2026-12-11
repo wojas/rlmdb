@@ -44,9 +44,9 @@
 //! A page here is the page of the environment or the largest page of
 //! LMDB 0.9 (32 KiB), whichever is larger.
 //!
-//! For an LMDB 0.9 environment the limits are 511 bytes, 16 KiB and
-//! 32 KiB, and keys are copied to the stack. The longer keys of 1.0
-//! environments are copied to the heap.
+//! For an LMDB 0.9 environment the limits are what they always were:
+//! 511 bytes, 16 KiB and 32 KiB. Its keys are copied to the stack. The
+//! longer keys of 1.0 environments are copied to the heap.
 
 use std::os::raw::{c_char, c_int, c_uint};
 
@@ -91,7 +91,8 @@ impl CopyLimits {
     ///
     /// The page is the largest of LMDB 0.9 (`MAX_PAGESIZE`, 32 KiB), or
     /// the page of the environment if that is larger. LMDB 1.0 allows
-    /// 64 KiB. Every 0.9 environment therefore has the same limits.
+    /// 64 KiB. So a 0.9 environment copies exactly what it did before 1.0
+    /// existed.
     fn of(env: &MDB_env) -> CopyLimits {
         let Some(e) = env.open_env() else {
             // A transaction implies an open environment, so this is never
