@@ -1,7 +1,7 @@
-//! The deterministic data set of the interop peers (`interop/c/
-//! dataset.c`, documented in `interop/README.md`), so that Rust can
-//! write exactly what `cpeer verify` checks. Cross-checked against
-//! `cpeer gen` by the tests.
+//! The deterministic data set of the interop peers. It is
+//! `interop/c/dataset.c`, documented in `interop/README.md`. With it Rust
+//! can write exactly what `cpeer verify` checks. The tests cross-check it
+//! against `cpeer gen`.
 
 use rlmdb::consts::*;
 

@@ -1,9 +1,9 @@
 //! A data file assembled byte by byte with the `rlmdb::format` writers, read
 //! by both C (`mdb_dump`, `mdb_stat`, `mdb_cursor_get`) and Rust.
 //!
-//! This pins down the layout knowledge (meta pages, page headers, node
-//! headers, overflow runs, `F_SUBDATA` records, `P_SUBP` sub-pages, sub-DBs)
-//! independently of any C-written file, ahead of the Rust write path.
+//! This pins down the layout knowledge independently of any C-written file
+//! and of the Rust write path: meta pages, page headers, node headers,
+//! overflow runs, `F_SUBDATA` records, `P_SUBP` sub-pages and sub-DBs.
 
 mod common;
 
@@ -303,10 +303,12 @@ fn file_with(layout: &Layout, ps: usize, pages: &[Vec<u8>], main: Db) -> Vec<u8>
     file_with_dbs(layout, ps, pages, free, main, 1)
 }
 
-/// [`file_with`] with the free DB record `free` too (its flags and its
-/// `md_pad`, which holds the page size, are those of a new environment),
-/// and meta page 1 holding snapshot `txnid` (odd: a snapshot's meta page
-/// is `txnid & 1`).
+/// [`file_with`] with the free DB record `free` too, and with meta page 1
+/// holding snapshot `txnid`.
+///
+/// The flags of `free` and its `md_pad`, which holds the page size, are
+/// those of a new environment. `txnid` is odd, because the meta page of a
+/// snapshot is `txnid & 1`.
 fn file_with_dbs(
     layout: &Layout,
     ps: usize,
@@ -357,11 +359,16 @@ fn chain(first: u64, depth: usize, leaf: &[(&[u8], &[u8])]) -> Vec<Vec<u8>> {
     pages
 }
 
-/// `get` uses short cursor stacks for shallow trees and falls back to
-/// C's 32 levels: on trees deeper than the short stack, with a truthful
-/// or a lying `md_depth`, and on a sub-DB of duplicates deeper than it,
-/// it must find what a cursor finds, and fail beyond 32 levels with
-/// `MDB_CURSOR_FULL` as C does.
+/// `get` uses short cursor stacks for shallow trees and falls back to the
+/// 32 levels of C.
+///
+/// It must find what a cursor finds:
+///
+/// * on trees deeper than the short stack, with a truthful `md_depth`,
+/// * on such trees with a lying `md_depth`,
+/// * on a sub-DB of duplicates deeper than the short stack.
+///
+/// Beyond 32 levels it must fail with `MDB_CURSOR_FULL`, as C does.
 #[test]
 fn deep_trees_and_short_get_stacks() {
     let dir = common::tempdir();
@@ -470,23 +477,31 @@ fn deep_trees_and_short_get_stacks() {
     }
 }
 
-/// A tree as deep as a cursor stack (`CURSOR_STACK`, 32 levels; a real
-/// one would have more than 2^31 pages, so this file is damaged: every
-/// branch page names one child several times) whose pages along the path
-/// to its last key are all full: a put after that key splits every level,
-/// up to the root, and the new root would be a 33rd level under the
-/// cursors on the old one. C writes past the end of its cursor stacks;
-/// rlmdb panicked with an index out of bounds in `mdb_page_split` (which
-/// aborts a C caller). It must fail the put with `MDB_CURSOR_FULL`, which
-/// fails the transaction, and leave the file as it was.
+/// A put that would give a tree a 33rd level fails with
+/// `MDB_CURSOR_FULL`.
 ///
-/// The smallest pages of each format with keys that fill them: 256 bytes
-/// and 58-byte keys in 1.0, 2 KiB and 500-byte keys in 0.9
-/// (`Layout::min_pagesize`). Pages 2..=32 are branch pages of the implicit
-/// first child and three separators, every child being the next page;
-/// page 33 is a leaf of three keys with 1-byte values. The put goes
-/// through `mdb_put` and through a cursor handle (the C API's
-/// `mdb_cursor_put`), with another cursor on the leaf.
+/// The tree is as deep as a cursor stack (`CURSOR_STACK`, 32 levels). A
+/// real one would have more than 2^31 pages, so this file is damaged:
+/// every branch page names one child several times. The pages along the
+/// path to its last key are all full. So a put after that key splits every
+/// level, up to the root, and the new root would be a 33rd level under the
+/// cursors on the old one.
+///
+/// C writes past the end of its cursor stacks. An index out of bounds in
+/// `mdb_page_split` would be a panic here, which aborts a C caller. The
+/// put must fail with `MDB_CURSOR_FULL`, which fails the transaction, and
+/// leave the file as it was.
+///
+/// The test uses the smallest pages of each format with keys that fill
+/// them: 256 bytes and 58-byte keys in 1.0, 2 KiB and 500-byte keys in 0.9
+/// (`Layout::min_pagesize`).
+///
+/// * Pages 2..=32 are branch pages of the implicit first child and three
+///   separators. Every child is the next page.
+/// * Page 33 is a leaf of three keys with 1-byte values.
+///
+/// The put goes through `mdb_put` and through a cursor handle, which is
+/// `mdb_cursor_put` of the C API, with another cursor on the leaf.
 #[test]
 fn root_split_beyond_the_cursor_stack_fails_the_txn() {
     for (layout, ps, klen) in [(&V09, 2048, 500), (&V10, 256, 58)] {
@@ -561,11 +576,11 @@ fn root_split_beyond_the_cursor_stack_fails_the_txn() {
         drop(env);
         let mut after = std::fs::read(&data).unwrap();
         if cfg!(windows) && after.len() > file.len() {
-            // Opened for writing, a 0.9 file is extended to the map size on
-            // Windows (as C 0.9 does there), and a 1.0 file by the pages a
-            // transaction took from the end of the map, even one that
-            // failed (committed in the view, as C 1.0 does): only zeros
-            // were added.
+            // Opened for writing, a 0.9 file is extended to the map size
+            // on Windows, as C 0.9 does there. A 1.0 file is extended by
+            // the pages that a transaction took from the end of the map,
+            // even one that failed. Those are committed in the view, as
+            // C 1.0 does. In both cases only zeros were added.
             assert!(after[file.len()..].iter().all(|&b| b == 0), "{what}");
             after.truncate(file.len());
         }
@@ -573,17 +588,19 @@ fn root_split_beyond_the_cursor_stack_fails_the_txn() {
     }
 }
 
-/// Trees whose branch pages share their children or point back up: a
-/// compacting copy writes a page once per path to it, which C's
-/// `mdb_env_cwalk` does without bound (4^12 pages for a file of 15 here).
-/// The copy stops with `MDB_CORRUPTED` as soon as it would hold more pages
-/// than the file (`KNOWN_C_BUGS.md` row 44); a plain copy is unaffected.
+/// Trees whose branch pages share their children or point back up.
+///
+/// A compacting copy writes a page once per path to it. C's
+/// `mdb_env_cwalk` does that without bound: 4^12 pages for a file of 15
+/// here. The copy stops with `MDB_CORRUPTED` as soon as it would hold more
+/// pages than the file (`KNOWN_C_BUGS.md` row 44). A plain copy is
+/// unaffected.
 #[test]
 fn compacting_copy_of_shared_pages_stops_at_the_source_size() {
     const LEVELS: u64 = 12;
     let leaf: &[(&[u8], &[u8])] = &[(b"a", b"1"), (b"m", b"2"), (b"z", b"3")];
-    // Branch `pgno` with four children, all `child` (`back`: the last one
-    // is the branch itself).
+    // Branch `pgno` with four children, all `child`. With `back` the last
+    // one is the branch itself.
     let branch = |pgno: u64, child: u64, back: bool| {
         let mut buf = vec![0u8; PS];
         let mut p = PageMut::new(&mut buf);
@@ -653,14 +670,18 @@ fn empty_file(layout: &Layout, ps: usize) -> Vec<u8> {
     file_with(layout, ps, &[], main)
 }
 
-/// 0.9 files of pages below 2 KiB (`Layout::min_pagesize`): C 0.9 creates
-/// none (it uses the OS page size) but opens them, and its largest key and
-/// `MDB_DUPSORT` item (511 bytes) no longer fits their nodes, a `P_LEAF2`
-/// page holding a single such item: C writes past its pages
-/// (`KNOWN_C_BUGS.md` row 48). rlmdb opened them and panicked splitting a
-/// `MDB_DUPFIXED` page of 512 bytes (the first put of a 511-byte item).
-/// They are refused with `MDB_INVALID`, read-write and read-only; at 2 KiB
-/// pages of items of the largest size split as at any other size.
+/// 0.9 files of pages below 2 KiB (`Layout::min_pagesize`) are refused
+/// with `MDB_INVALID`, read-write and read-only.
+///
+/// C 0.9 creates none, because it uses the OS page size, but opens them.
+/// Its largest key and `MDB_DUPSORT` item (511 bytes) no longer fit their
+/// nodes, nor does a `P_LEAF2` page hold a single such item. C writes past
+/// its pages (`KNOWN_C_BUGS.md` row 48). Splitting a `MDB_DUPFIXED` page
+/// of 512 bytes, at the first put of a 511-byte item, would be a panic
+/// here.
+///
+/// At 2 KiB, pages of items of the largest size split as at any other
+/// size.
 #[test]
 fn small_09_pages_are_refused() {
     use rlmdb::{DatabaseFlags, Environment, EnvironmentFlags};
@@ -728,12 +749,14 @@ fn branch_of(layout: &'static Layout, ps: usize, pgno: u64, nodes: &[(&[u8], u64
 }
 
 /// A main DB record whose `md_depth` lies: 0x8000 over a sound tree of a
-/// branch root and two leaves. Nothing checks `md_depth` (C does not); a
-/// delete that merges the leaves collapses the root and makes it 0x7fff,
-/// and `mdb_page_merge` then adds the change to the cursor's height in 16
-/// bits. The port computed it as `0x7fff_i16 - 0x8000 as i16`, which
-/// overflowed (a panic in debug builds). The delete must commit, leaving
-/// the depth C leaves.
+/// branch root and two leaves. The delete must commit and leave the depth
+/// that C leaves.
+///
+/// Nothing checks `md_depth`, and C does not either. A delete that merges
+/// the leaves collapses the root and makes the depth 0x7fff.
+/// `mdb_page_merge` then adds the change to the height of the cursor in 16
+/// bits. Computing it as `0x7fff_i16 - 0x8000 as i16` overflows, which is
+/// a panic in debug builds.
 #[test]
 fn merge_with_a_lying_depth_commits() {
     for layout in [&V09, &V10] {
@@ -781,15 +804,20 @@ fn merge_with_a_lying_depth_commits() {
     }
 }
 
-/// Meta pages whose last page is below the meta pages (or `u64::MAX`): a
-/// writer takes `mm_last_pg + 1` as its next new page, so with 0 the
-/// first put of a transaction built its root leaf on page 1 and the commit
-/// wrote it over meta page 1, after which the environment no longer
-/// opened; C does the same (`KNOWN_C_BUGS.md` row 49). Every transaction on
-/// such a snapshot fails to begin with `MDB_CORRUPTED` and the file stays
-/// as it was: for 0 recorded when the environment is opened, and for
-/// `u64::MAX` (which the open refuses) written into the newest meta page
-/// after the open, as another process could.
+/// Meta pages whose last page is below the meta pages, or `u64::MAX`.
+///
+/// A writer takes `mm_last_pg + 1` as its next new page. With 0 the first
+/// put of a transaction would build its root leaf on page 1, and the
+/// commit would write it over meta page 1. After that the environment no
+/// longer opens. C does that (`KNOWN_C_BUGS.md` row 49).
+///
+/// Every transaction on such a snapshot fails to begin with
+/// `MDB_CORRUPTED`, and the file stays as it was. The test covers two
+/// cases:
+///
+/// * 0, recorded when the environment is opened,
+/// * `u64::MAX`, which the open refuses. It is written into the newest
+///   meta page after the open, as another process could.
 #[test]
 fn snapshots_without_their_meta_pages_are_refused() {
     use rlmdb::format::layout::META_LAST_PGNO;
@@ -848,11 +876,13 @@ fn snapshots_without_their_meta_pages_are_refused() {
     }
 }
 
-/// A damaged tree whose branch pages share their children: page `first`
-/// is a leaf holding `leaf`, and each of the `levels` branch pages above
-/// it (the last is the root) names the page below `fanout` times, under
-/// the separators `sep(1)`, `sep(2)`, … A walk reaches the leaf
-/// `fanout^levels` times; the pages, in page number order.
+/// A damaged tree whose branch pages share their children. Returns the
+/// pages, in page number order.
+///
+/// Page `first` is a leaf holding `leaf`. Each of the `levels` branch
+/// pages above it names the page below `fanout` times, under the
+/// separators `sep(1)`, `sep(2)`, … The last branch page is the root. A
+/// walk reaches the leaf `fanout^levels` times.
 fn shared_tree(
     layout: &'static Layout,
     first: u64,
@@ -890,9 +920,9 @@ fn shared_db(first: u64, levels: u64, entries: u64) -> Db {
     }
 }
 
-/// Runs `f` on a thread of its own and fails if it has not finished
-/// within a minute: the walks below take hours where they are not
-/// bounded (the thread is then left running until the test process ends).
+/// Runs `f` on a thread of its own and fails if it has not finished within
+/// a minute. The walks below take hours where they are not bounded. The
+/// thread is then left running until the test process ends.
 fn bounded<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     let (tx, rx) = channel();
@@ -917,16 +947,28 @@ fn expect_corrupted<T: std::fmt::Debug>(what: &str, r: rlmdb::Result<T>) {
 /// 20 levels of 4: a 24-page file whose free DB a walk crosses 4^20 times.
 const SHARED_LEVELS: u64 = 20;
 
-/// A free DB whose branch pages share their children (20 levels of
-/// fan-out 4 over one record: txnid 1, no pages) under a main DB of one
-/// key. Walking it reads the record 4^20 times, which C does, without
-/// end in practice, in `mdb_page_alloc` holding the writer lock (every
-/// writer of the environment then waits), in the compacting copy's count
-/// of free pages and in `mdb_stat -f`. Free DB keys are unique and ascend,
-/// so each of these fails with `MDB_CORRUPTED` at the second sight of the
-/// record (`KNOWN_C_BUGS.md` row 50): a put (the transaction fails with it),
-/// `Environment::freelist`, the compacting copy; a plain cursor walk is
-/// stopped by its step limit ([`Walk`](rlmdb)). The file is unchanged.
+/// A free DB whose branch pages share their children, under a main DB of
+/// one key. It has 20 levels of fan-out 4 over one record: txnid 1, no
+/// pages.
+///
+/// Walking it reads the record 4^20 times. C does that, without end in
+/// practice:
+///
+/// * in `mdb_page_alloc`, holding the writer lock. Every writer of the
+///   environment then waits.
+/// * in the count of free pages of the compacting copy,
+/// * in `mdb_stat -f`.
+///
+/// Free DB keys are unique and ascend. So each of these fails with
+/// `MDB_CORRUPTED` at the second sight of the record
+/// (`KNOWN_C_BUGS.md` row 50):
+///
+/// * a put, which fails the transaction with it,
+/// * `Environment::freelist`,
+/// * the compacting copy.
+///
+/// A plain cursor walk is stopped by its step limit ([`Walk`](rlmdb)).
+/// The file is unchanged.
 #[test]
 fn walks_of_a_free_db_with_shared_children_stop() {
     for layout in [&V09, &V10] {
@@ -981,13 +1023,16 @@ fn walks_of_a_free_db_with_shared_children_stop() {
     }
 }
 
-/// A main DB whose branch pages share their children (20 levels of
-/// fan-out 4 over a leaf of three keys): a cursor walk returns the three
-/// keys over and over, 4^20 times in C, and so do `mdb_dump` and every
-/// other walk of the tree. A walk stops with `MDB_CORRUPTED` once it has
-/// stepped onto more leaves than the snapshot has pages (`Walk`,
-/// `KNOWN_C_BUGS.md` row 50), forward and backward, in read and in write
-/// transactions, having returned each key at most that many times.
+/// A main DB whose branch pages share their children: 20 levels of fan-out
+/// 4 over a leaf of three keys.
+///
+/// A cursor walk returns the three keys over and over, 4^20 times in C.
+/// So do `mdb_dump` and every other walk of the tree.
+///
+/// Here a walk stops with `MDB_CORRUPTED` once it has stepped onto more
+/// leaves than the snapshot has pages (`Walk`, `KNOWN_C_BUGS.md` row 50).
+/// It has then returned each key at most that many times. This holds
+/// forward and backward, in read and in write transactions.
 #[test]
 fn cursor_walks_over_shared_children_stop() {
     use rlmdb::CursorOp;
@@ -1003,9 +1048,9 @@ fn cursor_walks_over_shared_children_stop() {
         let pages_in_file = (file.len() / PS) as u64;
         bounded(&what, move || {
             let env = open_rw(&path, 2);
-            // The walk stops at the snapshot's page count
-            // (`TxnCore::walk_limit`): at most one leaf per step, three
-            // items on each.
+            // The walk stops at the page count of the snapshot
+            // (`TxnCore::walk_limit`). That is at most one leaf per step,
+            // with three items on each.
             let most = 3 * (pages_in_file + 1);
             for op in [CursorOp::Next, CursorOp::Prev] {
                 let txn = env.begin_ro_txn().unwrap();
@@ -1035,12 +1080,14 @@ fn cursor_walks_over_shared_children_stop() {
 }
 
 /// A sound tree that a write transaction keeps changing under a walking
-/// cursor, as a queue: at each step the cursor moves to the next item, one
-/// is appended at the end and the one 1000 items behind the cursor is
-/// deleted. Pages emptied behind the cursor are reused for the new leaves
-/// ahead of it, so the cursor steps onto many more leaves than the file
-/// has pages; each of those leaves was allocated in the transaction, which
-/// `TxnCore::walk_limit` counts, so the walk is not taken for one over
+/// cursor, as a queue. At each step the cursor moves to the next item, one
+/// item is appended at the end and the one 1000 items behind the cursor is
+/// deleted.
+///
+/// Pages emptied behind the cursor are reused for the new leaves ahead of
+/// it. So the cursor steps onto many more leaves than the file has pages.
+/// Each of those leaves was allocated in the transaction, which
+/// `TxnCore::walk_limit` counts. So the walk is not taken for one over
 /// shared children.
 #[test]
 fn queue_walks_in_a_write_txn_are_not_bounded_by_the_file() {
@@ -1077,25 +1124,30 @@ fn queue_walks_in_a_write_txn_are_not_bounded_by_the_file() {
     }
     drop(r);
     txn.commit().unwrap();
-    // An item takes more than 110 bytes of a page: the walk stepped onto
-    // at least this many leaves.
+    // An item takes more than 110 bytes of a page. So the walk stepped
+    // onto at least this many leaves.
     let leaves = STEPS / (env.page_size() / 110) - 1;
     let pages = env.info().unwrap().last_pgno + 1;
     assert!(leaves > 2 * pages, "{leaves} leaves, {pages} pages");
 }
 
-/// Emptying a main DB whose branch pages share their children: C's
-/// `mdb_drop0` puts every page on the free list once per path to it, so
-/// the commit stores a free list naming pages twice (a 7-page file of 3
-/// levels of fan-out 3: 41 entries, "bad sequence" in `mdb_stat -ff`)
-/// and every later write transaction hands a page out twice (rlmdb's
-/// failed with `MDB_CORRUPTED`); with 20 levels of 4 the list outgrows
-/// memory first. `clear_db` fails with `MDB_CORRUPTED` once the walk has
-/// visited more pages, or listed more, than the file has
-/// (`KNOWN_C_BUGS.md` row 50), also where it scans the leaves (here because
-/// `md_overflow_pages` says there are overflow pages), and the file stays
-/// as it was. A root naming one leaf twice gets past that (three entries
-/// in a file of four pages); its commit fails, since the free list is not
+/// Emptying a main DB whose branch pages share their children.
+///
+/// C's `mdb_drop0` puts every page on the free list once per path to it.
+/// So the commit stores a free list that names pages twice. For a 7-page
+/// file of 3 levels of fan-out 3 that is 41 entries, and "bad sequence" in
+/// `mdb_stat -ff`. Every later write transaction then hands a page out
+/// twice in C, and fails with `MDB_CORRUPTED` in rlmdb. With 20 levels of
+/// 4 the list outgrows memory first.
+///
+/// `clear_db` fails with `MDB_CORRUPTED` once the walk has visited more
+/// pages than the file has, or listed more (`KNOWN_C_BUGS.md` row 50). It
+/// does so also where it scans the leaves, which it does here because
+/// `md_overflow_pages` says that there are overflow pages. The file stays
+/// as it was.
+///
+/// A root that names one leaf twice gets past that check: three entries in
+/// a file of four pages. Its commit fails, because the free list is not
 /// strictly descending.
 #[test]
 fn drops_of_shared_children_stop() {

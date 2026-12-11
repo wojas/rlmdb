@@ -1,7 +1,7 @@
-//! Rust writes, C verifies: environments written by the Rust write path
+//! Rust writes, C verifies. Environments written by the Rust write path
 //! are checked with the C tools (`mdb_dump`, `mdb_stat`) and the interop C
-//! peer (`cpeer verify`, `cpeer check-freelist`), then written further by C
-//! and read back by Rust.
+//! peer (`cpeer verify`, `cpeer check-freelist`). Then C writes them
+//! further and Rust reads them back.
 
 mod common;
 
@@ -21,8 +21,8 @@ fn open_env(path: &Path) -> Environment {
         .unwrap()
 }
 
-/// Puts the data set's items in index order (random order for the
-/// comparator), committing every `per_txn` keys, like `cpeer fill`.
+/// Puts the items of the data set in index order, which is a random order
+/// for the comparator. It commits every `per_txn` keys, like `cpeer fill`.
 fn fill(env: &Environment, ds: &Dataset, per_txn: u32) -> Dbi {
     let mut txn = env.begin_rw_txn().unwrap();
     let db = txn

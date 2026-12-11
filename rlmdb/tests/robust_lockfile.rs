@@ -2,25 +2,42 @@
 //! another process left there.
 //!
 //! `robust_mutation.rs` damages the data file. The lock file is the other
-//! input a process does not control: every process using the environment
-//! writes it, and only an exclusive opener re-initialises it. These tests
-//! keep the environment open in a second process (this test binary run
-//! again as a holder, see [`lock_holder_process`]) so that our open is not
-//! exclusive and has to use the table as found, then damage the header
-//! (`mti_txnid`, `mti_numreaders`, on macOS the semaphore names or hash)
-//! and the reader slots (pids including our own, negative and huge ones,
-//! transaction ids, thread ids, random bytes) before the open and between
-//! operations, and open, read, renew, write, list and check readers.
+//! input that a process does not control. Every process that uses the
+//! environment writes it, and only an exclusive opener initialises it
+//! again.
 //!
-//! The requirement is the one of the data-file tests: no panic and no
-//! endless loop; errors are fine. Not damaged: the process-shared pthread
-//! mutexes of the Linux layouts (corrupt mutex state hangs or crashes
-//! glibc, for C processes just the same) and reader slots this process
-//! owns while it uses them (that is a peer breaking the protocol under a
-//! live snapshot, see `os::DataMap`). Lies in `mti_txnid` can make the
-//! data file inconsistent (C's writer trusts that field as ours does); the
-//! last step of each case re-opens it exclusively and reads and writes it,
-//! again requiring only errors, not panics.
+//! # What the tests do
+//!
+//! These tests keep the environment open in a second process. That is
+//! this test binary run again as a holder, see [`lock_holder_process`].
+//! So our open is not exclusive and has to use the table as found.
+//!
+//! Then they damage two things, before the open and between operations:
+//!
+//! * the header: `mti_txnid`, `mti_numreaders`, and on macOS the semaphore
+//!   names or the hash,
+//! * the reader slots: pids including our own, negative and huge ones,
+//!   transaction ids, thread ids, random bytes.
+//!
+//! And they open, read, renew, write, list and check readers.
+//!
+//! # What is required
+//!
+//! The requirement is that of the data-file tests: no panic and no endless
+//! loop. Errors are fine.
+//!
+//! # What is not damaged
+//!
+//! * The process-shared pthread mutexes of the Linux layouts. Corrupt
+//!   mutex state hangs or crashes glibc, for C processes just the same.
+//! * Reader slots that this process owns while it uses them. That would
+//!   be a peer that breaks the protocol under a live snapshot, see
+//!   `os::DataMap`.
+//!
+//! Lies in `mti_txnid` can make the data file inconsistent, because C's
+//! writer trusts that field as ours does. The last step of each case opens
+//! the environment again exclusively, and reads and writes it. Again only
+//! errors are allowed, not panics.
 //!
 //! Knobs: `ROBUST_LOCK_CASES=N` cases per format (default 25),
 //! `ROBUST_LOCK_SEED=<09|10>:<seed>` to run one case,
@@ -45,9 +62,10 @@ use rlmdb::format::lockfile::{
 };
 use rlmdb::{Dbi, Environment, EnvironmentFlags, Error, Format, MdbError, Transaction, WriteFlags};
 
-/// `read_exact_at`/`write_all_at` on Windows, where `FileExt` only has
-/// `seek_read`/`seek_write`. (The damage never touches byte 0, the only
-/// byte the processes lock, which Windows would refuse to write.)
+/// `read_exact_at` and `write_all_at` on Windows, where `FileExt` only has
+/// `seek_read` and `seek_write`. The damage never touches byte 0. That is
+/// the only byte that the processes lock, and Windows would refuse to
+/// write it.
 #[cfg(windows)]
 trait FileExt {
     fn read_exact_at(&self, buf: &mut [u8], off: u64) -> std::io::Result<()>;
@@ -89,7 +107,7 @@ const HOLDER_VAR: &str = "ROBUST_LOCK_HOLDER";
 const READY: &str = "holder-ready";
 const MAX_READERS: u32 = 8;
 
-/// How far the cases got (both formats together), to see that the damage
+/// How far the cases got, both formats together. It shows that the damage
 /// still leaves something to exercise.
 static OPENED: AtomicUsize = AtomicUsize::new(0);
 static READS: AtomicUsize = AtomicUsize::new(0);
@@ -155,12 +173,14 @@ fn create(dir: &Path, format: Format) {
 // The holder process
 // ---------------------------------------------------------------------------
 
-/// Not a test: the body of the holder process the other tests start (this
-/// binary run again with [`HOLDER_VAR`] set). It opens the environment,
-/// begins a read transaction (so it owns a reader slot and its pid lock),
-/// signals readiness and holds everything until its stdin is closed. It
-/// then ends the transaction and closes the environment over whatever the
-/// lock file holds by then; a panic there fails the case that started it.
+/// Not a test: the body of the holder process that the other tests start,
+/// which is this binary run again with [`HOLDER_VAR`] set.
+///
+/// It opens the environment and begins a read transaction, so it owns a
+/// reader slot and its pid lock. It signals readiness and holds everything
+/// until its stdin is closed. Then it ends the transaction and closes the
+/// environment, over whatever the lock file holds by then. A panic there
+/// fails the case that started it.
 #[test]
 #[ignore = "helper process of the other tests in this file"]
 fn lock_holder_process() {
@@ -228,7 +248,8 @@ impl Holder {
         }
     }
 
-    /// Lets the holder close the environment; `true` if it exited cleanly.
+    /// Lets the holder close the environment. Returns `true` if it exited
+    /// cleanly.
     fn finish(mut self) -> bool {
         let mut child = self.child.take().unwrap();
         drop(child.stdin.take());
@@ -250,8 +271,8 @@ impl Drop for Holder {
 // ---------------------------------------------------------------------------
 
 /// The lock file, opened by the test for writing. It stays open until the
-/// test's environment is closed: closing any descriptor of a file drops
-/// all of the process's `fcntl` locks on it.
+/// environment of the test is closed. Closing any descriptor of a file
+/// drops all `fcntl` locks of the process on it.
 struct LockFile {
     file: File,
     layout: &'static LockLayout,
@@ -275,8 +296,8 @@ impl LockFile {
     }
 
     /// Writes `v` at `off` through the descriptor, as another process
-    /// would, with the maps of the file flushed before and invalidated
-    /// after where that is needed (OpenBSD).
+    /// would. Where that is needed, which is OpenBSD, the maps of the file
+    /// are flushed before and invalidated after.
     fn put_u32(&self, off: usize, v: u32) {
         self.put(off, &v.to_ne_bytes());
     }
@@ -304,7 +325,8 @@ impl LockFile {
         i32::from_ne_bytes(b)
     }
 
-    /// `true` if byte `off` belongs to a pthread mutex (never damaged).
+    /// `true` if byte `off` belongs to a pthread mutex. Those are never
+    /// damaged.
     fn is_mutex_byte(&self, off: usize) -> bool {
         let l = self.layout;
         l.objects == LockObjects::PthreadMutexes
@@ -312,9 +334,11 @@ impl LockFile {
                 || l.wlock.is_some_and(|w| (w..w + MNAME_LEN).contains(&off)))
     }
 
-    /// Applies one random mutation and describes it. `before_open`: the
-    /// test's environment is not open yet (the semaphore names or hash may
-    /// be damaged, and slots the test owns need not be spared).
+    /// Applies one random mutation and describes it.
+    ///
+    /// `before_open` says that the environment of the test is not open
+    /// yet. Then the semaphore names or the hash may be damaged, and slots
+    /// that the test owns need not be spared.
     fn mutate(&self, rng: &mut Rng, holder: i32, before_open: bool) -> String {
         let me = std::process::id() as i32;
         let l = self.layout;
@@ -389,9 +413,9 @@ impl LockFile {
                 format!("slot {i} random bytes")
             }
             _ => {
-                // Anywhere in the header but the pthread mutexes: on macOS
+                // Anywhere in the header but the pthread mutexes. On macOS
                 // this damages the semaphore names (version 1) or the hash
-                // they are derived from (version 2).
+                // that they are derived from (version 2).
                 let off = loop {
                     let off = rng.below(l.readers);
                     if !self.is_mutex_byte(off) && off >= TXNINFO_FORMAT + 4 {
@@ -477,7 +501,8 @@ fn exercise(env: &Environment, lock: &LockFile, rng: &mut Rng, holder: i32, log:
             _ => read_some(env, rng),
         }
     }
-    // Several read transactions at once (more slots, ReadersFull).
+    // Several read transactions at once. That uses more slots, and
+    // reaches ReadersFull.
     let txns: Vec<_> = (0..rng.below(MAX_READERS as usize + 2))
         .filter_map(|_| env.begin_ro_txn().ok())
         .collect();
@@ -486,8 +511,8 @@ fn exercise(env: &Environment, lock: &LockFile, rng: &mut Rng, holder: i32, log:
     let _ = env.reader_check();
 }
 
-/// One case: returns the mutations applied, and whether the holder
-/// exited cleanly.
+/// One case. Returns the mutations applied, and whether the holder exited
+/// cleanly.
 fn case(format: Format, seed: u64) -> (Vec<String>, bool) {
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let tmp = common::tempdir();
@@ -508,10 +533,10 @@ fn case(format: Format, seed: u64) -> (Vec<String>, bool) {
             }
             Err(e) => log.push(format!("open: {e}")),
         }
-        // The environment is closed; now the descriptor may go.
+        // The environment is closed. Now the descriptor may go.
     }
     let holder_ok = holder.finish();
-    // Alone again: an exclusive open re-initialises the lock file; the
+    // Alone again. An exclusive open initialises the lock file again. The
     // data file may be inconsistent after the lies above.
     if let Ok(env) = open_env(dir, format) {
         read_some(&env, &mut rng);
@@ -554,7 +579,8 @@ fn run(format: Format, first_seed: u64) {
             )),
             Ok(Err(_)) => failures.push(format!("PANIC ROBUST_LOCK_SEED={tag}:{seed}")),
             Err(_) => {
-                // The case's thread cannot be stopped: report and give up.
+                // The thread of the case cannot be stopped. Report and give
+                // up.
                 panic!("HANG ROBUST_LOCK_SEED={tag}:{seed}");
             }
         }
@@ -579,8 +605,8 @@ fn robust_lockfile_v10() {
 }
 
 /// A table whose magic or format word is not ours, found while another
-/// process holds it, is refused (`MDB_INVALID`, `MDB_VERSION_MISMATCH`);
-/// a reader count beyond the table is clamped to it.
+/// process holds it, is refused (`MDB_INVALID`, `MDB_VERSION_MISMATCH`). A
+/// reader count beyond the table is clamped to it.
 #[test]
 fn robust_lockfile_header_checked() {
     for format in [Format::V09, Format::V10] {
@@ -597,7 +623,7 @@ fn robust_lockfile_header_checked() {
             };
 
             // Byte 0, the lock byte, cannot be written on Windows while a
-            // process holds the environment (locks are mandatory there).
+            // process holds the environment. Locks are mandatory there.
             if cfg!(unix) {
                 lock.put_u32(TXNINFO_MAGIC, 0x1234_5678);
                 let r = open_env(dir, format).map(drop);
@@ -619,7 +645,8 @@ fn robust_lockfile_header_checked() {
             lock.put_u32(layout.num_readers, u32::MAX);
             let env = open_env(dir, format).unwrap();
             assert_eq!(env.info().unwrap().num_readers, u32::MAX);
-            // Every slot looks used: the holder's is the only live one.
+            // Every slot looks used. The slot of the holder is the only
+            // live one.
             let txn = env.begin_ro_txn();
             let n = env.reader_list().unwrap().len();
             assert!(n >= 1 && n <= lock.slots, "{n}");

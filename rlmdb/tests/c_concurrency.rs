@@ -1,6 +1,7 @@
-//! Rust and C processes sharing one environment at the same time: the lock
-//! file (reader table, shared mutexes or named semaphores, file locks) must
-//! work in both directions, and MVCC must hold across implementations.
+//! Rust and C processes share one environment at the same time. The lock
+//! file must work in both directions: the reader table, the shared mutexes
+//! or named semaphores, and the file locks. MVCC must hold across the
+//! implementations.
 
 mod common;
 
@@ -66,10 +67,10 @@ fn rust_creates_environment_c_uses_it() {
     let text = c.stat_text(&path, &["-rr"]);
     assert!(text.contains("  0 stale readers cleared."), "{text}");
 
-    // A C writer commits into the Rust-created files while we hold an old
-    // snapshot. A bounded one: while a reader pins snapshot 0 no page can
-    // be reused, and mtest's loop of one delete per transaction can then
-    // outgrow its 10 MiB map on 16 KiB pages.
+    // A C writer commits into the files that Rust created, while we hold
+    // an old snapshot. It is a bounded writer. While a reader pins
+    // snapshot 0 no page can be reused, and mtest's loop of one delete per
+    // transaction can then outgrow its 10 MiB map on 16 KiB pages.
     c_put(c, &path, None, b"k1", b"v1");
     assert_eq!(txn.id(), 0);
     assert_eq!(walk_forward(&txn, Dbi::MAIN), vec![]);
@@ -81,8 +82,8 @@ fn rust_creates_environment_c_uses_it() {
     c.run("mtest", &[], Some(dir.path()));
     let txn3 = env.begin_ro_txn().unwrap();
     assert!(txn3.id() > 1);
-    // (mtest seeds rand() with the time; with few values its deletes can
-    // leave the DB empty, which is a valid outcome to compare too.)
+    // mtest seeds rand() with the time. With few values its deletes can
+    // leave the DB empty, which is a valid outcome to compare too.
     let expected = c.dump(&path, None);
     assert_eq!(walk_forward(&txn3, Dbi::MAIN), expected);
     drop(txn3);
@@ -117,8 +118,8 @@ fn c_creates_environment_rust_attaches() {
     let holder = c.holder(&path, &["-r"]);
     assert_eq!(holder.txnid, Some(0));
 
-    // Rust attaches to C's lock table (on macOS: opens C's semaphores by
-    // the names stored in the lock file).
+    // Rust attaches to C's lock table. On macOS it opens C's semaphores by
+    // the names stored in the lock file.
     let env = Environment::builder().max_dbs(4).open(&path).unwrap();
     let readers = env.reader_list().unwrap();
     assert!(
@@ -139,8 +140,8 @@ fn c_creates_environment_rust_attaches() {
     want.sort();
     assert_eq!(c_readers, want);
 
-    // A C writer commits (it needs the writer lock C created) while both
-    // readers pin snapshot 0: a bounded one, see
+    // A C writer commits while both readers pin snapshot 0. It needs the
+    // writer lock that C created. It is a bounded writer, see
     // `rust_creates_environment_c_uses_it`.
     c_put(c, &path, Some("id1"), b"k1", b"v1");
     let mut holder = holder;
@@ -161,8 +162,9 @@ fn c_creates_environment_rust_attaches() {
     assert_eq!(walk_forward(&txn3, db), c.dump(&path, Some("id1")));
 }
 
-/// One C write transaction: `mdb_put` of `key`/`data` into `db` (`None`:
-/// the main DB) of `path`, committed (`tests/c/writeops.c`, one op).
+/// One C write transaction: `mdb_put` of `key`/`data` into `db` of `path`,
+/// committed. `None` for `db` is the main DB. It is one op of
+/// `tests/c/writeops.c`.
 fn c_put(c: &CTools, path: &Path, db: Option<&str>, key: &[u8], data: &[u8]) {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -208,7 +210,7 @@ fn rust_reader_check_clears_dead_c_reader() {
     assert!(env.reader_list().unwrap().iter().any(|r| r.pid == pid));
     // A live reader is never cleared.
     assert_eq!(env.reader_check().unwrap(), 0);
-    // Kill it without cleanup: its slot stays, but its pid lock is gone.
+    // Kill it without cleanup. Its slot stays, but its pid lock is gone.
     holder.kill();
     assert!(env.reader_list().unwrap().iter().any(|r| r.pid == pid));
     assert_eq!(env.reader_check().unwrap(), 1);
@@ -243,8 +245,8 @@ fn snapshot_stable_while_c_writes() {
     assert_eq!(before, c.dump(&path, None));
     let id = txn.id();
 
-    // Meanwhile, other Rust threads keep starting fresh read transactions:
-    // every snapshot they get must be internally consistent.
+    // Meanwhile, other Rust threads keep starting fresh read transactions.
+    // Every snapshot they get must be internally consistent.
     let stop = std::sync::atomic::AtomicBool::new(false);
     /// Stops the reader threads even if the main thread panics.
     struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
@@ -271,8 +273,9 @@ fn snapshot_stable_while_c_writes() {
             })
             .collect();
         // C writers run concurrently, each committing every 100 records.
-        // Every commit frees the pages it copied; a writer may reuse them
-        // only once no reader (our pinned `txn` included) can still see them.
+        // Every commit frees the pages it copied. A writer may reuse them
+        // only once no reader can still see them, our pinned `txn`
+        // included.
         for round in 1..=4 {
             c.load(&path, None, &[], &batch(round));
         }
@@ -314,7 +317,7 @@ fn map_resized_when_c_grows_the_file() {
         .map(|i| (format!("k{i:02}").into_bytes(), vec![i as u8; 64 * 1024]))
         .collect();
     c.load(&path, None, &[], &big);
-    // Our old snapshot is still readable; a new one does not fit our map.
+    // Our old snapshot is still readable. A new one does not fit our map.
     assert_eq!(walk_forward(&old, Dbi::MAIN), vec![]);
     assert!(matches!(
         env.begin_ro_txn(),
@@ -383,8 +386,8 @@ fn rust_readers_while_c_mtest_writes() {
                 s.spawn(|| {
                     let mut snapshots = std::collections::BTreeSet::new();
                     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        // Pin a snapshot briefly, read it twice: it must not
-                        // change while pinned, even as C commits.
+                        // Pin a snapshot briefly and read it twice. It must
+                        // not change while pinned, even as C commits.
                         let t = env.begin_ro_txn().unwrap();
                         let a = walk_forward(&t, Dbi::MAIN);
                         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -418,18 +421,23 @@ fn rust_readers_while_c_mtest_writes() {
     assert_eq!(walk_forward(&txn, Dbi::MAIN), c.dump(&path, None));
 }
 
-/// Without a lock file, keeping other processes' transactions apart from
-/// ours is the caller's job, as in C. A handle that stays open still sees
-/// the commits another process made while it had no transaction, as C's
-/// does (it reads the newest meta page): its new read transactions read
-/// them (also after two of them, when the meta page of its last snapshot
-/// has been rewritten), a plain copy contains them, and its own writer
-/// commits on top of them.
+/// Without a lock file, keeping the transactions of other processes apart
+/// from ours is the job of the caller, as in C.
+///
+/// A handle that stays open still sees the commits that another process
+/// made while it had no transaction. C's handle does too, because it reads
+/// the newest meta page. So:
+///
+/// * Its new read transactions read the commits. That also holds after two
+///   of them, when the meta page of its last snapshot has been rewritten.
+/// * A plain copy contains them.
+/// * Its own writer commits on top of them.
 #[test]
 fn no_lock_handle_sees_commits_of_another_process() {
     let c = require_c!();
     let dir = common::tempdir();
-    // The copy targets: on the disk (`O_DIRECT`, see `common::disk_tempdir`).
+    // The copy targets are on the disk because of `O_DIRECT`, see
+    // `common::disk_tempdir`.
     let copies = common::disk_tempdir();
     let path = dir.path().join("testdb");
     std::fs::create_dir(&path).unwrap();
@@ -477,7 +485,7 @@ fn no_lock_handle_sees_commits_of_another_process() {
             assert_eq!(last_txnid(&copy), newest, "copy after {key}");
             assert_eq!(c.dump(&copy, None), c.dump(&path, None));
         };
-        // (Either may be the first to find the commits.)
+        // Either may be the first to find the commits.
         if round % 2 == 0 {
             read();
             copy();

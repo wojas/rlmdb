@@ -1,15 +1,19 @@
 //! The format of new environments that do not ask for one
-//! (`DUAL_FORMAT.md` §4.2): the process default of
-//! `rlmdb::set_default_format`, then the experimental `RLMDB_DEFAULT_FORMAT`
-//! variable (read only by builders that read the environment, and not
-//! with `RLMDB_IGNORE_ENV`), then the builder's fallback
-//! (`fallback_format`, LMDB 0.9 unless set); and that none of them changes
-//! what an existing file is opened as.
+//! (`DUAL_FORMAT.md` §4.2). It is the first of these that is set:
 //!
-//! The process default and the variables are process-wide, so every test of
-//! this file holds [`SERIAL`] and resets them before it returns. They are
-//! in a test binary of their own: no other test opens an environment while
-//! one of them has a variable set.
+//! 1. The process default of `rlmdb::set_default_format`.
+//! 2. The experimental `RLMDB_DEFAULT_FORMAT` variable. Only builders that
+//!    read the environment read it, and not with `RLMDB_IGNORE_ENV`.
+//! 3. The fallback of the builder (`fallback_format`), which is LMDB 0.9
+//!    unless set.
+//!
+//! The tests also check that none of them changes what an existing file is
+//! opened as.
+//!
+//! The process default and the variables are process-wide. So every test
+//! of this file holds [`SERIAL`] and resets them before it returns. The
+//! tests are in a test binary of their own: no other test opens an
+//! environment while one of them has a variable set.
 
 mod common;
 
@@ -21,7 +25,7 @@ use rlmdb::{
     Error, Format, MdbError, DEFAULT_FORMAT_ENV, IGNORE_ENV,
 };
 
-/// Serialises the tests of this file (see the module documentation).
+/// Serialises the tests of this file, see the module documentation.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Holds [`SERIAL`] and clears the process default and the variable, also
@@ -170,7 +174,8 @@ fn unparseable_values_are_ignored() {
         assert_eq!(default_format(), Format::V09, "{value:?}");
         assert_eq!(create(tmp().path()), Format::V09, "{value:?}");
     }
-    // Not UTF-8 (on Windows not UTF-16 either: an unpaired surrogate).
+    // Not UTF-8. On Windows it is not UTF-16 either, but an unpaired
+    // surrogate.
     #[cfg(unix)]
     std::env::set_var(
         DEFAULT_FORMAT_ENV,
@@ -212,7 +217,7 @@ fn defaults_never_apply_to_existing_files() {
     d.set_var("1.0");
     assert_eq!(create(old10.path()), Format::V10);
     // With either default, both files open in their own format, read-only
-    // too; no MDB_VERSION_MISMATCH.
+    // too. There is no MDB_VERSION_MISMATCH.
     for (default, var) in [(None, "1.0"), (None, "0.9"), (Some(Format::V10), "0.9")] {
         set_default_format(default);
         d.set_var(var);
@@ -282,7 +287,7 @@ fn fallback_format_comes_last() {
 #[test]
 fn page_size_with_a_default_of_1_0() {
     let _d = Defaults::take();
-    // EnvironmentBuilder::page_size is for 1.0 environments; the default
+    // EnvironmentBuilder::page_size is for 1.0 environments. The default
     // format decides whether a new environment is one.
     set_default_format(Some(Format::V10));
     let dir = tmp();

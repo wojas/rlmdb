@@ -1,7 +1,9 @@
-//! Multi-step interop scenarios for the write path: many Rust transactions
-//! (overwrites, deletes, aborts) audited by the C page walker, C and Rust
-//! writing the same environment in turn, and a C reader pinning a snapshot
-//! while Rust commits.
+//! Multi-step interop scenarios for the write path:
+//!
+//! * many Rust transactions (overwrites, deletes, aborts), audited by the
+//!   C page walker,
+//! * C and Rust writing the same environment in turn,
+//! * a C reader that pins a snapshot while Rust commits.
 
 mod common;
 
@@ -71,8 +73,9 @@ fn assert_model(env: &Environment, db: Dbi, model: &BTreeMap<Vec<u8>, Vec<u8>>) 
     assert_eq!(txn.stat(db).unwrap().entries, model.len());
 }
 
-/// Random overwrites (same and other sizes, some overflow), deletes and
-/// aborted transactions on a plain DB; the free list must stay exact.
+/// Random overwrites, deletes and aborted transactions on a plain DB. The
+/// overwrites have the same and other sizes, and some overflow. The free
+/// list must stay exact.
 #[test]
 fn many_txns_overwrites_deletes_aborts() {
     let c = require_c!();
@@ -135,7 +138,7 @@ fn many_txns_overwrites_deletes_aborts() {
 }
 
 /// Rust writes, C writes more into the same environment, Rust reads all of
-/// it back and writes again; C verifies everything at the end.
+/// it back and writes again. C verifies everything at the end.
 #[test]
 fn rust_and_c_take_turns() {
     let c = require_c!();
@@ -179,8 +182,8 @@ fn rust_and_c_take_turns() {
     assert_eq!(txn.stat(db).unwrap().entries, n);
     drop(txn);
 
-    // Rust writes again: replace C's DB content (deleting C-written
-    // sub-DBs and sub-pages), and rewrite r1.
+    // Rust writes again. It replaces the content of C's DB, which deletes
+    // sub-DBs and sub-pages that C wrote, and it rewrites r1.
     let mut txn = env.begin_rw_txn().unwrap();
     let db = txn.open_db(Some("c1")).unwrap();
     for i in 0..c1.count {
@@ -238,8 +241,8 @@ fn rust_and_c_take_turns() {
 }
 
 /// A C reader pins a snapshot while Rust deletes and rewrites everything in
-/// many transactions. The reader still sees the old data (so Rust did not
-/// reuse its pages); afterwards the pages are reused and accounted for.
+/// many transactions. The reader still sees the old data, so Rust did not
+/// reuse its pages. Afterwards the pages are reused and accounted for.
 #[test]
 fn c_reader_pins_snapshot() {
     let c = require_c!();
@@ -307,7 +310,7 @@ fn c_reader_pins_snapshot() {
     check_freelist(c, path);
     peer_ok(c, &peer_args("verify", path, &new));
 
-    // Now the old pages are reusable: rewriting everything does not grow
+    // Now the old pages are reusable. Rewriting everything does not grow
     // the file much.
     for chunk in (0..new.count).collect::<Vec<_>>().chunks(500) {
         let mut txn = env.begin_rw_txn().unwrap();
@@ -332,11 +335,13 @@ fn counter(txn: &impl Transaction, db: Dbi, name: &str) -> u64 {
         .map_or(0, |v| std::str::from_utf8(v).unwrap().parse().unwrap())
 }
 
-/// A C writer loop (random puts/deletes, nested and aborted transactions)
-/// and a Rust writer loop run at the same time on one environment; the
-/// shared writer lock serialises them, so no increment of the shared
-/// `#commits` counter is lost, and the result passes the C audit and the C
-/// reader's consistency checks.
+/// A C writer loop and a Rust writer loop run at the same time on one
+/// environment. The C loop does random puts and deletes, with nested and
+/// aborted transactions.
+///
+/// The shared writer lock serialises the two. So no increment of the
+/// shared `#commits` counter is lost. The result passes the C audit and
+/// the consistency checks of the C reader.
 #[test]
 fn concurrent_c_and_rust_writers() {
     let c = require_c!();
@@ -428,7 +433,7 @@ fn concurrent_c_and_rust_writers() {
     c.peer_ok(&["reader-loop", &path, "w", "0.5"]);
 }
 
-/// Two threads of this process start write transactions: the second waits
+/// Two threads of this process start write transactions. The second waits
 /// for the first to end.
 #[test]
 fn writers_in_one_process_take_turns() {

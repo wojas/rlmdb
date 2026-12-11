@@ -17,9 +17,12 @@ fn env(dir: &std::path::Path) -> Environment {
 }
 
 /// `MDB_GET_MULTIPLE` on a key with a single item, reached by moving off a
-/// key with duplicates: the sub-cursor is still initialised for the other
-/// key. Rust used to fail with `MDB_CORRUPTED`; C returns the other key's
-/// duplicates (KNOWN_C_BUGS.md row 27). Nothing to fetch is the answer.
+/// key with duplicates. The sub-cursor is still initialised for the other
+/// key.
+///
+/// The answer is that there is nothing to fetch. A failure with
+/// `MDB_CORRUPTED` would be wrong. C returns the duplicates of the other
+/// key (KNOWN_C_BUGS.md row 27).
 #[test]
 fn get_multiple_on_a_single_item_after_a_key_with_duplicates() {
     let dir = common::tempdir();
@@ -91,16 +94,22 @@ fn get_multiple_on_a_single_item_after_a_key_with_duplicates() {
 }
 
 /// Cursor operations after a failed `MDB_SET` / `MDB_GET_BOTH` on a
-/// `MDB_DUPFIXED` database. A failed exact search leaves the cursor on the
-/// insertion point, which is past the end of its leaf page when the key
-/// would go after the page's last key. `MDB_PREV_MULTIPLE` then failed with
-/// `MDB_CORRUPTED` in Rust: it read the current key first, and C's
-/// `mdb_cursor_get` does not. C finds the sub-cursor uninitialised
-/// (`mdb_cursor_set` clears it) and returns `MDB_NOTFOUND`. The same probe
-/// runs the other operations whose dispatch does not start from the current
-/// key; every result and position must be C's, but for `MDB_NEXT_MULTIPLE`
-/// into the duplicates of a key the search left the cursor on, which C
-/// fetches from a stale record (`KNOWN_C_BUGS.md` row 59).
+/// `MDB_DUPFIXED` database.
+///
+/// A failed exact search leaves the cursor on the insertion point. That is
+/// past the end of its leaf page when the key would go after the last key
+/// of the page.
+///
+/// `MDB_PREV_MULTIPLE` must not read the current key first there, which
+/// would fail with `MDB_CORRUPTED`. C's `mdb_cursor_get` does not read it.
+/// C finds the sub-cursor uninitialised, because `mdb_cursor_set` clears
+/// it, and returns `MDB_NOTFOUND`.
+///
+/// The same probe runs the other operations whose dispatch does not start
+/// from the current key. Every result and position must be C's, with one
+/// exception: `MDB_NEXT_MULTIPLE` into the duplicates of a key that the
+/// search left the cursor on. C fetches those from a stale record
+/// (`KNOWN_C_BUGS.md` row 59).
 #[test]
 fn cursor_ops_after_a_failed_set_on_dupfixed() {
     let dir = common::tempdir();
@@ -109,8 +118,8 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
     let key = |i: u32| format!("k{i:05}").into_bytes();
     let mut txn = env.begin_rw_txn().unwrap();
     let db = txn.create_db(Some("f"), flags).unwrap();
-    // Even keys exist: some with a single item, most with a few
-    // duplicates, a few with several pages of them (a sub-DB).
+    // Even keys exist. Some have a single item, most have a few
+    // duplicates, and a few have several pages of them (a sub-DB).
     let mut pairs = Vec::new();
     for i in (0..800).step_by(2) {
         let n = match i {
@@ -126,9 +135,9 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
     }
     txn.commit().unwrap();
 
-    // Each case: reset the cursor with MDB_FIRST (which also clears a
-    // C_EOF that MDB_SET's shortcuts would keep, KNOWN_C_BUGS.md row 28), fail
-    // a search, then probe.
+    // Each case resets the cursor with MDB_FIRST, fails a search, then
+    // probes. MDB_FIRST also clears a C_EOF that the shortcuts of MDB_SET
+    // would keep (KNOWN_C_BUGS.md row 28).
     const PROBES: &[&str] = &[
         "prev_multiple",
         "get_multiple",
@@ -141,8 +150,9 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
     let hex = common::hex;
     let mut cases = Vec::new();
     for i in (1..801).step_by(2) {
-        // A missing key; a missing key with data; an existing key with a
-        // duplicate that sorts after all of its duplicates.
+        // The searches: a missing key, a missing key with data, and an
+        // existing key with a duplicate that sorts after all of its
+        // duplicates.
         cases.push(format!("set:{}", hex(&key(i))));
         cases.push(format!("get_both:{}:{}", hex(&key(i)), hex(&[0; 4])));
         cases.push(format!("get_both:{}:{}", hex(&key(i - 1)), hex(&[0xff; 4])));
@@ -166,10 +176,10 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
     for (op, line) in ops.iter().zip(&rust) {
         assert!(!line.contains(&corrupted), "{op}: {line}");
     }
-    // The case of the report: past the end of a leaf page (GET_CURRENT
-    // says MDB_NOTFOUND), MDB_PREV_MULTIPLE reports MDB_NOTFOUND.
-    // (Only for a missing key: on an existing key GET_CURRENT also fails
-    // when the sub-cursor is past its end.)
+    // The case of the report: past the end of a leaf page, where
+    // GET_CURRENT says MDB_NOTFOUND, MDB_PREV_MULTIPLE reports
+    // MDB_NOTFOUND. This holds only for a missing key. On an existing key
+    // GET_CURRENT also fails when the sub-cursor is past its end.
     let past_end = ops
         .chunks(3)
         .zip(rust.chunks(3))
@@ -182,7 +192,7 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
         "no case left the cursor past the end of a page"
     );
 
-    // The same through a write cursor (one dispatch for both).
+    // The same through a write cursor. Both use one dispatch.
     let mut wtxn = env.begin_rw_txn().unwrap();
     let wdb = wtxn.open_db(Some("f")).unwrap();
     let c = wtxn.open_cursor(wdb).unwrap();
@@ -217,11 +227,12 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
         // MDB_GET_MULTIPLE with nothing to fetch: C leaves `data` untouched,
         // Rust returns it empty (KNOWN_C_BUGS.md row 8).
         let cl = cl.replacen("get_multiple rc=0 d=- ", "get_multiple rc=0 d= ", 1);
-        // KNOWN_C_BUGS.md row 4: past the end of a leaf page C's
+        // KNOWN_C_BUGS.md row 4. Past the end of a leaf page C's
         // mdb_cursor_next reads the pointer slot NUMKEYS from the free
-        // space; a stale one naming an F_DUPDATA node makes MDB_NEXT_MULTIPLE
-        // "succeed" with the stale sub-cursor's duplicates while the cursor
-        // stays past the end. Rust has no item there, hence no duplicates.
+        // space. A stale one that names an F_DUPDATA node makes
+        // MDB_NEXT_MULTIPLE "succeed" with the duplicates of the stale
+        // sub-cursor, while the cursor stays past the end. Rust has no
+        // item there, hence no duplicates.
         if ops[i] == "next_multiple"
             && cl.starts_with("next_multiple rc=0 d=")
             && cl.ends_with("| cur rc=-30798 k=- d=-")
@@ -229,11 +240,11 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
             assert_eq!(rl, "next_multiple rc=-30798 d=- | cur rc=-30798 k=- d=-");
             continue;
         }
-        // KNOWN_C_BUGS.md row 59: a failed exact search left the cursor on
-        // a key with duplicates and the sub-cursor reset; C's
-        // MDB_NEXT_MULTIPLE fetches from the record its sub-cursor last had
-        // (MDB_FIRST's, the first key's sub-DB), Rust the key's own first
-        // page.
+        // KNOWN_C_BUGS.md row 59. A failed exact search left the cursor on
+        // a key with duplicates and the sub-cursor reset. C's
+        // MDB_NEXT_MULTIPLE fetches from the record that its sub-cursor
+        // last had. That is the record of MDB_FIRST, the sub-DB of the
+        // first key. Rust fetches the first page of the key itself.
         if cl != *rl && common::stale_dup_record(&ops[i], &rust[i - 1], rl, &pairs) {
             assert_eq!(c_lines[i - 1], rust[i - 1]);
             continue;
@@ -242,20 +253,26 @@ fn cursor_ops_after_a_failed_set_on_dupfixed() {
     }
 }
 
-/// `cursorops` takes its script on stdin: the test above passed it on the
-/// command line and failed on FreeBSD with `E2BIG` (`ARG_MAX` is 256 KiB
-/// there). This script is larger than the default `ARG_MAX` of Linux
-/// (2 MiB), macOS (1 MiB) and FreeBSD and than a Windows command line
-/// (32767 characters), and each op on a large record carries its value (as
-/// data, which `MDB_SET_RANGE` ignores) and is longer than Linux's limit for
-/// one argument (128 KiB), so passing it on the command line fails
-/// everywhere. C must run every op, as Rust does.
+/// `cursorops` takes its script on stdin. Passed on the command line, the
+/// script of the test above fails on FreeBSD with `E2BIG`: `ARG_MAX` is
+/// 256 KiB there.
+///
+/// This script cannot be passed on the command line anywhere:
+///
+/// * It is larger than the default `ARG_MAX` of Linux (2 MiB), macOS
+///   (1 MiB) and FreeBSD, and than a Windows command line (32767
+///   characters).
+/// * Each op on a large record carries its value and is longer than the
+///   limit of Linux for one argument (128 KiB). The value is passed as
+///   data, which `MDB_SET_RANGE` ignores.
+///
+/// C must run every op, as Rust does.
 #[test]
 fn cursorops_runs_a_script_larger_than_arg_max() {
     let dir = common::tempdir();
     let env = env(dir.path());
-    // Small records first, for the many short ops (every line prints the
-    // current record); then the large ones, for the long ops.
+    // Small records first, for the many short ops: every line prints the
+    // current record. Then the large ones, for the long ops.
     let small = |j: usize| format!("a{j:04}").into_bytes();
     let big = |i: usize| format!("big{i:03}").into_bytes();
     let value = |i: usize| vec![i as u8; 65_000];
@@ -311,7 +328,8 @@ fn c_program(name: &str, source: &str) -> Option<std::path::PathBuf> {
     let tools = common::c_tools()?;
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("write_review");
     std::fs::create_dir_all(&dir).unwrap();
-    // One binary per version of the source; built under a temporary name.
+    // One binary per version of the source. It is built under a temporary
+    // name.
     let hash = source.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     });
@@ -452,10 +470,12 @@ fn item(k: &str, d: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((k.as_bytes().to_vec(), d.as_bytes().to_vec()))
 }
 
-/// After a delete earlier on its leaf page, a cursor on a key with
-/// duplicates returned its current item again on `MDB_NEXT`: C's
-/// `mdb_cursor_del0` marks the sub-cursor of every cursor at or after the
-/// deleted node `C_DEL` (KNOWN_C_BUGS.md row 29).
+/// `MDB_NEXT` on a cursor on a key with duplicates, after a delete earlier
+/// on its leaf page. The cursor moves to its next item.
+///
+/// In C it returns its current item again: `mdb_cursor_del0` marks the
+/// sub-cursor of every cursor at or after the deleted node `C_DEL`
+/// (KNOWN_C_BUGS.md row 29).
 #[test]
 fn next_after_a_delete_before_the_cursor() {
     let dir = common::tempdir();
@@ -483,10 +503,13 @@ fn next_after_a_delete_before_the_cursor() {
     }
 }
 
-/// A sub-cursor marked `C_DEL` by a delete that moved its cursor onto a key
-/// without duplicates: when another cursor gives that key a second item,
-/// C's `mdb_xcursor_init2` only adds `C_INITIALIZED`, and the cursor's
-/// next `MDB_NEXT` returned its item again (KNOWN_C_BUGS.md row 29).
+/// `MDB_NEXT` on a cursor whose sub-cursor a delete marked `C_DEL`, when
+/// the delete moved the cursor onto a key without duplicates and another
+/// cursor then gave that key a second item. The cursor moves to that
+/// item.
+///
+/// In C it returns its item again: `mdb_xcursor_init2` only adds
+/// `C_INITIALIZED` (KNOWN_C_BUGS.md row 29).
 #[test]
 fn next_after_another_cursor_adds_a_duplicate() {
     let dir = common::tempdir();
@@ -508,10 +531,12 @@ fn next_after_another_cursor_adds_a_duplicate() {
     }
 }
 
-/// `MDB_LAST` leaves `C_EOF` set; C's `mdb_cursor_next` then returns
-/// `MDB_NOTFOUND` without looking, even after items were added after the
-/// cursor (KNOWN_C_BUGS.md row 28): a duplicate of the last key, or a key
-/// that `MDB_APPEND` put alone on a new page.
+/// `MDB_NEXT` after `MDB_LAST` sees items that were added after the
+/// cursor. Such an item is a duplicate of the last key, or a key that
+/// `MDB_APPEND` put alone on a new page.
+///
+/// `MDB_LAST` leaves `C_EOF` set. C's `mdb_cursor_next` then returns
+/// `MDB_NOTFOUND` without looking (KNOWN_C_BUGS.md row 28).
 #[test]
 fn next_after_last_sees_items_added_after_it() {
     let dir = common::tempdir();
@@ -531,8 +556,8 @@ fn next_after_last_sees_items_added_after_it() {
         assert_eq!(out.trim(), "next rc=-30798", "C");
     }
 
-    // Without duplicates: two values fill a page, a third one appended
-    // goes alone to a new page.
+    // Without duplicates: two values fill a page, and a third one that is
+    // appended goes alone to a new page.
     let plain = txn.create_db(Some("p"), DatabaseFlags::CREATE).unwrap();
     let v = vec![7u8; env.page_size() / 2 - 100];
     txn.put(plain, b"k1", &v, WriteFlags::empty()).unwrap();
@@ -543,7 +568,8 @@ fn next_after_last_sees_items_added_after_it() {
     assert_eq!(txn.stat(plain).unwrap().leaf_pages, 2);
     assert_eq!(get(&mut txn, p, CursorOp::Next).unwrap().0, b"k3");
 
-    // MDB_GET_MULTIPLE on the last duplicate after MDB_LAST (C: nothing).
+    // MDB_GET_MULTIPLE on the last duplicate after MDB_LAST. C fetches
+    // nothing.
     let f = txn
         .create_db(
             Some("f"),
@@ -589,12 +615,15 @@ fn next_after_last_sees_items_added_after_it() {
     assert!(last.starts_with("g rc=-30798 "), "C: {last}");
 }
 
-/// A cursor that hit the end (`C_EOF`), then wrote a new first key (C's
-/// `mdb_cursor_set` leaves `C_EOF` when the key is before the page's first
-/// one) and deleted it: `mdb_cursor_del0` skipped setting up the
-/// sub-cursor for the key with duplicates the cursor moved onto, because
-/// of the stale `C_EOF`, so `MDB_GET_CURRENT` failed with `EINVAL`
-/// (KNOWN_C_BUGS.md row 28; found by the model test, seed 28).
+/// A cursor that hit the end (`C_EOF`), then wrote a new first key and
+/// deleted it. The delete moves it onto a key with duplicates, and
+/// `MDB_GET_CURRENT` returns the first of them.
+///
+/// C's `mdb_cursor_set` leaves `C_EOF` when the key is before the first
+/// one of the page. Because of the stale `C_EOF`, `mdb_cursor_del0` skips
+/// setting up the sub-cursor for the key that the cursor moved onto. So
+/// `MDB_GET_CURRENT` fails with `EINVAL` in C (KNOWN_C_BUGS.md row 28).
+/// The model test found this, with seed 28.
 #[test]
 fn delete_by_a_cursor_with_a_stale_eof() {
     let dir = common::tempdir();
@@ -620,8 +649,8 @@ fn delete_by_a_cursor_with_a_stale_eof() {
 }
 
 /// A put that fails part-way on a corrupt page leaves the transaction
-/// unusable: commit fails with `MDB_BAD_TXN` instead of writing a
-/// half-changed tree (C's `MDB_TXN_ERROR`).
+/// unusable. Commit fails with `MDB_BAD_TXN` instead of writing a
+/// half-changed tree. This is C's `MDB_TXN_ERROR`.
 #[test]
 fn a_write_that_hits_a_corrupt_page_cannot_be_committed() {
     let dir = common::tempdir();
@@ -636,7 +665,8 @@ fn a_write_that_hits_a_corrupt_page_cannot_be_committed() {
         }
         txn.commit().unwrap();
     }
-    // The main DB's only page is page 2: point its first node outside it.
+    // The only page of the main DB is page 2. Point its first node outside
+    // it.
     {
         use std::io::{Seek, SeekFrom, Write};
         let mut f = std::fs::OpenOptions::new()
@@ -674,8 +704,9 @@ fn panicky_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
 }
 
 /// A user comparator that panics part-way through a put, delete or drop
-/// (the panic caught with `catch_unwind`) leaves the transaction failed:
-/// commit returns `MDB_BAD_TXN` and nothing changes on disk.
+/// leaves the transaction failed. The panic is caught with
+/// `catch_unwind`. Commit returns `MDB_BAD_TXN` and nothing changes on
+/// disk.
 #[test]
 fn a_panicking_comparator_fails_the_transaction() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -691,7 +722,7 @@ fn a_panicking_comparator_fails_the_transaction() {
             .unwrap();
     }
     txn.commit().unwrap();
-    // (Handles closed by drop_db stay closed after the abort, as in C.)
+    // Handles closed by drop_db stay closed after the abort, as in C.
     let contents = |env: &Environment| {
         let txn = env.begin_ro_txn().unwrap();
         common::walk_forward(&txn, txn.open_db(Some("t")).unwrap())
@@ -699,9 +730,9 @@ fn a_panicking_comparator_fails_the_transaction() {
     let before = contents(&env);
     let mut panics = 0;
     for op in 0..3 {
-        // The n-th comparison panics: the first ones happen before
-        // anything changes, later ones in the middle (a put of a second
-        // item converts the key's single item into duplicates first).
+        // The n-th comparison panics. The first ones happen before
+        // anything changes, later ones in the middle. A put of a second
+        // item first converts the single item of the key into duplicates.
         for n in 1..=4 {
             let mut txn = env.begin_rw_txn().unwrap();
             let db = txn.open_db(Some("t")).unwrap();
@@ -735,9 +766,10 @@ fn a_panicking_comparator_fails_the_transaction() {
     assert!(panics >= 2, "{panics} panics");
 }
 
-/// `MDB_MULTIPLE` with an item equal to the key's only item (stored
-/// without a sub-page): C stops there, so the later items are never
-/// written and the count tells the caller none were (KNOWN_C_BUGS.md row 30).
+/// `MDB_MULTIPLE` with an item equal to the only item of the key, which is
+/// stored without a sub-page. C stops there. So the later items are never
+/// written, and the count tells the caller that none were
+/// (KNOWN_C_BUGS.md row 30).
 #[test]
 fn put_multiple_does_not_stop_at_an_existing_single_item() {
     let dir = common::tempdir();
@@ -777,9 +809,9 @@ fn errno<T>(r: rlmdb::Result<T>) -> Option<i32> {
     r.err().map(|e| e.to_err_code())
 }
 
-/// `id` names no cursor of `txn`: every operation of the handle API on it
-/// fails with `EINVAL`, `close_cursor` does nothing, and the main DB is
-/// unchanged.
+/// Checks that `id` names no cursor of `txn`. Every operation of the
+/// handle API on it fails with `EINVAL`, `close_cursor` does nothing, and
+/// the main DB is unchanged.
 fn assert_refused(txn: &mut rlmdb::RwTxn<'_>, id: rlmdb::CursorId, what: &str) {
     let before = main_items(txn);
     let none = WriteFlags::empty();
@@ -808,12 +840,14 @@ fn assert_refused(txn: &mut rlmdb::RwTxn<'_>, id: rlmdb::CursorId, what: &str) {
     assert_eq!(main_items(txn), before, "{what}: data changed");
 }
 
-/// A `CursorId` named a slot of the transaction's cursor arena and the
-/// slot's generation only, and every arena numbers both from 0: the first
-/// cursor of a write transaction of another environment had the same id
-/// as the first one here, and `cursor_put` with it wrote into this
-/// environment's database (found by an external review). Ids name their
-/// arena now, which no other transaction shares.
+/// A `CursorId` names its arena, which no other transaction shares.
+///
+/// An id that named only a slot of the cursor arena of the transaction and
+/// the generation of the slot would not be enough, because every arena
+/// numbers both from 0. The first cursor of a write transaction of another
+/// environment would have the same id as the first one here, and
+/// `cursor_put` with it would write into the database of this
+/// environment. An external review found this.
 #[test]
 fn cursor_ids_of_another_environment_are_refused() {
     let (dir_a, dir_b) = (common::tempdir(), common::tempdir());
@@ -845,12 +879,17 @@ fn cursor_ids_of_another_environment_are_refused() {
     assert!(std::mem::size_of::<rlmdb::CursorId>() <= 16);
 }
 
-/// An id of an ended transaction: the environment keeps the cursor arena
-/// for the next write transaction, and replaces it by a new one, whose
-/// generations start at 0 again, when it grew past 16 slots. So the first
-/// id of a transaction with 17 cursors was the id of the first cursor of
-/// the next one (found by an external review). Also an id of a nested
-/// transaction that ended, in its parent.
+/// An id of an ended transaction names no cursor of the next one.
+///
+/// The environment keeps the cursor arena for the next write transaction.
+/// When the arena grew past 16 slots, it is replaced by a new one, whose
+/// generations start at 0 again. With ids that named a slot and a
+/// generation only, the first id of a transaction with 17 cursors would be
+/// the id of the first cursor of the next one. An external review found
+/// this.
+///
+/// The test also covers an id of a nested transaction that ended, used in
+/// its parent.
 #[test]
 fn cursor_ids_of_an_ended_transaction_are_refused() {
     let dir = common::tempdir();
@@ -866,8 +905,8 @@ fn cursor_ids_of_an_ended_transaction_are_refused() {
         } else {
             txn.abort();
         }
-        // The new cursor first: a put's temporary cursor would take (and
-        // free) the first slot before it.
+        // The new cursor first. Otherwise the temporary cursor of a put
+        // would take the first slot before it, and free it.
         let mut txn = env.begin_rw_txn().unwrap();
         let c = txn.open_cursor(Dbi::MAIN).unwrap();
         assert!(!old.contains(&c), "{what}");
@@ -876,8 +915,8 @@ fn cursor_ids_of_an_ended_transaction_are_refused() {
         assert_refused(&mut txn, old[0], &what);
         assert_eq!(get(&mut txn, c, CursorOp::First), item("k", &what));
 
-        // A nested transaction's own cursor ends with it; the parent's
-        // works through it.
+        // The own cursor of a nested transaction ends with it. The cursor
+        // of the parent works through it.
         let mut child = txn.begin_nested_txn().unwrap();
         let own = child.open_cursor(Dbi::MAIN).unwrap();
         assert_eq!(get(&mut child, own, CursorOp::Last), item("k", &what));

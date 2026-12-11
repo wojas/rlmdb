@@ -3,59 +3,69 @@
  *
  *   writeops <env> <dbname|-> <dbflags> <ncursors> [<mapsize> [<pagesize>]] < script
  *
- * (one op per line on stdin).
- * Creates/opens the environment (MDB_NOSYNC, 64 MiB map unless <mapsize>
- * is given; <pagesize>, if not 0, with mdb_env_set_pagesize, which only
- * LMDB 1.0 has: built against 0.9 a page size is an error), begins a write txn, opens (creating) the database with
- * <dbflags> (decimal) and opens <ncursors> cursors on it. Then performs
- * each op and prints one line:
+ * The script has one op per line on stdin.
  *
- *   <op> rc=<rc> | c0 rc=<rc> k=<hex> d=<hex> n=<count> | c1 ...
+ * The program does this:
  *
- * where each cN part is an MDB_GET_CURRENT (and, if that succeeded on a
- * DUPSORT database, mdb_cursor_count) on cursor N right after the op.
- * Cursors are numbered across nesting levels: in a transaction at depth d,
- * 0..ncursors-1 are its own, the next <ncursors> its parent's (used through
- * the child, as C allows), and so on up to the top-level transaction's.
+ * 1. It creates or opens the environment with MDB_NOSYNC. The map is
+ *    64 MiB unless <mapsize> is given. A <pagesize> other than 0 is set
+ *    with mdb_env_set_pagesize, which only LMDB 1.0 has. Built against
+ *    0.9, a page size is an error.
+ * 2. It begins a write txn.
+ * 3. It opens the database with <dbflags> (decimal), creating it.
+ * 4. It opens <ncursors> cursors on it.
+ * 5. It performs each op and prints one line:
+ *
+ *      <op> rc=<rc> | c0 rc=<rc> k=<hex> d=<hex> n=<count> | c1 ...
+ *
+ * Each cN part is an MDB_GET_CURRENT on cursor N right after the op. If
+ * that succeeded on a DUPSORT database, it also holds mdb_cursor_count.
+ *
+ * Cursors are numbered across nesting levels. In a transaction at depth
+ * d, 0..ncursors-1 are its own. The next <ncursors> are those of its
+ * parent, which are used through the child, as C allows. And so on up to
+ * those of the top-level transaction.
+ *
  * Ops ("<k>"/"<d>" are hex, flags decimal):
  *
  *   p:<k>:<d>:<flags>        mdb_put
  *   cp:<n>:<k>:<d>:<flags>   mdb_cursor_put on cursor n
  *   d:<k>[:<d>]              mdb_del
  *   cd:<n>:<flags>           mdb_cursor_del on cursor n
- *   cr:<n>:<k>:<d>           mdb_cursor_del on cursor n, then (if that
- *                            succeeded) mdb_cursor_put of k/d with flags 0
- *                            on it: what rlmdb's MDB_CURRENT does where C's
- *                            in-place replacement goes wrong (the Rust side
- *                            of the harness runs it as one MDB_CURRENT put)
+ *   cr:<n>:<k>:<d>           mdb_cursor_del on cursor n. If that succeeded,
+ *                            then mdb_cursor_put of k/d with flags 0 on it.
+ *                            This is what rlmdb's MDB_CURRENT does where
+ *                            the in-place replacement of C goes wrong. The
+ *                            Rust side of the harness runs it as one
+ *                            MDB_CURRENT put.
  *   cw:<n>:<k>:<w>:<d>       mdb_cursor_put of k/d with MDB_CURRENT on cursor
- *                            n, k being its current key; <w> is ignored: the
- *                            Rust side of the harness puts with key w, which
- *                            rlmdb's MDB_CURRENT replaces by the cursor's
- *                            (KNOWN_C_BUGS.md row 58; C writes w where it
- *                            rewrites the node)
+ *                            n. k is its current key, and <w> is ignored.
+ *                            The Rust side of the harness puts with key w,
+ *                            which rlmdb's MDB_CURRENT replaces by the key
+ *                            of the cursor (KNOWN_C_BUGS.md row 58). C
+ *                            writes w where it rewrites the node.
  *   g:<n>:<opnum>[:<k>[:<d>]] mdb_cursor_get on cursor n (MDB_cursor_op number)
  *   nb                       begin a nested txn of the current one and open
- *                            <ncursors> cursors in it (they become current)
- *   nc / na                  close the current txn's cursors and commit /
- *                            abort it (nested txns only); its parent's
- *                            cursors become current again
- *   dr:<del>                 mdb_drop(txn, dbi, del); with del=1 (top-level
+ *                            <ncursors> cursors in it. They become current.
+ *   nc / na                  close the cursors of the current txn and commit
+ *                            / abort it (nested txns only). The cursors of
+ *                            its parent become current again.
+ *   dr:<del>                 mdb_drop(txn, dbi, del). With del=1 (top-level
  *                            txn only) the cursors are closed first, and the
- *                            DB is created again and the cursors reopened
+ *                            DB is created again and the cursors reopened.
  *   b:<n>:<seed>:<len>       n mdb_puts of 8-byte keys and <len>-byte values
- *                            from a SplitMix64 stream (see bulk_put); rc is
- *                            the first failure
+ *                            from a SplitMix64 stream (see bulk_put). rc is
+ *                            the first failure.
  *
  * Ops that end the top-level transaction (depth 0 only) and begin the
- * next one, with the database and <ncursors> cursors opened again; rc is
+ * next one, with the database and <ncursors> cursors opened again. rc is
  * the first failure:
  *
  *   tc                       mdb_txn_commit
  *   tp                       mdb_txn_prepare, a copy of the data file to
- *                            prepared.mdb next to it, mdb_txn_commit; built
- *                            against LMDB 0.9 (no two-phase commit): a
- *                            plain commit, no copy
+ *                            prepared.mdb next to it, mdb_txn_commit. Built
+ *                            against LMDB 0.9, which has no two-phase
+ *                            commit, it is a plain commit without a copy.
  *   ta                       mdb_txn_prepare, then mdb_txn_abort (LMDB 1.0)
  *   rb:<delta>               mdb_txn_commit, then mdb_env_rollback of the
  *                            committed txnid plus <delta> (LMDB 1.0)
@@ -84,8 +94,8 @@ static uint64_t splitmix64(uint64_t *state)
 	return z ^ (z >> 31);
 }
 
-/* Bulk puts: key = the next SplitMix64 word (8 bytes, little-endian),
- * value = <len> bytes of further words. */
+/* Bulk puts. Each key is the next SplitMix64 word (8 bytes,
+ * little-endian). Each value is <len> bytes of further words. */
 static int bulk_put(MDB_txn *txn, MDB_dbi dbi, unsigned long n, uint64_t seed, size_t len)
 {
 	static unsigned char vbuf[1 << 20];
@@ -156,9 +166,9 @@ static int copy_data_file(const char *env)
 	return rc;
 }
 
-/* Ends the top-level transaction txn as the op <op> ("tc", "tp", "ta",
- * "rb" with <delta>) asks, <path> being the environment; returns the
- * first failure, or -1 for an op this library cannot do. */
+/* Ends the top-level transaction txn as the op <op> asks: "tc", "tp",
+ * "ta", or "rb" with <delta>. <path> is the environment. Returns the
+ * first failure, or -1 for an op that this library cannot do. */
 static int end_top(MDB_env *env, MDB_txn *txn, const char *op, long long delta,
 	const char *path)
 {
@@ -236,9 +246,9 @@ static int hexval(char c)
 	return -1;
 }
 
-/* Decodes hex digit pairs up to the first non-hex character. (Not with
- * sscanf: glibc's scans the rest of the string on every call, which makes
- * decoding a value of a few hundred KiB take minutes.) */
+/* Decodes hex digit pairs up to the first non-hex character. It does not
+ * use sscanf. That of glibc scans the rest of the string on every call,
+ * which makes decoding a value of a few hundred KiB take minutes. */
 static size_t unhex(const char *s, unsigned char *out)
 {
 	size_t n = 0;

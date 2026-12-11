@@ -1,7 +1,12 @@
-//! The core API additions of stage 3 (C2) that the C API, tools and
-//! interop crates build on: byte-string DB names, comparators set through a
-//! transaction, cursor state queries, `Info::map_address`,
-//! `Environment::has_lock_file`, read-only and `NO_LOCK` environments.
+//! The parts of the core API that the C API, the tools and the interop
+//! crates build on (stage 3, C2):
+//!
+//! * byte-string DB names,
+//! * comparators set through a transaction,
+//! * cursor state queries,
+//! * `Info::map_address`,
+//! * `Environment::has_lock_file`,
+//! * read-only and `NO_LOCK` environments.
 
 mod common;
 
@@ -81,11 +86,13 @@ fn fold(a: &[u8], b: &[u8]) -> Ordering {
     lower(a).cmp(&lower(b))
 }
 
-/// A read cursor opened before `set_compare` / `set_dupsort` searches with
-/// the new key order and the new order of a key's single data item, as
-/// C's, which reaches both through the handle; for a key's duplicates it
-/// keeps the order it was opened with, as C's sub-cursor does
-/// (`mdb_xcursor_init0`). Both formats.
+/// A read cursor that was opened before `set_compare` / `set_dupsort`
+/// searches with the new key order, and with the new order of the single
+/// data item of a key. C's cursor does the same, because it reaches both
+/// through the handle.
+///
+/// For the duplicates of a key the cursor keeps the order it was opened
+/// with, as C's sub-cursor does (`mdb_xcursor_init0`). Both formats.
 #[test]
 fn comparators_set_after_a_read_cursor_opened() {
     for format in [Format::V09, Format::V10] {
@@ -139,9 +146,10 @@ fn comparators_set_after_a_read_cursor_opened() {
         assert_eq!(dc.get_both(b"single", b"a").unwrap().unwrap().1, b"A");
         assert_eq!(dc.get_both_range(b"one", b"D").unwrap(), None);
         assert_eq!(dc.get_both_range(b"one", b"B").unwrap().unwrap().1, b"c");
-        // A key's duplicates are searched in the order the cursor was
-        // opened with (the default), which they are not stored in (C:
-        // MDB_NOTFOUND too); a new cursor uses the new order.
+        // The duplicates of a key are searched in the order that the
+        // cursor was opened with, the default. They are not stored in
+        // that order, so the search fails. C returns MDB_NOTFOUND too. A
+        // new cursor uses the new order.
         txn.set_dupsort(dups, Some(reverse)).unwrap();
         assert_eq!(dc.get_both(b"many", b"b").unwrap(), None);
         let mut dc = txn.cursor(dups).unwrap();
@@ -224,7 +232,7 @@ fn info_and_lock_files() {
         let txn = env.begin_ro_txn().unwrap();
         assert_eq!(txn.get(Dbi::MAIN, b"a").unwrap(), Some(&b"b"[..]));
     }
-    // NO_LOCK: no lock file is created or used; reads and writes work.
+    // NO_LOCK: no lock file is created or used. Reads and writes work.
     let dir2 = common::tempdir();
     {
         let env = open(
@@ -254,8 +262,9 @@ fn close_db_while_a_write_txn_changed_the_db() {
     let db = env.create_db(Some("x"), DatabaseFlags::CREATE).unwrap();
     let mut txn = env.begin_rw_txn().unwrap();
     txn.put(db, b"k", b"v", WriteFlags::empty()).unwrap();
-    // As in C: closing the handle of a database a live write transaction
-    // modified makes its commit fail (MDB_BAD_DBI), and nothing changes.
+    // As in C: closing the handle of a database that a live write
+    // transaction modified makes its commit fail (MDB_BAD_DBI), and
+    // nothing changes.
     env.close_db(db);
     let e = txn.commit().unwrap_err();
     assert_eq!(e.to_err_code(), rlmdb::MdbError::BadDbi.to_err_code());

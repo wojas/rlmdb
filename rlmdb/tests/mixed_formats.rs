@@ -1,10 +1,16 @@
-//! Both data-file formats in one process (`DUAL_FORMAT.md` §4.5): an LMDB
-//! 0.9 and an LMDB 1.0 environment (of another page size) open at the same
-//! time, written by a thread each while other threads read both and one
-//! holds a snapshot of each. Nothing may leak from one environment into the
-//! other: each keeps its format, page size, key size limit and lock-file
-//! version, its readers see consistent snapshots, and its contents are what
-//! its writer committed, also after reopening without a format request.
+//! Both data-file formats in one process (`DUAL_FORMAT.md` §4.5).
+//!
+//! An LMDB 0.9 environment and an LMDB 1.0 environment of another page
+//! size are open at the same time. A thread writes each, while other
+//! threads read both and one holds a snapshot of each.
+//!
+//! Nothing may leak from one environment into the other:
+//!
+//! * Each keeps its format, page size, key size limit and lock-file
+//!   version.
+//! * Its readers see consistent snapshots.
+//! * Its contents are what its writer committed, also after it is
+//!   reopened without a format request.
 //!
 //! The same with C peers on each environment from other processes is
 //! `interop/tests/mixed_formats.rs` (`rpeer formats-loop`).
@@ -49,9 +55,9 @@ fn value(i: u32, len: usize) -> Vec<u8> {
     v
 }
 
-/// One transaction's writes to `txn` and `m`: a put (every 17th an
-/// overflow value of two pages and more), a delete, a duplicate, and the
-/// `#count` and `#txn` counters.
+/// The writes of one transaction to `txn` and `m`: a put, a delete, a
+/// duplicate, and the `#count` and `#txn` counters. Every 17th put is an
+/// overflow value of two pages and more.
 fn ops(txn: &mut RwTxn<'_>, m: &mut Model, i: u32, page_size: usize) {
     let data = txn.create_db(Some("data"), DatabaseFlags::CREATE).unwrap();
     let dups = txn
@@ -84,15 +90,15 @@ fn ops(txn: &mut RwTxn<'_>, m: &mut Model, i: u32, page_size: usize) {
         WriteFlags::empty(),
     )
     .unwrap();
-    // A nested transaction's writes count as its parent's.
+    // The writes of a nested transaction count as those of its parent.
     let t = (i % 1_000_000).to_string();
     txn.put(main, b"#txn", t.as_bytes(), WriteFlags::empty())
         .unwrap();
 }
 
-/// The writer of one environment holding `model`: [`TXNS`] transactions,
-/// every 9th aborted, every 5th with a nested transaction on top
-/// (committed or aborted). Returns what the environment holds then.
+/// The writer of one environment that holds `model`. It runs [`TXNS`]
+/// transactions. Every 9th is aborted. Every 5th has a nested transaction
+/// on top, committed or aborted. Returns what the environment holds then.
 fn writer(env: &Environment, mut model: Model) -> Model {
     for i in 1..=TXNS {
         let mut next = model.clone();
@@ -126,8 +132,9 @@ fn counter(txn: &RoTxn<'_>, name: &[u8]) -> u64 {
         .map_or(0, |v| std::str::from_utf8(v).unwrap().parse().unwrap())
 }
 
-/// One snapshot of `env`: `#count` equals the keys of `data`, every value
-/// names a transaction no later than `#txn`; returns `#txn`.
+/// Checks one snapshot of `env`: `#count` equals the number of keys of
+/// `data`, and every value names a transaction no later than `#txn`.
+/// Returns `#txn`.
 fn check_snapshot(env: &Environment) -> u64 {
     let txn = env.begin_ro_txn().unwrap();
     let last = counter(&txn, b"#txn");
@@ -180,9 +187,9 @@ fn open(dir: &Path, format: Option<Format>, page_size: Option<usize>) -> Environ
     b.open(dir).unwrap()
 }
 
-/// `mti_magic` and `mti_format` of a lock file (read only once no
-/// environment of this process has it open: closing another descriptor of
-/// the file would drop this process's locks on it).
+/// `mti_magic` and `mti_format` of a lock file. It is read only once no
+/// environment of this process has the file open. Closing another
+/// descriptor of the file would drop the locks of this process on it.
 fn lock_header(dir: &Path) -> (u32, u32) {
     let b = std::fs::read(dir.join("lock.mdb")).unwrap();
     let word = |o: usize| u32::from_ne_bytes(b[o..o + 4].try_into().unwrap());
@@ -265,8 +272,8 @@ fn both_formats_in_one_process() {
         assert_eq!(&read_model(env), m, "{:?}", env.format());
     }
 
-    // Compacting copies keep the format. (Copy targets: on the disk,
-    // `O_DIRECT`, see `common::disk_tempdir`.)
+    // Compacting copies keep the format. The copy targets are on the disk
+    // because of `O_DIRECT`, see `common::disk_tempdir`.
     let copies = [common::disk_tempdir(), common::disk_tempdir()];
     for (env, dir) in envs.iter().zip(&copies) {
         env.copy_to_path(dir.path(), true).unwrap();
@@ -289,7 +296,7 @@ fn both_formats_in_one_process() {
         .chain([(&copies[0], Format::V09), (&copies[1], Format::V10)])
         .zip(models.iter().chain(&models))
     {
-        // Reopened without a format request: the file decides.
+        // Reopened without a format request, so the file decides.
         let env = open(dir.path(), None, None);
         assert_eq!(env.format(), format);
         assert_eq!(env.page_size() == 1024, format == Format::V10);

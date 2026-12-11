@@ -1,23 +1,40 @@
-//! The opt-in feature `split-freelist` ([`Feature::SplitFreelist`]): a
-//! write transaction that frees more pages than one page of free-list
-//! record holds saves them in several records of at most one page each,
-//! under the keys `T .. T + n - 1` from its own txnid `T`, and writes its
-//! snapshot into both meta pages, under `P = T + (n & !1)` and `P + 1`;
-//! [`PreparedTxn::id`](rlmdb::PreparedTxn::id) is `P + 1`, the ID the
-//! commit publishes (`docs/split-freelist-details.md`).
+//! The opt-in feature `split-freelist` ([`Feature::SplitFreelist`]).
 //!
-//! Checked here, in both formats and at small 1.0 page sizes: the records
-//! (keys, sizes, order of the pages), the IDs a transaction reports and
-//! publishes, the two meta pages, that every page is used once (in a tree
-//! or in one free record), that a reader of an older snapshot keeps its
-//! pages, that the next writer reuses the freed pages sooner than without
-//! the feature, that the previous snapshot stays intact when a later writer
-//! writes pages and aborts, that a split commit cannot be rolled back, a
-//! pair a dying process left half written, failed meta writes, `NO_LOCK`
-//! (with a stale reader in another process's footsteps), and that nothing
-//! changes with the feature off or where one record suffices. The feature is rlmdb's own, so there is no C oracle;
-//! the format is C's (a free DB of txnid keys and page lists, two meta
-//! pages with consecutive txnids).
+//! # What the feature does
+//!
+//! A write transaction may free more pages than one page of free-list
+//! record holds. With the feature it saves them in several records of at
+//! most one page each. The records get the keys `T .. T + n - 1`, counted
+//! from the txnid `T` of the transaction.
+//!
+//! The transaction writes its snapshot into both meta pages, under
+//! `P = T + (n & !1)` and `P + 1`.
+//! [`PreparedTxn::id`](rlmdb::PreparedTxn::id) is `P + 1`, the ID that the
+//! commit publishes. See `docs/split-freelist-details.md`.
+//!
+//! # What is checked
+//!
+//! In both formats and at small 1.0 page sizes:
+//!
+//! * the records: keys, sizes, order of the pages,
+//! * the IDs that a transaction reports and publishes,
+//! * the two meta pages,
+//! * that every page is used once, in a tree or in one free record,
+//! * that a reader of an older snapshot keeps its pages,
+//! * that the next writer reuses the freed pages sooner than without the
+//!   feature,
+//! * that the previous snapshot stays intact when a later writer writes
+//!   pages and aborts,
+//! * that a split commit cannot be rolled back,
+//! * a pair that a dying process left half written,
+//! * failed meta writes,
+//! * `NO_LOCK`, with a stale reader in the footsteps of another process,
+//! * that nothing changes with the feature off or where one record
+//!   suffices.
+//!
+//! The feature is rlmdb's own, so there is no C oracle. The format is C's:
+//! a free DB of txnid keys and page lists, and two meta pages with
+//! consecutive txnids.
 
 mod common;
 
@@ -31,8 +48,8 @@ use rlmdb::{
     WriteFlags,
 };
 
-/// The formats and 1.0 page sizes the tests run in (0.9: the OS page
-/// size).
+/// The formats and 1.0 page sizes that the tests run in. 0.9 runs at the
+/// OS page size.
 fn layouts() -> Vec<(Format, Option<usize>)> {
     vec![
         (Format::V09, None),
@@ -42,8 +59,8 @@ fn layouts() -> Vec<(Format, Option<usize>)> {
     ]
 }
 
-/// A builder for an environment of `format` (pages of `psize` bytes for
-/// 1.0) with the feature on or off.
+/// A builder for an environment of `format` with the feature on or off.
+/// For 1.0 the pages have `psize` bytes.
 fn builder(format: Format, psize: Option<usize>, split: bool) -> EnvironmentBuilder {
     let mut b = Environment::builder();
     b.format(format)
@@ -84,7 +101,7 @@ fn big(env: &Environment) -> usize {
     3 * env.page_size()
 }
 
-/// Stores `count` big values (round `round`) from key `from` on and
+/// Stores `count` big values of round `round`, from key `from` on, and
 /// commits.
 fn fill(env: &Environment, from: u32, count: u32, round: u8) {
     let len = big(env);
@@ -124,13 +141,17 @@ fn free_records(env: &Environment) -> BTreeMap<u64, Vec<u64>> {
     out
 }
 
-/// Every page of the newest snapshot is used once: a meta page, a page of
-/// the main or the free DB, or in exactly one free record (C's
-/// `check-freelist` in spirit, for an environment with the main DB only).
-/// A count check: the free records' pages are distinct and in range, and
-/// together with the trees' page counts cover the file exactly. The
-/// crate's own page audit, which walks the trees, runs in the unit test
-/// `split_free_pages_audit`.
+/// Checks that every page of the newest snapshot is used once: as a meta
+/// page, as a page of the main or the free DB, or in exactly one free
+/// record. This is C's `check-freelist` in spirit, for an environment with
+/// the main DB only.
+///
+/// It is a count check. The pages of the free records are distinct and in
+/// range. Together with the page counts of the trees they cover the file
+/// exactly.
+///
+/// The page audit of the crate, which walks the trees, runs in the unit
+/// test `split_free_pages_audit`.
 fn check_pages(env: &Environment) {
     let txn = env.begin_ro_txn().unwrap();
     let last = env.info().unwrap().last_pgno as u64;
@@ -173,7 +194,7 @@ fn metas(env: &Environment, dir: &Path) -> [Meta; 2] {
 }
 
 /// The txnid stamped on page `pgno` of the data file of a 1.0 environment
-/// in `dir` (`mp_txnid`, at offset 8 of the page header).
+/// in `dir`. That is `mp_txnid`, at offset 8 of the page header.
 fn page_stamp(dir: &Path, ps: usize, pgno: u64) -> u64 {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(dir.join("data.mdb")).unwrap();
@@ -191,9 +212,9 @@ fn meta_header(env: &Environment) -> usize {
     }
 }
 
-/// After a split commit that began as `t` and published `f`: meta page
-/// `f & 1` holds `f`, the other `f - 1`, both the same snapshot; `f - 1`
-/// has `t`'s parity.
+/// Checks the meta pages after a split commit that began as `t` and
+/// published `f`. Meta page `f & 1` holds `f` and the other holds `f - 1`.
+/// Both hold the same snapshot. `f - 1` has the parity of `t`.
 fn check_pair(env: &Environment, dir: &Path, t: u64, f: u64) {
     let m = metas(env, dir);
     let (second, first) = (m[(f & 1) as usize], m[((f - 1) & 1) as usize]);
@@ -204,7 +225,7 @@ fn check_pair(env: &Environment, dir: &Path, t: u64, f: u64) {
     assert_eq!(first.map_size, second.map_size);
     assert_eq!(env.info().unwrap().last_txnid as u64, f);
     if env.format() == Format::V10 {
-        // The pages carry the first txnid: a writer under PREV_SNAPSHOT
+        // The pages carry the first txnid. A writer under PREV_SNAPSHOT
         // begins as `f` and must not take them for its own.
         let free_root = first.dbs[0].root;
         assert_eq!(page_stamp(dir, env.page_size(), free_root), f - 1);
@@ -222,9 +243,9 @@ fn cant_rollback(env: &Environment, txnid: u64) {
     );
 }
 
-/// Deletes values `from .. from + count` and prepares; returns the ID the
-/// transaction had while open and the prepared transaction's ID, after
-/// committing.
+/// Deletes values `from .. from + count`, prepares and commits. Returns
+/// the ID that the transaction had while open and the ID of the prepared
+/// transaction.
 fn delete_prepared(env: &Environment, from: u32, count: u32) -> (u64, u64) {
     let mut txn = env.begin_rw_txn().unwrap();
     for i in from..from + count {
@@ -237,11 +258,14 @@ fn delete_prepared(env: &Environment, from: u32, count: u32) -> (u64, u64) {
     (open_id, id)
 }
 
-/// Checks the records a split commit of a transaction that began as `t`
-/// and published `f` left: keys `t .. t + n` with `n > 1` and
-/// `f == t + (n | 1)` (the first meta page's txnid `f - 1` is the last key
-/// or one above it), full records but the last, the lowest pages under
-/// the lowest key. Returns `n`.
+/// Checks the records that a split commit left. The transaction began as
+/// `t` and published `f`. Returns `n`.
+///
+/// * The keys are `t .. t + n` with `n > 1`.
+/// * `f == t + (n | 1)`. So the txnid of the first meta page, `f - 1`, is
+///   the last key or one above it.
+/// * Every record but the last is full.
+/// * The lowest pages are under the lowest key.
 fn check_split(env: &Environment, t: u64, f: u64) -> u64 {
     let max = maxfree(env);
     let recs = free_records(env);
@@ -288,7 +312,8 @@ fn off_by_default_one_record() {
 #[test]
 fn split_records_and_the_commit_id() {
     for (format, psize) in layouts() {
-        // 0.9 at the OS page size needs megabytes per record: one size.
+        // 0.9 at the OS page size needs megabytes per record, so it runs
+        // one size.
         let sizes: &[f64] = match format {
             Format::V09 => &[2.5],
             _ => &[1.5, 2.5, 3.5, 4.5, 7.2],
@@ -303,8 +328,9 @@ fn split_records_and_the_commit_id() {
             let (t, f) = delete_prepared(&env, 0, count);
             let n = check_split(&env, t, f);
             parities.insert(n & 1);
-            // Both meta pages hold the snapshot: the first under `T`'s
-            // parity, the second under the next txnid, which is published.
+            // Both meta pages hold the snapshot. The first has it under
+            // the parity of `T`, the second under the next txnid, which is
+            // published.
             check_pair(&env, dir.path(), t, f);
             let info = env.info().unwrap();
             assert_eq!(info.last_txnid as u64, f, "{format:?} {psize:?} {records}");
@@ -406,7 +432,7 @@ fn nested_transactions() {
 }
 
 /// A reader of the snapshot before a split commit keeps all its pages,
-/// however much later writers write; once it is gone, the pages are
+/// however much later writers write. Once it is gone, the pages are
 /// reused.
 #[test]
 fn a_reader_keeps_its_pages() {
@@ -448,9 +474,10 @@ fn a_reader_keeps_its_pages() {
     }
 }
 
-/// The writer after a split commit may reuse the pages it freed (those
-/// below its ID), where after a single record it must wait a commit more:
-/// writing the same data again grows the file less with the feature.
+/// The writer after a split commit may reuse the pages that the commit
+/// freed (those below its ID). After a single record it must wait a commit
+/// more. So writing the same data again grows the file less with the
+/// feature.
 #[test]
 fn freed_pages_are_reused_sooner() {
     let growth = |split: bool| {
@@ -473,11 +500,12 @@ fn freed_pages_are_reused_sooner() {
     );
 }
 
-/// A split commit cannot be rolled back: both meta pages hold its
-/// snapshot, so a rollback could only step back to the same data, which
-/// is refused (C 1.0's rollback would step back and report success). A
-/// program that needs an undo sees at the prepare that the ID rose, and
-/// aborts the prepared transaction instead: that always works.
+/// A split commit cannot be rolled back. Both meta pages hold its
+/// snapshot, so a rollback could only step back to the same data. That is
+/// refused. The rollback of C 1.0 would step back and report success.
+///
+/// A program that needs an undo sees at the prepare that the ID rose. It
+/// aborts the prepared transaction instead, which always works.
 #[test]
 fn a_split_commit_cannot_be_rolled_back() {
     for (format, psize) in layouts().into_iter().skip(1) {
@@ -506,8 +534,8 @@ fn a_split_commit_cannot_be_rolled_back() {
         drop(txn);
         check_pages(&env);
 
-        // Committed: neither ID of the pair, nor the one it began with,
-        // can be rolled back, and the data stays.
+        // Committed. Neither ID of the pair can be rolled back, nor the
+        // one it began with. The data stays.
         let (t, f) = delete_prepared(&env, 0, count);
         check_split(&env, t, f);
         for id in [f, f - 1, t, t + 1] {
@@ -524,11 +552,13 @@ fn a_split_commit_cannot_be_rolled_back() {
     }
 }
 
-/// The case a single meta page would get wrong: after the split commit,
-/// the next writer reuses the pages of the snapshot before it,
-/// writes them (a prepare) and does not commit. The previous meta page
-/// holds the split commit's own snapshot, so `PREV_SNAPSHOT` and a
-/// rollback find intact data, not the overwritten snapshot.
+/// The case that a single meta page would get wrong. After the split
+/// commit, the next writer reuses the pages of the snapshot before it,
+/// writes them (a prepare) and does not commit.
+///
+/// The previous meta page holds the snapshot of the split commit itself.
+/// So `PREV_SNAPSHOT` and a rollback find intact data, not the
+/// overwritten snapshot.
 #[test]
 fn an_aborting_successor_leaves_the_previous_meta_page_intact() {
     for (format, psize) in layouts() {
@@ -554,7 +584,8 @@ fn an_aborting_successor_leaves_the_previous_meta_page_intact() {
         cant_rollback(&env, f);
         drop(env);
 
-        // The previous snapshot: the split commit's, with the values gone.
+        // The previous snapshot is that of the split commit, with the
+        // values gone.
         let mut b = builder(format, psize, false);
         b.flags(EnvironmentFlags::PREV_SNAPSHOT | EnvironmentFlags::READ_ONLY);
         let prev = b.open(dir.path()).unwrap();
@@ -578,12 +609,15 @@ fn an_aborting_successor_leaves_the_previous_meta_page_intact() {
     }
 }
 
-/// A process died between the two meta writes (here: the second page is
-/// put back by hand): the file holds the split commit's snapshot and the
-/// one before it, two or more txnids apart. Nothing repairs it: an
-/// environment opened with `PREV_SNAPSHOT` reads the old snapshot, a
-/// writer begins after the newest one without writing anything, and its
-/// commit replaces the old page.
+/// A process died between the two meta writes. Here the second page is
+/// put back by hand.
+///
+/// The file holds the snapshot of the split commit and the one before it,
+/// two or more txnids apart. Nothing repairs it:
+///
+/// * An environment opened with `PREV_SNAPSHOT` reads the old snapshot.
+/// * A writer begins after the newest one without writing anything, and
+///   its commit replaces the old page.
 #[test]
 fn a_half_written_pair_is_left_as_it_is() {
     for (format, psize) in layouts() {
@@ -602,7 +636,8 @@ fn a_half_written_pair_is_left_as_it_is() {
         assert_eq!((f & 1) as usize, old_page);
         drop(env);
 
-        // Put the old snapshot back: the file as the dying process left it.
+        // Put the old snapshot back. This is the file as the dying process
+        // left it.
         write_page(&file, ps, old_page, &before);
 
         // The old snapshot can still be read on purpose, intact.
@@ -647,11 +682,12 @@ fn write_page(file: &Path, ps: usize, pgno: usize, page: &[u8]) {
     f.sync_all().unwrap();
 }
 
-/// The first meta write of a split commit fails (the sync after it,
-/// injected): as for any commit, the error is returned, nothing is
-/// published, the data is as before, and the environment is unusable in
-/// this process. The next writer begins at the ID the failed one began
-/// with.
+/// The first meta write of a split commit fails. The failure is that of
+/// the sync after it, and is injected.
+///
+/// As for any commit, the error is returned, nothing is published, the
+/// data is as before, and the environment is unusable in this process.
+/// The next writer begins at the ID that the failed one began with.
 #[test]
 fn a_failed_first_meta_write_fails_the_commit() {
     let dir = common::tempdir();
@@ -690,11 +726,13 @@ fn a_failed_first_meta_write_fails_the_commit() {
     check_pages(&env);
 }
 
-/// The second meta write fails and the page did not reach the file (the
-/// injected failure puts the old page back): the commit stands under the
-/// first txnid, which stays published, and returns success. The
-/// environment is unusable in this process. A reopened environment finds
-/// the commit, and the next commit takes the txnid the prepare reported.
+/// The second meta write fails and the page did not reach the file. The
+/// injected failure puts the old page back.
+///
+/// The commit stands under the first txnid, which stays published, and
+/// returns success. The environment is unusable in this process. A
+/// reopened environment finds the commit, and the next commit takes the
+/// txnid that the prepare reported.
 #[test]
 fn a_failed_second_meta_write_that_did_not_land() {
     let dir = common::tempdir();
@@ -748,10 +786,13 @@ fn a_failed_second_meta_write_that_did_not_land() {
     check_pages(&again);
 }
 
-/// The second meta write fails (the sync after it, injected): the commit
-/// stands, returns success, and the environment is unusable in this
-/// process. Here the page did reach the file, so the second txnid is
-/// published after all; a reopened environment finds the pair complete.
+/// The second meta write fails. The failure is that of the sync after it,
+/// and is injected.
+///
+/// The commit stands and returns success, and the environment is unusable
+/// in this process. Here the page did reach the file, so the second txnid
+/// is published after all. A reopened environment finds the pair
+/// complete.
 #[test]
 fn a_failed_second_meta_write_keeps_the_commit() {
     let dir = common::tempdir();
@@ -762,12 +803,12 @@ fn a_failed_second_meta_write_keeps_the_commit() {
     );
     let count = values_for(&env, 3.5);
     fill(&env, 0, count, 1);
-    // The first meta write succeeds; the hook then makes the next one
-    // (the duplicate's) fail.
+    // The first meta write succeeds. The hook then makes the next one
+    // fail, which is that of the duplicate.
     let hooked = std::sync::Arc::clone(&env);
     env.after_next_meta_write(move || hooked.fail_next_meta_sync(libc::EIO));
     let (t, f) = delete_prepared(&env, 0, count);
-    // The commit returned success; the environment is unusable in this
+    // The commit returned success. The environment is unusable in this
     // process, for writing and reading, until it is opened again.
     for r in [env.begin_rw_txn().map(drop), env.begin_ro_txn().map(drop)] {
         assert!(matches!(r, Err(rlmdb::Error::Mdb(MdbError::Panic))));
@@ -782,14 +823,18 @@ fn a_failed_second_meta_write_keeps_the_commit() {
     check_pages(&again);
 }
 
-/// `NO_LOCK`: another process did the split commit, which this process
-/// does not learn of (no lock file), so a reader here still starts from
-/// the txnid it last saw. Its meta page now holds the split commit's
-/// snapshot, not the one its txnid names, and a writer of this process,
-/// which reads the file's newest meta page, reuses the old snapshot's
-/// pages meanwhile. The reader sees intact data (the committed state)
-/// throughout. With a single meta write it would read the old snapshot
-/// while the writer overwrote it.
+/// `NO_LOCK`: another process did the split commit. This process does not
+/// learn of it, because there is no lock file. So a reader here still
+/// starts from the txnid that it last saw.
+///
+/// The meta page of that txnid now holds the snapshot of the split commit,
+/// not the one that the txnid names. Meanwhile a writer of this process,
+/// which reads the newest meta page of the file, reuses the pages of the
+/// old snapshot.
+///
+/// The reader sees intact data, the committed state, throughout. With a
+/// single meta write it would read the old snapshot while the writer
+/// overwrote it.
 #[test]
 fn nolock_stale_reader_keeps_intact_data() {
     let dir = common::tempdir();
@@ -834,13 +879,17 @@ fn nolock_stale_reader_keeps_intact_data() {
     check_pages(&env);
 }
 
-/// `NO_LOCK` after another process's split commit stopped between its
-/// two meta writes: the old snapshot is still on the meta page that this
-/// process's last-seen txnid names, and a writer of this process reuses
-/// its pages. The writer names the newest snapshot in the process's
-/// shared state at its begin, so a reader that starts meanwhile takes
-/// that one and sees intact data. (A reader that started before it pins
-/// the old snapshot, which the writer then keeps.)
+/// `NO_LOCK` after the split commit of another process stopped between
+/// its two meta writes.
+///
+/// The old snapshot is still on the meta page that the last-seen txnid of
+/// this process names, and a writer of this process reuses its pages. The
+/// writer names the newest snapshot in the shared state of the process at
+/// its begin. So a reader that starts meanwhile takes that one and sees
+/// intact data.
+///
+/// A reader that started before the writer pins the old snapshot, which
+/// the writer then keeps.
 #[test]
 fn nolock_stale_reader_after_a_half_written_pair() {
     let dir = common::tempdir();
@@ -986,8 +1035,8 @@ fn with_no_meta_sync() {
 }
 
 /// Many transactions that free and reclaim pages at once, with readers
-/// that pin snapshots across some of them; every page accounted for and
-/// every reader's data intact.
+/// that pin snapshots across some of them. Every page is accounted for,
+/// and the data of every reader is intact.
 #[test]
 fn churn() {
     for psize in [256, 1024] {

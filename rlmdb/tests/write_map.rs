@@ -1,15 +1,23 @@
-//! `EnvironmentFlags::WRITE_MAP` (`MDB_WRITEMAP`): rlmdb does not use a
-//! writable map, but keeps what the flag changes through the API as C
-//! does (`mdb.c` `mdb_txn_begin`, `mdb_env_open`, `mdb_env_set_flags`):
-//! nested transactions are refused with `MDB_BAD_TXN` (C 0.9's code), the
-//! flag cannot be changed on an open environment, and a read-only open
-//! drops it. The files a writer leaves with the flag are byte for byte
-//! those it leaves without it, and C reads them (the 0.9 ones here with
-//! C 0.9; `rlmdb-capi/tests/capi_writemap.rs` has C 1.0 read 1.0 ones).
+//! `EnvironmentFlags::WRITE_MAP` (`MDB_WRITEMAP`).
 //!
-//! On OpenBSD, which keeps a file's maps apart from its descriptors, an
-//! open for writing with the flag is refused with `ENOTSUP` instead
-//! (`rlmdb/src/os/mod.rs`); the tests that write with it run elsewhere.
+//! rlmdb does not use a writable map. But it keeps what the flag changes
+//! through the API, as C does (`mdb.c` `mdb_txn_begin`, `mdb_env_open`,
+//! `mdb_env_set_flags`):
+//!
+//! * Nested transactions are refused with `MDB_BAD_TXN`, the code of C
+//!   0.9.
+//! * The flag cannot be changed on an open environment.
+//! * A read-only open drops it.
+//!
+//! The files that a writer leaves with the flag are byte for byte those
+//! that it leaves without it, and C reads them. The 0.9 files are read
+//! here with C 0.9. `rlmdb-capi/tests/capi_writemap.rs` has C 1.0 read the
+//! 1.0 files.
+//!
+//! OpenBSD keeps the maps of a file apart from its descriptors. There an
+//! open for writing with the flag is refused with `ENOTSUP`
+//! (`rlmdb/src/os/mod.rs`). The tests that write with the flag run
+//! elsewhere.
 
 // The helpers of the tests that write with the flag.
 #![cfg_attr(target_os = "openbsd", allow(dead_code, unused_imports))]
@@ -58,11 +66,12 @@ fn value(i: usize, len: usize) -> Vec<u8> {
     v
 }
 
-/// The same work for both environments: puts (overflow values among
-/// them), deletes, a database dropped, a map resize, a transaction that
-/// spills (a low dirty limit), an aborted one. With `write_map`, every
-/// write transaction also tries a nested one, which must be refused
-/// without changing anything.
+/// The same work for both environments: puts with overflow values among
+/// them, deletes, a dropped database, a map resize, a transaction that
+/// spills because of a low dirty limit, and an aborted one.
+///
+/// With `write_map`, every write transaction also tries a nested one,
+/// which must be refused without changing anything.
 fn workload(env: &Environment, write_map: bool) {
     let try_child = |txn: &mut rlmdb::RwTxn<'_>| {
         if write_map {
@@ -122,8 +131,8 @@ fn workload(env: &Environment, write_map: bool) {
 
     env.set_map_size(32 << 20).unwrap();
 
-    // Spills (C 1.0 with MDB_WRITEMAP never spills; rlmdb spills as
-    // without the flag).
+    // This spills. C 1.0 with MDB_WRITEMAP never spills. rlmdb spills as
+    // without the flag.
     env.set_dirty_limit(16);
     let mut txn = env.begin_rw_txn().unwrap();
     for i in 1500..4000 {
@@ -146,8 +155,8 @@ fn workload(env: &Environment, write_map: bool) {
     txn.abort();
 }
 
-/// Runs [`workload`] with and without `WRITE_MAP` and returns the two
-/// environments' directories.
+/// Runs [`workload`] with and without `WRITE_MAP` and returns the
+/// directories of the two environments.
 fn both(format: Format, page_size: Option<usize>) -> (tempfile::TempDir, tempfile::TempDir) {
     let (wm, plain) = (common::tempdir(), common::tempdir());
     {
@@ -238,8 +247,8 @@ fn write_map_flag_as_c_reports_it() {
         assert_eq!(e.to_err_code(), libc::EINVAL, "{e:?}");
     }
     assert_eq!(env.flags(), flags);
-    // MAP_ASYNC can be changed (and has no effect: there is no map to
-    // flush asynchronously); mdb_env_sync works with it either way.
+    // MAP_ASYNC can be changed. It has no effect, because there is no map
+    // to flush asynchronously. mdb_env_sync works with it either way.
     env.set_flags(EnvironmentFlags::MAP_ASYNC, true).unwrap();
     assert!(env.flags().contains(EnvironmentFlags::MAP_ASYNC));
     env.sync(false).unwrap();
@@ -261,8 +270,9 @@ fn write_map_flag_as_c_reports_it() {
 }
 
 /// OpenBSD: an open for writing with the flag fails with `ENOTSUP` before
-/// any file is touched; without it, and read-only with it (the flag
-/// dropped, as C does), the environment opens as anywhere else.
+/// any file is touched. Without the flag the environment opens as
+/// anywhere else. So does a read-only open with it, where the flag is
+/// dropped, as C does.
 #[test]
 #[cfg(target_os = "openbsd")]
 fn write_map_is_refused_on_openbsd() {
