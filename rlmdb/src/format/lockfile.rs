@@ -1,39 +1,53 @@
-//! Layout of the lock file: `MDB_txninfo` header plus the reader table, in
-//! both lock-file versions.
+//! Layout of the lock file: the `MDB_txninfo` header and the reader table,
+//! in both lock-file versions.
 //!
-//! The lock file is shared memory between all processes using an
-//! environment, so its layout must match the C build *on the same platform*
-//! and *of the same release*. Its version follows the data format: LMDB 0.9
-//! (`MDB_DATA_VERSION 1`) uses `MDB_LOCK_VERSION 1` (mdb.c lines 668-790),
-//! LMDB 1.0 (`MDB_DATA_VERSION 3`) uses `MDB_LOCK_VERSION 2` (mdb.c of
-//! `mdb.RE/1.0` at d4dc8e2, "mdb10.c" below, lines 865-1017). A
-//! [`LockLayout`] describes one version on this platform; [`LockLayout::of`]
-//! picks it for a data [`Format`], and the reader table code
-//! (`core::reader`, `os::shared_lock`) takes every offset from it.
+//! The lock file is shared memory between all processes that use an
+//! environment. Its layout must therefore match the C build *on the same
+//! platform* and *of the same release*.
 //!
-//! The layout depends on how the platform implements the two shared locks
-//! (reader table mutex `rmutex`, writer mutex `wmutex`), see [`LockObjects`]:
+//! # Versions
 //!
-//! * **Linux, Android, FreeBSD, illumos, Solaris** (`MDB_USE_POSIX_MUTEX`): the
-//!   `pthread_mutex_t`s live in the file. `MNAME_LEN == sizeof(pthread_mutex_t)`.
-//! * **macOS** (`MDB_USE_POSIX_SEM`): two POSIX named semaphores. Version 1
-//!   stores their 32-byte *names* (`MNAME_LEN == 32`); version 2 stores a
-//!   64-bit hash, `mtb_mutexid`, that the names are derived from, and has no
-//!   second cache line for the writer lock.
+//! The version of the lock file follows the data format:
+//!
+//! * LMDB 0.9 (`MDB_DATA_VERSION 1`) uses `MDB_LOCK_VERSION 1` (mdb.c
+//!   lines 668-790).
+//! * LMDB 1.0 (`MDB_DATA_VERSION 3`) uses `MDB_LOCK_VERSION 2`. The
+//!   reference is mdb.c of `mdb.RE/1.0` at d4dc8e2, lines 865-1017. This
+//!   file calls that source "mdb10.c".
+//!
+//! A [`LockLayout`] describes one version on this platform.
+//! [`LockLayout::of`] picks it for a data [`Format`]. The reader table
+//! code (`core::reader`, `os::shared_lock`) takes every offset from it.
+//!
+//! # Platforms
+//!
+//! The layout depends on how the platform implements the two shared
+//! locks: the reader table mutex `rmutex` and the writer mutex `wmutex`.
+//! See [`LockObjects`].
+//!
+//! * **Linux, Android, FreeBSD, illumos, Solaris** (`MDB_USE_POSIX_MUTEX`):
+//!   the `pthread_mutex_t`s live in the file.
+//!   `MNAME_LEN == sizeof(pthread_mutex_t)`. On FreeBSD a
+//!   `pthread_mutex_t` is 8 bytes: it is a pointer, and the mutex itself
+//!   lives in a kernel object keyed by its address.
+//! * **macOS** (`MDB_USE_POSIX_SEM`): two POSIX named semaphores. Version
+//!   1 stores their 32-byte *names* (`MNAME_LEN == 32`). Version 2 stores
+//!   a 64-bit hash, `mtb_mutexid`, that the names are derived from. It has
+//!   no second cache line for the writer lock.
 //! * **OpenBSD, NetBSD, DragonFly** (mdb.c lines 143-149, mdb10.c lines
-//!   192-203): version 1 as on macOS (named semaphores, `MNAME_LEN == 32`;
-//!   NetBSD names are one character shorter). Version 2 uses a SysV
-//!   semaphore set (`MDB_USE_SYSV_SEM`): its id `mtb_semid` and a flag
-//!   `mtb_rlocked` in `mt1`, the flag `mt2_wlocked` in `mt2`
-//!   (`MNAME_LEN == sizeof(int)`). FreeBSD is Linux's case, with an 8-byte
-//!   `pthread_mutex_t` (a pointer; the mutex itself lives in a kernel object
-//!   keyed by its address).
-//! * **Windows** (`_WIN32`): two named kernel mutexes, kept like the macOS
-//!   semaphores (names in version 1, the hash in version 2, no `mt2` in
-//!   version 2), with kinds of their own ([`LockObjects::MutexNames`],
-//!   [`LockObjects::MutexHash`]). A reader slot's `mr_tid` is a `DWORD` at
-//!   offset 12, and readers take no pid locks (`MDB_PIDLOCK` 0), so
-//!   `mti_format` of version 1 is `0x1`.
+//!   192-203). Version 1 is as on macOS: named semaphores,
+//!   `MNAME_LEN == 32`. NetBSD names are one character shorter. Version 2
+//!   uses a SysV semaphore set (`MDB_USE_SYSV_SEM`). `mt1` holds its id
+//!   `mtb_semid` and a flag `mtb_rlocked`, and `mt2` holds the flag
+//!   `mt2_wlocked` (`MNAME_LEN == sizeof(int)`).
+//! * **Windows** (`_WIN32`): two named kernel mutexes. They are kept like
+//!   the macOS semaphores: names in version 1, the hash in version 2, and
+//!   no `mt2` in version 2. They have kinds of their own
+//!   ([`LockObjects::MutexNames`], [`LockObjects::MutexHash`]). The
+//!   `mr_tid` of a reader slot is a `DWORD` at offset 12. Readers take no
+//!   pid locks (`MDB_PIDLOCK` 0), so `mti_format` of version 1 is `0x1`.
+//!
+//! # The structures
 //!
 //! ```text
 //! Version 1 (LMDB 0.9), MDB_txninfo:
@@ -65,8 +79,11 @@
 //!                     unsigned int, 4 bytes at offset 12)
 //! ```
 //!
-//! The numbers, measured with `layout_dump` and `layout_dump10` (interop
-//! README; Linux x86-64 once, in an emulated container):
+//! # The numbers
+//!
+//! These were measured with `layout_dump` and `layout_dump10` (see the
+//! interop README). Linux x86-64 was measured once, in an emulated
+//! container.
 //!
 //! | | macOS v1 | macOS v2 | Linux aarch64 v1 | v2 | Linux x86-64 v1 | v2 |
 //! |---|---|---|---|---|---|---|
@@ -76,8 +93,8 @@
 //! | writer lock | 64 | none | 128 | 128 | 64 | 64 |
 //! | `mti_readers` | 128 | 64 | 192 | 192 | 128 | 128 |
 //!
-//! The BSDs, computed from the C declarations, not measured (64-bit; no
-//! `layout_dump` has run there yet):
+//! The numbers of the BSDs (64-bit) are computed from the C declarations.
+//! They are not measured: no `layout_dump` has run there.
 //!
 //! | | FreeBSD v1 | FreeBSD v2 | Open/Net/DragonFly v1 | v2 (SysV) |
 //! |---|---|---|---|---|
@@ -87,12 +104,12 @@
 //! | writer lock | 64 | 64 | 64 | 64 |
 //! | `mti_readers` | 128 | 128 | 128 | 128 |
 //!
-//! The file size is `readers + maxreaders * 64`
-//! (`(maxreaders-1) * sizeof(MDB_reader) + sizeof(MDB_txninfo)`).
+//! The file size is `readers + maxreaders * 64`. C writes it as
+//! `(maxreaders-1) * sizeof(MDB_reader) + sizeof(MDB_txninfo)`.
 //!
-//! Live access to the mapped lock file goes through `os` (atomics); this
-//! module only knows offsets, plus decoders for byte snapshots used in tests
-//! and diagnostics.
+//! Live access to the mapped lock file goes through `os`, with atomics.
+//! This module only knows offsets. It also has decoders for byte
+//! snapshots, which tests and diagnostics use.
 
 use super::layout::Format;
 use super::{get_u32, get_u64};
@@ -117,8 +134,8 @@ const fn log2_mod(p2: usize, n: u32) -> usize {
 }
 
 /// `true` where the C 0.9 build uses POSIX named semaphores
-/// (`MDB_USE_POSIX_SEM`). C 1.0 uses them only on macOS; the other BSDs
-/// switch to SysV semaphores ([`LOCK_V10`]`.objects`).
+/// (`MDB_USE_POSIX_SEM`). C 1.0 uses them only on macOS. On the other
+/// BSDs it uses SysV semaphores ([`LOCK_V10`]`.objects`).
 pub const USES_NAMED_SEMAPHORES: bool = cfg!(any(
     target_vendor = "apple",
     target_os = "openbsd",
@@ -134,47 +151,59 @@ pub enum LockObjects {
     /// and [`LockLayout::wlock`] (Linux, FreeBSD; both versions).
     PthreadMutexes,
     /// POSIX named semaphores whose NUL-terminated names are stored at
-    /// [`LockLayout::rlock`] and [`LockLayout::wlock`] (macOS, version 1:
-    /// `mtb_rmname`, `mt2_wmname`). The names are read, never derived: C
-    /// hashes a buffer with uninitialised padding to make them.
+    /// [`LockLayout::rlock`] and [`LockLayout::wlock`]. This is macOS with
+    /// version 1, and the fields are `mtb_rmname` and `mt2_wmname`. The
+    /// names are read, never derived: C hashes a buffer with uninitialised
+    /// padding to make them.
     SemaphoreNames,
     /// POSIX named semaphores named after the 64-bit hash `mtb_mutexid` at
-    /// [`LockLayout::rlock`] (macOS, version 2): `"/MDB"`, `'r'` or `'w'`,
-    /// then `mdb_pack85` of the hash (`MUTEXNAME`, mdb10.c lines
-    /// 5920-5945). The hash is read from the file; only the exclusive
-    /// opener computes it.
+    /// [`LockLayout::rlock`]. This is macOS with version 2. A name is
+    /// `"/MDB"`, then `'r'` or `'w'`, then `mdb_pack85` of the hash
+    /// (`MUTEXNAME`, mdb10.c lines 5920-5945). The hash is read from the
+    /// file. Only the exclusive opener computes it.
     SemaphoreHash,
     /// Windows kernel mutexes whose names are stored at
-    /// [`LockLayout::rlock`] and [`LockLayout::wlock`] (version 1:
-    /// `mtb_rmname`, `mt2_wmname`, `"Global\MDBr..."`, mdb.c lines
-    /// 4984-4985), read as [`LockObjects::SemaphoreNames`] are. The kernel
-    /// frees a named mutex with its last handle, and a mutex whose owner
-    /// dies is abandoned (`WAIT_ABANDONED`, C's `MDB_OWNERDEAD`).
+    /// [`LockLayout::rlock`] and [`LockLayout::wlock`]. This is version 1.
+    /// The fields are `mtb_rmname` and `mt2_wmname`, and a name looks like
+    /// `"Global\MDBr..."` (mdb.c lines 4984-4985). The names are read, as
+    /// those of [`LockObjects::SemaphoreNames`] are.
+    ///
+    /// The kernel frees a named mutex with its last handle. A mutex whose
+    /// owner dies is abandoned (`WAIT_ABANDONED`, C's `MDB_OWNERDEAD`).
     MutexNames,
     /// Windows kernel mutexes named after the hash `mtb_mutexid` at
-    /// [`LockLayout::rlock`] (version 2: `"Global\MDB"`, `'r'` or `'w'`, then
-    /// `mdb_pack85` of the hash, mdb10.c lines 5920-5945), as
-    /// [`LockObjects::SemaphoreHash`] names its semaphores; no `mt2`.
+    /// [`LockLayout::rlock`]. This is version 2. A name is `"Global\MDB"`,
+    /// then `'r'` or `'w'`, then `mdb_pack85` of the hash (mdb10.c lines
+    /// 5920-5945), as [`LockObjects::SemaphoreHash`] names its semaphores.
+    /// There is no `mt2`.
     MutexHash,
-    /// A SysV semaphore set of two (reader 0, writer 1), whose id
-    /// `mtb_semid` (an `int`) is at [`LockLayout::rlock`], followed by the
-    /// `int` flag `mtb_rlocked`; the writer's flag `mt2_wlocked` is at
-    /// [`LockLayout::wlock`] (OpenBSD, NetBSD, DragonFly, version 2:
-    /// `MDB_USE_SYSV_SEM`, mdb10.c lines 452-481 and 6096-6110). A flag is
-    /// set while its semaphore is held; `SEM_UNDO` releases the semaphore
-    /// of a process that dies holding it, and the flag it leaves set tells
-    /// the next holder (`MDB_OWNERDEAD`). The id is read from the file;
-    /// only the exclusive opener creates the set.
+    /// A SysV semaphore set of two: semaphore 0 for readers and 1 for the
+    /// writer. This is OpenBSD, NetBSD and DragonFly with version 2
+    /// (`MDB_USE_SYSV_SEM`, mdb10.c lines 452-481 and 6096-6110).
+    ///
+    /// * The id of the set, `mtb_semid` (an `int`), is at
+    ///   [`LockLayout::rlock`]. The `int` flag `mtb_rlocked` follows it.
+    /// * The flag of the writer, `mt2_wlocked`, is at
+    ///   [`LockLayout::wlock`].
+    ///
+    /// A flag is set while its semaphore is held. `SEM_UNDO` releases the
+    /// semaphore of a process that dies holding it. The flag that the
+    /// process leaves set tells the next holder (`MDB_OWNERDEAD`).
+    ///
+    /// The id is read from the file. Only the exclusive opener creates the
+    /// set.
     SysVSemaphores,
 }
 
 impl LockObjects {
-    /// `true` if the objects outlive the processes using them, so the last
-    /// one to close the environment removes them (`mdb_env_close0`):
-    /// `sem_unlink` of the named semaphores, `IPC_RMID` of the SysV set.
-    /// Process-shared mutexes live in the lock file and need nothing;
-    /// Windows frees a named mutex with its last handle (C only closes its
-    /// handles there).
+    /// `true` if the objects outlive the processes that use them. The
+    /// last process to close the environment then removes them
+    /// (`mdb_env_close0`): `sem_unlink` for the named semaphores,
+    /// `IPC_RMID` for the SysV set.
+    ///
+    /// Process-shared mutexes live in the lock file and need nothing.
+    /// Windows frees a named mutex with its last handle, and C only closes
+    /// its handles there.
     pub const fn removed_by_last_user(self) -> bool {
         match self {
             LockObjects::SemaphoreNames
@@ -286,8 +315,8 @@ mod platform {
 
 // --- Windows ----------------------------------------------------------------
 
-/// Windows (`_WIN32`, both MSVC and MinGW, which lay the structures out
-/// alike): the lock file names two kernel mutexes, as the macOS one names
+/// Windows (`_WIN32`). MSVC and MinGW lay the structures out alike. The
+/// lock file names two kernel mutexes, as the lock file on macOS names
 /// two semaphores (mdb.c lines 776-811, mdb10.c lines 923-955).
 #[cfg(windows)]
 mod platform {
@@ -332,9 +361,11 @@ compile_error!(
 
 /// `MDB_ROBUST_SUPPORTED` of the C 0.9 build on this platform: whether the
 /// writer lock tells its next holder that the previous one died
-/// (`MDB_OWNERDEAD`). Robust pthread mutexes (Linux, FreeBSD) and Windows'
-/// mutexes do; POSIX named semaphores do not, and neither do Android's
-/// mutexes, which bionic cannot make robust (mdb.c line 297).
+/// (`MDB_OWNERDEAD`).
+///
+/// Robust pthread mutexes (Linux, FreeBSD) and the mutexes of Windows do.
+/// POSIX named semaphores do not. The mutexes of Android do not either,
+/// because bionic cannot make them robust (mdb.c line 297).
 pub const ROBUST_SUPPORTED: bool = !USES_NAMED_SEMAPHORES && !cfg!(target_os = "android");
 
 /// `MNAME_LEN` of version 1: size of the mutex (Linux) or semaphore name
@@ -375,9 +406,10 @@ pub const READER_SIZE: usize = align_up(24, CACHELINE);
 pub const READER_TXNID: usize = 0;
 /// Offset of `mr_pid` (`pid_t`, i32) within a reader slot.
 pub const READER_PID: usize = 8;
-/// Offset of `mr_tid` (`pthread_t`) within a reader slot: after the `int`
-/// pid, aligned for `pthread_t` (16 where it is 8 bytes; 12 on illumos and
-/// Solaris, where it is an `unsigned int`).
+/// Offset of `mr_tid` (`pthread_t`) within a reader slot. It comes after
+/// the `int` pid, aligned for `pthread_t`. That is 16 where `pthread_t`
+/// is 8 bytes, and 12 on illumos and Solaris, where it is an
+/// `unsigned int`.
 #[cfg(unix)]
 pub const READER_TID: usize = align_up(READER_PID + 4, core::mem::align_of::<libc::pthread_t>());
 /// Offset of `mr_tid` within a reader slot on Windows: `MDB_THR_T` is a
@@ -397,8 +429,8 @@ pub const READER_TID_SIZE: usize = 4;
 
 /// `MDB_LOCK_VERSION` of LMDB 1.0 (mdb10.c line 699).
 const LOCK_VERSION_V2: u32 = 2;
-/// `MDB_LOCK_VERSION_BITS` (mdb10.c line 703): the low bits of
-/// `MDB_LOCK_FORMAT` that hold the version; `MDB_lock_desc` is above them.
+/// `MDB_LOCK_VERSION_BITS` (mdb10.c line 703): the number of low bits of
+/// `MDB_LOCK_FORMAT` that hold the version. `MDB_lock_desc` is above them.
 const LOCK_VERSION_BITS: u32 = 12;
 
 /// Offset of `mti_txnid` (version 2).
@@ -415,10 +447,11 @@ const V2_TXBODY: usize = align_up(
 );
 /// Size of the `mt1` union (version 2).
 const V2_HEADER: usize = align_up(V2_TXBODY, CACHELINE);
-/// `true` if version 2 has the `mt2` union for the writer lock: with
-/// pthread mutexes and SysV semaphores, not with named semaphores or
-/// Windows mutexes (`#if !(defined(_WIN32) || defined(MDB_USE_POSIX_SEM))`,
-/// mdb10.c line 953).
+/// `true` if version 2 has the `mt2` union for the writer lock. It has
+/// one with pthread mutexes and SysV semaphores, and none with named
+/// semaphores or Windows mutexes
+/// (`#if !(defined(_WIN32) || defined(MDB_USE_POSIX_SEM))`, mdb10.c line
+/// 953).
 const V2_HAS_MT2: bool = match platform::OBJECTS_V2 {
     LockObjects::PthreadMutexes | LockObjects::SysVSemaphores => true,
     LockObjects::SemaphoreNames
@@ -426,10 +459,10 @@ const V2_HAS_MT2: bool = match platform::OBJECTS_V2 {
     | LockObjects::MutexNames
     | LockObjects::MutexHash => false,
 };
-/// `MNAME_LEN` of version 2, the size of the member of `mt2`:
-/// `sizeof(int)` (`mt2_wlocked`) with SysV semaphores, else
-/// `sizeof(pthread_mutex_t)` (mdb10.c lines 535-539); unused where there is
-/// no `mt2`.
+/// `MNAME_LEN` of version 2, the size of the member of `mt2` (mdb10.c
+/// lines 535-539). It is `sizeof(int)` with SysV semaphores
+/// (`mt2_wlocked`), else `sizeof(pthread_mutex_t)`. It is unused where
+/// there is no `mt2`.
 const V2_MNAME_LEN: usize = match platform::OBJECTS_V2 {
     LockObjects::SysVSemaphores => core::mem::size_of::<core::ffi::c_int>(),
     LockObjects::PthreadMutexes
@@ -438,8 +471,8 @@ const V2_MNAME_LEN: usize = match platform::OBJECTS_V2 {
     | LockObjects::MutexNames
     | LockObjects::MutexHash => MNAME_LEN,
 };
-/// Offset of `mti_readers[0]` (version 2): there is no `mt2` with named
-/// semaphores or Windows mutexes.
+/// Offset of `mti_readers[0]` (version 2). With named semaphores or
+/// Windows mutexes there is no `mt2` before it.
 const V2_READERS: usize = if V2_HAS_MT2 {
     V2_HEADER + align_up(V2_MNAME_LEN, CACHELINE)
 } else {
@@ -447,15 +480,16 @@ const V2_READERS: usize = if V2_HAS_MT2 {
 };
 
 /// `MDB_LOCK_TYPE` with `MDB_USE_POSIX_SEM` (mdb10.c line 980):
-/// `4 + ALIGNOF2(mdb_hash_t)/8 % 2`. (Every platform's value is tested.)
+/// `4 + ALIGNOF2(mdb_hash_t)/8 % 2`. The value of every platform is
+/// tested.
 #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 const fn lock_type_posix_sem(hash_align: usize) -> usize {
     4 + hash_align / 8 % 2
 }
 
-/// `MDB_LOCK_TYPE` with `MDB_USE_POSIX_MUTEX` (mdb10.c line 987): only the
-/// size and alignment of `pthread_mutex_t` are checked,
+/// `MDB_LOCK_TYPE` with `MDB_USE_POSIX_MUTEX` (mdb10.c line 987):
 /// `10 + LOG2_MOD(ALIGNOF2(pthread_mutex_t), 5) + sizeof(pthread_mutex_t) / 4 % 22 * 5`.
+/// It checks only the size and the alignment of `pthread_mutex_t`.
 #[cfg_attr(
     any(
         target_vendor = "apple",
@@ -471,7 +505,8 @@ const fn lock_type_posix_mutex(size: usize, align: usize) -> usize {
 }
 
 /// `MDB_LOCK_TYPE` with `_WIN32` (mdb10.c line 978):
-/// `0 + ALIGNOF2(mdb_hash_t)/8 % 2`. (Every platform's value is tested.)
+/// `0 + ALIGNOF2(mdb_hash_t)/8 % 2`. The value of every platform is
+/// tested.
 #[cfg_attr(not(windows), allow(dead_code))]
 const fn lock_type_win32(hash_align: usize) -> usize {
     hash_align / 8 % 2
@@ -508,7 +543,8 @@ const fn lock_desc(d: LockDescInputs) -> u32 {
 }
 
 /// `MDB_LOCK_FORMAT` of LMDB 1.0: the version in the low
-/// `MDB_LOCK_VERSION_BITS`, `MDB_lock_desc` above (mdb10.c line 969).
+/// `MDB_LOCK_VERSION_BITS` bits and `MDB_lock_desc` above them (mdb10.c
+/// line 969).
 const fn lock_format_v2(d: LockDescInputs) -> u32 {
     LOCK_VERSION_V2 % (1 << LOCK_VERSION_BITS) + (lock_desc(d) << LOCK_VERSION_BITS)
 }
@@ -543,11 +579,15 @@ const LOCK_DESC_V2: LockDescInputs = LockDescInputs {
 
 // --- the descriptor -------------------------------------------------------------
 
-/// Where the fields of one lock-file version are on this platform. One
-/// `static` per version ([`LOCK_V09`], [`LOCK_V10`]); [`LockLayout::of`]
-/// picks the one of a data [`Format`]. `mti_magic` and `mti_format` are at
-/// [`TXNINFO_MAGIC`] and [`TXNINFO_FORMAT`], and a reader slot is laid out
-/// the same way ([`READER_SIZE`], [`READER_TXNID`], …), in both versions.
+/// Where the fields of one lock-file version are on this platform.
+///
+/// There is one `static` per version ([`LOCK_V09`], [`LOCK_V10`]).
+/// [`LockLayout::of`] picks the one of a data [`Format`].
+///
+/// Some things are the same in both versions and are not in this struct.
+/// `mti_magic` and `mti_format` are at [`TXNINFO_MAGIC`] and
+/// [`TXNINFO_FORMAT`]. A reader slot is laid out the same way
+/// ([`READER_SIZE`], [`READER_TXNID`], …).
 #[derive(Debug, PartialEq, Eq)]
 pub struct LockLayout {
     /// The data format whose lock file this is.
@@ -563,16 +603,19 @@ pub struct LockLayout {
     pub txnid: usize,
     /// Offset of `mti_numreaders` (u32).
     pub num_readers: usize,
-    /// Offset of the reader lock field: `mti_rmutex` (Linux, FreeBSD),
-    /// `mti_rmname` (named semaphores, version 1), `mti_mutexid` (macOS,
-    /// version 2) or `mti_semid` followed by `mti_rlocked` (the other BSDs,
-    /// version 2).
+    /// Offset of the reader lock field. The field is:
+    ///
+    /// * `mti_rmutex` on Linux and FreeBSD;
+    /// * `mti_rmname` with named semaphores in version 1;
+    /// * `mti_mutexid` on macOS in version 2;
+    /// * `mti_semid` followed by `mti_rlocked` on the other BSDs in
+    ///   version 2.
     pub rlock: usize,
     /// Size of the reader lock field.
     pub rlock_size: usize,
-    /// Offset of the writer lock field `mti_wmutex` / `mti_wmname` /
-    /// `mti_wlocked` (the `mt2` union); `None` where there is none (macOS,
-    /// version 2).
+    /// Offset of the writer lock field, which is the `mt2` union:
+    /// `mti_wmutex`, `mti_wmname` or `mti_wlocked`. `None` where there is
+    /// none (macOS, version 2).
     pub wlock: Option<usize>,
     /// `sizeof(MDB_txbody)`.
     pub txbody_size: usize,
@@ -650,8 +693,8 @@ impl LockLayout {
 
 // --- snapshots ---------------------------------------------------------------
 
-/// A decoded copy of a lock-file header (for diagnostics and tests; live
-/// access goes through `os::LockMap`).
+/// A decoded copy of a lock-file header, for diagnostics and tests. Live
+/// access goes through `os::LockMap`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxnInfoSnapshot {
     /// `mti_magic`.
@@ -662,12 +705,12 @@ pub struct TxnInfoSnapshot {
     pub txnid: u64,
     /// `mti_numreaders`.
     pub num_readers: u32,
-    /// `mti_rmname` (where [`LockObjects::stores_names`]; empty otherwise).
+    /// `mti_rmname`. Empty unless [`LockObjects::stores_names`].
     pub rmname: Vec<u8>,
-    /// `mti_wmname` (where [`LockObjects::stores_names`]; empty otherwise).
+    /// `mti_wmname`. Empty unless [`LockObjects::stores_names`].
     pub wmname: Vec<u8>,
-    /// `mti_mutexid` (where [`LockObjects::stores_hash`]): the hash the
-    /// semaphore or mutex names are derived from.
+    /// `mti_mutexid`, where [`LockObjects::stores_hash`]: the hash that
+    /// the semaphore or mutex names are derived from.
     pub mutex_id: Option<u64>,
 }
 
@@ -795,7 +838,8 @@ mod tests {
     }
 
     /// `MDB_LOCK_FORMAT` of version 2 for the three platforms, whatever the
-    /// host: the values `layout_dump10` prints there (interop README).
+    /// host. These are the values that `layout_dump10` prints there
+    /// (interop README).
     #[test]
     fn lock_format_v2_per_platform() {
         // macOS arm64: named semaphores, 8-byte aligned hash, MDB_txbody 32.
@@ -812,9 +856,10 @@ mod tests {
         let x86_64 = lock_type_posix_mutex(40, 8);
         assert_eq!(x86_64, 63);
         assert_eq!(lock_format_v2(inputs(64, x86_64)), 0x2c2f_6002);
-        // The BSDs, from the C declarations (no layout_dump10 has run
-        // there): FreeBSD's 8-byte pthread_mutex_t, MDB_txbody 32; the
-        // other BSDs' SysV semaphores (MDB_LOCK_TYPE 8), MDB_txbody 32.
+        // The BSDs, from the C declarations. No layout_dump10 has run
+        // there. FreeBSD has an 8-byte pthread_mutex_t and an MDB_txbody
+        // of 32. The other BSDs have SysV semaphores (MDB_LOCK_TYPE 8)
+        // and an MDB_txbody of 32.
         let freebsd = lock_type_posix_mutex(8, 8);
         assert_eq!(freebsd, 23);
         assert_eq!(lock_format_v2(inputs(32, freebsd)), 0x2986_c002);
@@ -930,8 +975,8 @@ mod tests {
         assert_eq!(l.readers, 192);
     }
 
-    /// FreeBSD: Linux's layout with an 8-byte `pthread_mutex_t` (computed
-    /// from the C declarations, not measured).
+    /// FreeBSD: Linux's layout with an 8-byte `pthread_mutex_t`. Computed
+    /// from the C declarations, not measured.
     #[cfg(all(target_os = "freebsd", target_pointer_width = "64"))]
     #[test]
     fn freebsd_layout() {
@@ -956,7 +1001,7 @@ mod tests {
     }
 
     /// OpenBSD, NetBSD, DragonFly: version 1 as on macOS, version 2 with
-    /// SysV semaphores (computed from the C declarations, not measured).
+    /// SysV semaphores. Computed from the C declarations, not measured.
     #[cfg(any(target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
     #[test]
     fn bsd_semaphore_layout() {

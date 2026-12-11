@@ -1,62 +1,99 @@
-//! The two inter-process locks of an environment: the reader-table mutex
-//! (`me_rmutex`, guards slot allocation) and the writer mutex (`me_wmutex`,
-//! held for the whole of a write transaction).
+//! The two inter-process locks of an environment:
 //!
-//! They must be the very objects a C process on the same platform uses, so
-//! the implementation follows the C build:
+//! * the reader-table mutex (`me_rmutex`), which guards slot allocation,
+//! * the writer mutex (`me_wmutex`), which is held for the whole of a
+//!   write transaction.
 //!
-//! * **Linux, FreeBSD, illumos, Solaris** (`MDB_USE_POSIX_MUTEX`,
-//!   `MDB_USE_ROBUST`): two
-//!   process-shared, robust `pthread_mutex_t`s stored *inside* the lock file
-//!   at `mti_rmutex` / `mti_wmutex`. Only the exclusive opener initialises
-//!   them (`mdb_env_setup_locks`, mdb.c line 4882). If a holder dies,
-//!   `pthread_mutex_lock` returns `EOWNERDEAD` and the caller must repair
-//!   state and call [`SharedMutex::mark_consistent`] (`mdb_mutex_failed`,
-//!   line 10463).
-//! * **Android**: the same mutexes, but not robust. Bionic has no robust
-//!   mutexes, and C turns `MDB_USE_ROBUST` off there (mdb.c line 297,
-//!   which tests the macro `ANDROID` that Android's build systems define;
-//!   mdb10.c line 365 tests `__ANDROID__`). A writer that dies holding the
-//!   mutex leaves it locked, as a macOS semaphore does.
-//! * **macOS** (`MDB_USE_POSIX_SEM`): two POSIX named semaphores,
-//!   `"/MDBr<hash>"` and `"/MDBw<hash>"`, where `<hash>` encodes an FNV-1a
-//!   hash of `(st_dev, st_ino)` of the lock file. The exclusive opener
-//!   `sem_unlink`s stale semaphores, then creates both with
-//!   `O_CREAT|O_EXCL` and value 1; later openers `sem_open(name, 0)`. How
-//!   the names reach them depends on the lock-file version
-//!   ([`LockObjects`]): version 1 (LMDB 0.9) stores the names themselves at
-//!   the mutex offsets (`mdb_hash_enc`, lines 4823-4880), version 2 (LMDB
-//!   1.0) stores the 64-bit hash `mtb_mutexid` and every opener derives
-//!   the names from the stored value (`mdb_env_mname_init`, `MUTEXNAME`,
-//!   mdb10.c lines 5935-5945 and 6064-6095). Either way, what is in the
-//!   file is read, never recomputed. Semaphores are not robust; C has the
-//!   same limitation.
-//! * **OpenBSD, NetBSD, DragonFly**: version 1 lock files as on macOS
-//!   (C 0.9 selects `MDB_USE_POSIX_SEM` for every `BSD` but FreeBSD, mdb.c
-//!   line 143), with names one character shorter on NetBSD
-//!   (`MDB_SHORT_SEMNAMES`, line 5000). Version 2 lock files (LMDB 1.0)
-//!   use a SysV semaphore set instead (`MDB_USE_SYSV_SEM`, mdb10.c lines
-//!   192-198): the exclusive opener creates it with
-//!   `semget(ftok(lockfile, 'M'), 2, mode | IPC_CREAT)`, sets both values
-//!   to 1 and stores its id in `mtb_semid`; the others check it with
-//!   `IPC_STAT` and `IPC_SET` (mdb10.c lines 6096-6110 and 6165-6173).
-//!   Unlike C, the exclusive opener takes over an existing set of the key
-//!   only if it has two semaphores and is this environment's: the lock
-//!   file it is about to reset names it in `mtb_semid` (a process that
-//!   died with the environment open left both behind), or the set is
-//!   ours (`IPC_SET` succeeds). Any other set fails the open with
-//!   `EEXIST` (`KNOWN_C_BUGS.md` row 46).
-//!   Every `semop` uses `SEM_UNDO`, so the kernel releases the semaphore
-//!   of a process that dies holding it, and the flag in the lock file
-//!   (`mti_rlocked`, `mti_wlocked`) that the dead holder left set makes
-//!   the next holder report [`LockStatus::OwnerDied`] (`mdb_sem_wait`,
-//!   mdb10.c line 470). The last user removes the set (`IPC_RMID`).
+//! They must be the very objects that a C process on the same platform
+//! uses. So the implementation follows the C build, platform by platform.
 //!
-//! A mutex locked here must be unlocked by the same thread on Linux (pthread
-//! mutex ownership); the reader-table mutex is only held inside one
-//! function call, and the writer will hold `wmutex` on the thread that began
-//! the write transaction.
-
+//! # Linux, FreeBSD, illumos, Solaris
+//!
+//! C uses `MDB_USE_POSIX_MUTEX` and `MDB_USE_ROBUST` here. The locks are
+//! two process-shared, robust `pthread_mutex_t`s. They are stored *inside*
+//! the lock file, at `mti_rmutex` and `mti_wmutex`.
+//!
+//! Only the exclusive opener initialises them (`mdb_env_setup_locks`,
+//! mdb.c line 4882).
+//!
+//! If a holder dies, `pthread_mutex_lock` returns `EOWNERDEAD`. The caller
+//! must then repair the state and call [`SharedMutex::mark_consistent`]
+//! (`mdb_mutex_failed`, line 10463).
+//!
+//! # Android
+//!
+//! Android has the same mutexes, but they are not robust. Bionic has no
+//! robust mutexes, and C turns `MDB_USE_ROBUST` off there. mdb.c line 297
+//! tests the macro `ANDROID`, which the build systems of Android define.
+//! mdb10.c line 365 tests `__ANDROID__`.
+//!
+//! A writer that dies while it holds the mutex leaves it locked, as a
+//! macOS semaphore does.
+//!
+//! # macOS
+//!
+//! C uses `MDB_USE_POSIX_SEM` here. The locks are two POSIX named
+//! semaphores, `"/MDBr<hash>"` and `"/MDBw<hash>"`. `<hash>` encodes an
+//! FNV-1a hash of the `(st_dev, st_ino)` of the lock file.
+//!
+//! The exclusive opener removes stale semaphores with `sem_unlink`. Then
+//! it creates both with `O_CREAT|O_EXCL` and the value 1. Later openers
+//! call `sem_open(name, 0)`.
+//!
+//! How the names reach the later openers depends on the version of the
+//! lock file ([`LockObjects`]):
+//!
+//! * Version 1 (LMDB 0.9) stores the names themselves at the mutex
+//!   offsets (`mdb_hash_enc`, lines 4823-4880).
+//! * Version 2 (LMDB 1.0) stores the 64-bit hash `mtb_mutexid`. Every
+//!   opener derives the names from the stored value
+//!   (`mdb_env_mname_init`, `MUTEXNAME`, mdb10.c lines 5935-5945 and
+//!   6064-6095).
+//!
+//! Either way, what is in the file is read, never recomputed.
+//!
+//! Semaphores are not robust. C has the same limitation.
+//!
+//! # OpenBSD, NetBSD, DragonFly
+//!
+//! **Version 1 lock files** work as on macOS. C 0.9 selects
+//! `MDB_USE_POSIX_SEM` for every `BSD` but FreeBSD (mdb.c line 143). On
+//! NetBSD the names are one character shorter (`MDB_SHORT_SEMNAMES`, line
+//! 5000).
+//!
+//! **Version 2 lock files** (LMDB 1.0) use a SysV semaphore set
+//! (`MDB_USE_SYSV_SEM`, mdb10.c lines 192-198):
+//!
+//! * The exclusive opener creates the set with
+//!   `semget(ftok(lockfile, 'M'), 2, mode | IPC_CREAT)`. It sets both
+//!   values to 1 and stores the id of the set in `mtb_semid`.
+//! * The other openers check the set with `IPC_STAT` and `IPC_SET`
+//!   (mdb10.c lines 6096-6110 and 6165-6173).
+//! * The last user removes the set (`IPC_RMID`).
+//!
+//! Unlike C, the exclusive opener takes over an existing set of the key
+//! only if the set has two semaphores and belongs to this environment. It
+//! belongs to this environment in two cases:
+//!
+//! * The lock file that the opener is about to reset names the set in
+//!   `mtb_semid`. A process that died with the environment open left both
+//!   behind.
+//! * The set is ours, which shows when `IPC_SET` succeeds.
+//!
+//! Any other set fails the open with `EEXIST` (`KNOWN_C_BUGS.md` row 46).
+//!
+//! Every `semop` uses `SEM_UNDO`. So the kernel releases the semaphore of
+//! a process that dies while it holds it. The dead holder left a flag set
+//! in the lock file (`mti_rlocked`, `mti_wlocked`). That flag makes the
+//! next holder report [`LockStatus::OwnerDied`] (`mdb_sem_wait`, mdb10.c
+//! line 470).
+//!
+//! # Threads
+//!
+//! On Linux a mutex that is locked here must be unlocked by the same
+//! thread, because a pthread mutex has an owner. The reader-table mutex is
+//! only held inside one function call. The writer holds `wmutex` on the
+//! thread that began the write transaction.
 use std::fs::File;
 use std::io;
 
@@ -70,9 +107,10 @@ pub enum LockStatus {
     Acquired,
     /// The lock was acquired, but its previous owner died while holding it
     /// (`EOWNERDEAD`). The protected data may need repair before
-    /// [`SharedMutex::mark_consistent`] is called. Never reported by POSIX
-    /// named semaphores (they are not robust), only by robust mutexes and
-    /// SysV semaphores.
+    /// [`SharedMutex::mark_consistent`] is called.
+    ///
+    /// Only robust mutexes and SysV semaphores report this. POSIX named
+    /// semaphores never do, because they are not robust.
     #[cfg_attr(target_vendor = "apple", allow(dead_code))]
     OwnerDied,
 }
@@ -87,7 +125,7 @@ pub struct SharedLocks {
 
 // ===========================================================================
 // Linux, FreeBSD, illumos, Solaris: robust process-shared pthread mutexes in
-// the lock file; on Android the same mutexes, not robust.
+// the lock file. On Android the same mutexes, not robust.
 // ===========================================================================
 
 #[cfg(not(any(
@@ -105,11 +143,11 @@ mod imp {
     }
 
     // SAFETY: a process-shared mutex is designed to be used from any thread
-    // of any process; the pointer stays valid while the owning `LockMap`
-    // lives (LockRegion closes its SharedLocks before its LockMap is
-    // unmapped, see core::reader).
+    // of any process. The pointer stays valid while the owning `LockMap`
+    // lives. LockRegion closes its SharedLocks before its LockMap is
+    // unmapped, see core::reader.
     unsafe impl Send for SharedMutex {}
-    // SAFETY: as above; pthread mutex operations are thread-safe.
+    // SAFETY: as above. The pthread mutex operations are thread-safe.
     unsafe impl Sync for SharedMutex {}
 
     fn mutex_at(map: &LockMap, offset: usize) -> *mut libc::pthread_mutex_t {
@@ -131,17 +169,18 @@ mod imp {
     }
 
     /// Android: `PTHREAD_PROCESS_SHARED`, which the `libc` crate does not
-    /// define there (bionic's `<pthread.h>`: 1). Bionic has no robust
-    /// mutexes.
+    /// define there. Its value in bionic's `<pthread.h>` is 1. Bionic has
+    /// no robust mutexes.
     #[cfg(target_os = "android")]
     mod sys {
         pub use libc::pthread_mutexattr_setpshared;
         pub const PTHREAD_PROCESS_SHARED: libc::c_int = 1;
     }
 
-    /// illumos and Solaris: the calls the `libc` crate does not bind there,
-    /// with the prototypes of their `<pthread.h>`, and
-    /// `PTHREAD_MUTEX_ROBUST` (`LOCK_ROBUST`, 0x40, `<sys/synch.h>`).
+    /// illumos and Solaris: the calls that the `libc` crate does not bind
+    /// there, with the prototypes of their `<pthread.h>`. It also holds
+    /// `PTHREAD_MUTEX_ROBUST`, which is `LOCK_ROBUST`, 0x40, in
+    /// `<sys/synch.h>`.
     #[cfg(any(target_os = "illumos", target_os = "solaris"))]
     mod sys {
         use libc::{c_int, pthread_mutex_t, pthread_mutexattr_t};
@@ -162,25 +201,27 @@ mod imp {
         }
     }
 
-    /// Makes the mutexes `attr` initialises robust, where C does
-    /// (`MDB_ROBUST_SUPPORTED`, mdb.c line 5038): everywhere but Android.
+    /// Makes the mutexes that `attr` initialises robust, where C does
+    /// (`MDB_ROBUST_SUPPORTED`, mdb.c line 5038). That is everywhere but
+    /// Android.
     ///
     /// # Safety
     ///
     /// `attr` must be an initialised mutex attribute object.
     #[cfg(not(target_os = "android"))]
     unsafe fn set_robust(attr: &mut libc::pthread_mutexattr_t) -> libc::c_int {
-        // SAFETY: attr is initialised (the caller's contract).
+        // SAFETY: attr is initialised. That is the contract of the caller.
         unsafe { sys::pthread_mutexattr_setrobust(attr, sys::PTHREAD_MUTEX_ROBUST) }
     }
 
-    /// Android: nothing to do, the mutexes stay plain process-shared ones
-    /// (bionic has no robust mutexes; C builds without
-    /// `MDB_ROBUST_SUPPORTED` there).
+    /// Android: nothing to do. The mutexes stay plain process-shared ones.
+    /// Bionic has no robust mutexes, and C builds without
+    /// `MDB_ROBUST_SUPPORTED` there.
     ///
     /// # Safety
     ///
-    /// None needed; `unsafe` only to match the other platforms.
+    /// None needed. The function is `unsafe` only to match the other
+    /// platforms.
     #[cfg(target_os = "android")]
     unsafe fn set_robust(_attr: &mut libc::pthread_mutexattr_t) -> libc::c_int {
         0
@@ -194,9 +235,10 @@ mod imp {
         }
     }
 
-    /// The reader and writer mutexes of a lock file of layout `layout`
-    /// (`mti_rmutex`, `mti_wmutex`). `EINVAL` if the layout does not keep
-    /// pthread mutexes, which only a layout of another platform could.
+    /// Returns the reader and writer mutexes of a lock file of layout
+    /// `layout` (`mti_rmutex`, `mti_wmutex`). `EINVAL` if the layout does
+    /// not keep pthread mutexes, which only a layout of another platform
+    /// could.
     fn mutexes(
         map: &LockMap,
         layout: &LockLayout,
@@ -224,9 +266,9 @@ mod imp {
             }
         }
 
-        /// Unlocks the mutex (must be called by the locking thread).
+        /// Unlocks the mutex. The locking thread must call this.
         pub fn unlock(&self) -> io::Result<()> {
-            // SAFETY: as in `lock`; we hold the mutex.
+            // SAFETY: as in `lock`. We hold the mutex.
             check(unsafe { libc::pthread_mutex_unlock(self.mutex) })
         }
 
@@ -234,14 +276,14 @@ mod imp {
         /// owner left behind.
         #[cfg(not(target_os = "android"))]
         pub fn mark_consistent(&self) -> io::Result<()> {
-            // SAFETY: as in `lock`; we hold the mutex in EOWNERDEAD state.
+            // SAFETY: as in `lock`. We hold the mutex in EOWNERDEAD state.
             check(unsafe { sys::pthread_mutex_consistent(self.mutex) })
         }
 
-        /// Never needed on Android: a mutex that is not robust never
+        /// Never needed on Android. A mutex that is not robust never
         /// reports a dead owner, so `lock` never returns
-        /// [`LockStatus::OwnerDied`]. `EINVAL` (bionic has no
-        /// `pthread_mutex_consistent`).
+        /// [`LockStatus::OwnerDied`]. Returns `EINVAL`, because bionic has
+        /// no `pthread_mutex_consistent`.
         #[cfg(target_os = "android")]
         pub fn mark_consistent(&self) -> io::Result<()> {
             Err(io::Error::from_raw_os_error(libc::EINVAL))
@@ -259,10 +301,12 @@ mod imp {
         ) -> io::Result<SharedLocks> {
             let (r, w) = mutexes(map, layout)?;
             // SAFETY: r and w point at properly sized and aligned
-            // pthread_mutex_t storage in the mapping. Nobody else uses the
-            // lock file while we hold the exclusive fcntl lock, so
-            // (re)initialising is race-free. Zeroing first matches C (needed
-            // on Solaris, harmless elsewhere).
+            // pthread_mutex_t storage in the mapping. They come from
+            // `LockMap::raw_ptr`, which asserted the bounds and the
+            // alignment. Nobody else uses the lock file while we hold the
+            // exclusive fcntl lock, so initialising the mutexes, also
+            // again, is race-free. Zeroing first matches C. It is needed
+            // on Solaris and harmless elsewhere.
             unsafe {
                 std::ptr::write_bytes(
                     r as *mut u8,
@@ -296,8 +340,9 @@ mod imp {
             })
         }
 
-        /// Uses the mutexes another process initialised. Always `Some`:
-        /// the mutexes live in the lock file, nobody removes them.
+        /// Uses the mutexes that another process initialised. Always
+        /// `Some`, because the mutexes live in the lock file and nobody
+        /// removes them.
         pub fn attach(map: &LockMap, layout: &LockLayout) -> io::Result<Option<SharedLocks>> {
             let (r, w) = mutexes(map, layout)?;
             Ok(Some(SharedLocks {
@@ -306,15 +351,16 @@ mod imp {
             }))
         }
 
-        /// Releases our handles. Process-shared mutexes need no cleanup
-        /// (C does not destroy them either).
+        /// Releases our handles. Process-shared mutexes need no cleanup.
+        /// C does not destroy them either.
         pub fn close(self, _last_user: bool) {}
     }
 }
 
 // ===========================================================================
-// macOS, OpenBSD, NetBSD, DragonFly: POSIX named semaphores, named in (v1)
-// or after (v2) the lock file; on the three BSDs, a SysV set for v2.
+// macOS, OpenBSD, NetBSD, DragonFly: POSIX named semaphores. A version 1
+// lock file holds their names. A version 2 lock file holds the hash that
+// they are named after. On the three BSDs, version 2 uses a SysV set.
 // ===========================================================================
 
 #[cfg(any(
@@ -328,9 +374,9 @@ mod imp {
     use std::ffi::CString;
     use std::os::unix::fs::MetadataExt;
 
-    /// One of the two shared locks: a POSIX named semaphore, or one
-    /// semaphore of a SysV set (version 2 lock files on OpenBSD, NetBSD and
-    /// DragonFly).
+    /// One of the two shared locks. It is a POSIX named semaphore, or one
+    /// semaphore of a SysV set. The SysV set is for version 2 lock files
+    /// on OpenBSD, NetBSD and DragonFly.
     pub struct SharedMutex(Lock);
 
     enum Lock {
@@ -358,8 +404,8 @@ mod imp {
             }
         }
 
-        /// Nothing to do: named semaphores are not robust, and a SysV
-        /// semaphore's flag is already set again by the new holder
+        /// Nothing to do. Named semaphores are not robust. The flag of a
+        /// SysV semaphore is already set again by the new holder
         /// (`mdb_mutex_consistent` is 0 with `MDB_USE_SYSV_SEM`).
         pub fn mark_consistent(&self) -> io::Result<()> {
             Ok(())
@@ -406,8 +452,8 @@ mod imp {
 
         fn open(name: CString, create_mode: Option<u32>) -> io::Result<NamedSemaphore> {
             // SAFETY: name is a valid NUL-terminated string. sem_open is
-            // variadic: mode and value are passed as unsigned ints, as the C
-            // default argument promotions require.
+            // variadic. The mode and the value are passed as unsigned ints,
+            // as the default argument promotions of C require.
             let sem = unsafe {
                 match create_mode {
                     Some(mode) => libc::sem_open(
@@ -425,8 +471,9 @@ mod imp {
             Ok(NamedSemaphore { sem, name })
         }
 
-        /// `sem_open(name, 0)` of a semaphore another process created;
-        /// `None` if there is none of that name (`ENOENT`).
+        /// `sem_open(name, 0)` of a semaphore that another process
+        /// created. Returns `None` if there is none of that name
+        /// (`ENOENT`).
         fn open_existing(name: CString) -> io::Result<Option<NamedSemaphore>> {
             match NamedSemaphore::open(name, None) {
                 Ok(sem) => Ok(Some(sem)),
@@ -436,7 +483,8 @@ mod imp {
         }
 
         fn unlink(name: &CString) {
-            // SAFETY: valid NUL-terminated name; failure (ENOENT) is fine.
+            // SAFETY: the name is a valid NUL-terminated string. A failure
+            // (ENOENT) is fine.
             unsafe {
                 libc::sem_unlink(name.as_ptr());
             }
@@ -452,9 +500,9 @@ mod imp {
         }
     }
 
-    /// `mdb_hash_val`: 64-bit FNV-1a over `bytes`, starting from `hval`
-    /// (1.0's `mdb_hash` is the same function, starting from
-    /// [`HASH_INIT`]).
+    /// `mdb_hash_val`: 64-bit FNV-1a over `bytes`, starting from `hval`.
+    /// 1.0's `mdb_hash` is the same function, starting from
+    /// [`HASH_INIT`].
     pub fn hash_val(bytes: &[u8], mut hval: u64) -> u64 {
         for &b in bytes {
             hval ^= u64::from(b);
@@ -475,8 +523,8 @@ mod imp {
     const A85: &[u8; 85] =
         b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 
-    /// How many characters of `mdb_hash_enc`'s 10 a version 1 name keeps:
-    /// NetBSD drops the last one, for a 14-character name
+    /// How many of the 10 characters of `mdb_hash_enc` a version 1 name
+    /// keeps. NetBSD drops the last one, for a 14-character name
     /// (`MDB_SHORT_SEMNAMES`, mdb.c lines 4999-5013).
     const NAME_HASH_LEN: usize = if cfg!(target_os = "netbsd") { 9 } else { 10 };
 
@@ -490,8 +538,8 @@ mod imp {
     }
 
     /// `mdb_pack85` of LMDB 1.0 (mdb10.c line 5920): up to ten base-85
-    /// digits of `l`, least significant first, stopping early when the
-    /// rest is 0 (so a hash of 0 gives no digits at all).
+    /// digits of `l`, least significant first. It stops early when the
+    /// rest is 0, so a hash of 0 gives no digits at all.
     fn pack85_v10(mut l: u64, out: &mut Vec<u8>) {
         for _ in 0..10 {
             if l == 0 {
@@ -502,8 +550,8 @@ mod imp {
         }
     }
 
-    /// `MUTEXNAME(env, ch)` of LMDB 1.0 after `mdb_env_mname_init`: the
-    /// semaphore name `"/MDB"`, `ch` (`b'r'` or `b'w'`), then
+    /// `MUTEXNAME(env, ch)` of LMDB 1.0 after `mdb_env_mname_init`. The
+    /// semaphore name is `"/MDB"`, then `ch` (`b'r'` or `b'w'`), then
     /// `mdb_pack85` of the stored `mti_mutexid`.
     pub fn mutex_name_v10(mutex_id: u64, ch: u8) -> io::Result<CString> {
         let mut name = b"/MDB".to_vec();
@@ -513,7 +561,7 @@ mod imp {
     }
 
     /// `mdb_hash_enc`: the 10-character encoding of the FNV-1a hash of
-    /// `bytes` (`pack85(h)` then `pack85(h >> 32)`).
+    /// `bytes`. It is `pack85(h)` followed by `pack85(h >> 32)`.
     pub fn hash_enc(bytes: &[u8]) -> String {
         let h = hash_val(bytes, HASH_INIT);
         let mut out = Vec::with_capacity(10);
@@ -523,14 +571,17 @@ mod imp {
         String::from_utf8(out).unwrap_or_default()
     }
 
-    /// The bytes C hashes: `struct { dev_t dev; ino_t ino; }`. `ino_t` has
-    /// 8 bytes on every platform here, so `ino` is at offset 8; `dev_t` has
-    /// 4 on macOS, OpenBSD and DragonFly (then 4 bytes of padding) and 8 on
-    /// NetBSD. LMDB 0.9 leaves the padding *uninitialised*, so its names
-    /// are not reproducible, which is why every opener after the first
-    /// reads them from the lock file; LMDB 1.0 zeroes the struct first
-    /// (mdb10.c line 6075) but still stores the hash rather than have
-    /// others recompute it. We use zero padding.
+    /// The bytes that C hashes: `struct { dev_t dev; ino_t ino; }`.
+    ///
+    /// `ino_t` has 8 bytes on every platform here, so `ino` is at offset
+    /// 8. `dev_t` has 4 bytes on macOS, OpenBSD and DragonFly, followed by
+    /// 4 bytes of padding. It has 8 bytes on NetBSD.
+    ///
+    /// LMDB 0.9 leaves the padding *uninitialised*, so its names are not
+    /// reproducible. That is why every opener after the first reads them
+    /// from the lock file. LMDB 1.0 zeroes the struct first (mdb10.c line
+    /// 6075). It still stores the hash, so that others do not recompute
+    /// it. We use zero padding.
     pub fn lock_file_id_bytes(dev: u64, ino: u64) -> [u8; 16] {
         const _: () = assert!(
             std::mem::size_of::<libc::dev_t>() <= 8 && std::mem::size_of::<libc::ino_t>() == 8
@@ -561,10 +612,12 @@ mod imp {
 
     impl SharedLocks {
         /// Creates both semaphores for a lock file of layout `layout` that
-        /// we hold exclusively, and records in it what the other openers
-        /// need to find them (`mdb_env_setup_locks`, `*excl > 0`): the names
-        /// (version 1), the hash they are derived from (version 2, macOS)
-        /// or the id of the SysV set (version 2, the other BSDs).
+        /// we hold exclusively (`mdb_env_setup_locks`, `*excl > 0`). It
+        /// records in the file what the other openers need to find them:
+        ///
+        /// * the names (version 1),
+        /// * the hash that the names are derived from (version 2, macOS),
+        /// * the id of the SysV set (version 2, the other BSDs).
         pub fn create(
             map: &LockMap,
             file: &File,
@@ -616,17 +669,21 @@ mod imp {
             Ok(SharedLocks::named(rmutex, wmutex))
         }
 
-        /// Opens the semaphores another process created: named in the
-        /// lock file (version 1), named after the hash stored in it
-        /// (version 2, macOS), or the SysV set whose id is stored in it
-        /// (version 2, the other BSDs).
+        /// Opens the semaphores that another process created. They are:
         ///
-        /// `None` if they do not exist (any more): `sem_open` fails with
-        /// `ENOENT`, or the SysV set's id is invalid. That is what an
-        /// opener finds when the last user of the environment removed them
-        /// ([`SharedLocks::close`]) between our failed exclusive probe and
-        /// our shared lock; the caller then probes again
-        /// (`LockRegion::open`, `KNOWN_C_BUGS.md` row 47).
+        /// * named in the lock file (version 1),
+        /// * named after the hash stored in it (version 2, macOS),
+        /// * the SysV set whose id is stored in it (version 2, the other
+        ///   BSDs).
+        ///
+        /// Returns `None` if they do not exist, or not any more. Then
+        /// `sem_open` fails with `ENOENT`, or the id of the SysV set is
+        /// invalid.
+        ///
+        /// An opener finds that when the last user of the environment
+        /// removed them ([`SharedLocks::close`]) between our failed
+        /// exclusive probe and our shared lock. The caller then probes
+        /// again (`LockRegion::open`, `KNOWN_C_BUGS.md` row 47).
         pub fn attach(map: &LockMap, layout: &LockLayout) -> io::Result<Option<SharedLocks>> {
             let (rname, wname) = match (layout.objects, layout.wlock) {
                 (LockObjects::SemaphoreNames, Some(wlock)) => (
@@ -671,10 +728,12 @@ mod imp {
             }
         }
 
-        /// Closes both semaphores; if we are the last user of the
-        /// environment (`last_user`, i.e. we could take the exclusive file
-        /// lock), also removes them, as `mdb_env_close0` does: `sem_unlink`
-        /// of the named ones, `IPC_RMID` of the SysV set.
+        /// Closes both semaphores. If we are the last user of the
+        /// environment, it also removes them, as `mdb_env_close0` does:
+        /// `sem_unlink` of the named ones, `IPC_RMID` of the SysV set.
+        ///
+        /// `last_user` says that we are the last user. That means that we
+        /// could take the exclusive file lock.
         pub fn close(self, last_user: bool) {
             match (self.rmutex.0, self.wmutex.0) {
                 (Lock::Named(r), Lock::Named(w)) => {
@@ -731,8 +790,8 @@ mod imp {
             assert_eq!(&b[8..], &0x1122_3344_5566_7788u64.to_ne_bytes()[..]);
         }
 
-        /// A version 1 name fits `mtb_rmname` with its NUL: 15 characters,
-        /// 14 on NetBSD (C's limit there).
+        /// A version 1 name fits `mtb_rmname` with its NUL. It has 15
+        /// characters, or 14 on NetBSD, which is C's limit there.
         #[test]
         fn v09_name_length() {
             let enc = hash_enc(&lock_file_id_bytes(1, 2));
@@ -742,9 +801,10 @@ mod imp {
             assert!(name.len() < crate::format::lockfile::MNAME_LEN);
         }
 
-        /// 1.0's names: `"/MDB"`, the lock letter, then the hash in up to
-        /// ten base-85 digits, least significant first, without trailing
-        /// zero digits (mdb10.c `mdb_pack85`, `MUTEXNAME`).
+        /// The names of 1.0: `"/MDB"`, the lock letter, then the hash in
+        /// up to ten base-85 digits. The digits come least significant
+        /// first, without trailing zero digits (mdb10.c `mdb_pack85`,
+        /// `MUTEXNAME`).
         #[test]
         fn v10_names() {
             let name = |id, ch| mutex_name_v10(id, ch).unwrap().into_bytes();
@@ -775,8 +835,10 @@ mod imp {
 
 /// The SysV semaphore set of a version 2 lock file on OpenBSD, NetBSD and
 /// DragonFly (`MDB_USE_SYSV_SEM`, mdb10.c lines 452-481, 6096-6110,
-/// 6165-6182 and 6565-6574). Also built for the unit tests on macOS, which
-/// has the same interface, so the protocol runs on a real kernel there.
+/// 6165-6182 and 6565-6574).
+///
+/// It is also built for the unit tests on macOS, which has the same
+/// interface. So the protocol runs on a real kernel there.
 #[cfg(any(
     target_os = "openbsd",
     target_os = "netbsd",
@@ -801,8 +863,8 @@ mod sysv {
     use ffi::{sembuf, semctl, semget, semop, GETVAL, SEM_UNDO, SETALL};
 
     /// The SysV semaphore calls, which the `libc` crate does not bind for
-    /// these BSDs. Prototypes and values from their `<sys/sem.h>` (the
-    /// values are 4.4BSD's, the same on all three).
+    /// these BSDs. The prototypes and values are from their `<sys/sem.h>`.
+    /// The values are those of 4.4BSD, the same on all three.
     #[cfg(not(target_os = "macos"))]
     mod ffi {
         use libc::{c_int, c_short, c_ushort};
@@ -842,16 +904,18 @@ mod sysv {
     const WRITER: c_ushort = 1;
 
     /// Room for a `struct semid_ds`, which `IPC_STAT` fills and `IPC_SET`
-    /// reads back; larger than it on every platform here (about 100 bytes).
+    /// reads back. It is larger than that struct on every platform here,
+    /// where the struct has about 100 bytes.
     #[repr(C, align(8))]
     struct SemidDs([u8; 512]);
 
     #[cfg(target_os = "macos")]
     const _: () = assert!(size_of::<libc::semid_ds>() <= size_of::<SemidDs>());
 
-    /// One semaphore of the set, used as a mutex (`struct mdb_mutex`): the
-    /// set's id, the semaphore's number, and the flag in the lock file
-    /// (`mti_rlocked` or `mti_wlocked`) that is 1 while it is held.
+    /// One semaphore of the set, used as a mutex (`struct mdb_mutex`). It
+    /// holds the id of the set, the number of the semaphore, and the flag
+    /// in the lock file that is 1 while the semaphore is held. The flag is
+    /// `mti_rlocked` or `mti_wlocked`.
     pub struct SysVSemaphore {
         semid: c_int,
         semnum: c_ushort,
@@ -859,11 +923,11 @@ mod sysv {
     }
 
     // SAFETY: a SysV semaphore may be used from any thread. `locked` points
-    // into the lock-file mapping, which outlives this value (LockRegion
+    // into the lock-file mapping, which outlives this value. LockRegion
     // closes its SharedLocks before its LockMap is unmapped, as for the
-    // pthread mutexes), and is only accessed atomically.
+    // pthread mutexes. `locked` is only accessed atomically.
     unsafe impl Send for SysVSemaphore {}
-    // SAFETY: as above; semop is thread-safe.
+    // SAFETY: as above. semop is thread-safe.
     unsafe impl Sync for SysVSemaphore {}
 
     impl SysVSemaphore {
@@ -878,8 +942,8 @@ mod sysv {
 
         fn locked(&self) -> &AtomicI32 {
             // SAFETY: `raw_ptr` checked that the int is inside the mapping
-            // and 4-byte aligned; the mapping is live (see the Send impl)
-            // and every access to the flag is atomic.
+            // and 4-byte aligned. The mapping is live, see the Send impl.
+            // Every access to the flag is atomic.
             unsafe { AtomicI32::from_ptr(self.locked) }
         }
 
@@ -898,9 +962,10 @@ mod sysv {
             }
         }
 
-        /// `mdb_sem_wait`: takes the semaphore (retrying on `EINTR`), then
-        /// sets the flag. A flag that was already set was left by a
-        /// holder that died (the kernel undid its `semop`): `OwnerDied`.
+        /// `mdb_sem_wait`: takes the semaphore, retrying on `EINTR`, then
+        /// sets the flag. A flag that was already set was left by a holder
+        /// that died, and the kernel undid its `semop`. The result is then
+        /// `OwnerDied`.
         pub fn lock(&self) -> io::Result<LockStatus> {
             loop {
                 match self.semop(-1) {
@@ -925,20 +990,22 @@ mod sysv {
 
         /// `semctl(IPC_RMID)`: removes the whole set (both semaphores).
         pub fn remove(&self) {
-            // SAFETY: IPC_RMID takes no further argument; failure (the set
-            // is gone already) is ignored, as in C.
+            // SAFETY: IPC_RMID takes no further argument. A failure means
+            // that the set is gone already. It is ignored, as in C.
             unsafe {
                 semctl(self.semid, 0, libc::IPC_RMID);
             }
         }
     }
 
-    /// `ftok(lockfile, 'M')` (mdb10.c line 6098), from the lock file's
-    /// `fstat` rather than its path, which is not at hand here: the
-    /// `ftok` of every BSD libc (macOS's included) is
+    /// `ftok(lockfile, 'M')` (mdb10.c line 6098), computed from the `fstat`
+    /// of the lock file. Its path is not at hand here.
+    ///
+    /// The `ftok` of every BSD libc, that of macOS included, is
     /// `(id & 0xff) << 24 | (st_dev & 0xff) << 16 | (st_ino & 0xffff)`.
-    /// The key only picks the set the exclusive opener (re)initialises;
-    /// everyone else uses the id stored in the lock file.
+    ///
+    /// The key only picks the set that the exclusive opener initialises.
+    /// Everyone else uses the id stored in the lock file.
     pub fn ftok_key(md: &Metadata) -> libc::key_t {
         let key = (u32::from(b'M') << 24)
             | (((md.dev() & 0xff) as u32) << 16)
@@ -946,8 +1013,9 @@ mod sysv {
         key as libc::key_t
     }
 
-    /// The pair of locks on set `semid`, with their flags at `rlock +
-    /// sizeof(int)` (`mti_rlocked`) and `wlock` (`mti_wlocked`).
+    /// The pair of locks on set `semid`. Their flags are at
+    /// `rlock + sizeof(int)` (`mti_rlocked`) and at `wlock`
+    /// (`mti_wlocked`).
     fn pair(
         map: &LockMap,
         semid: c_int,
@@ -960,15 +1028,17 @@ mod sysv {
         )
     }
 
-    /// `IPC_STAT` of set `semid` into `buf`, then `IPC_SET` of it, which
-    /// changes nothing but fails unless we are the set's owner or creator
-    /// or root: C's check that an opener may read and change the set
+    /// `IPC_STAT` of set `semid` into `buf`, then `IPC_SET` of it. The
+    /// `IPC_SET` changes nothing, but it fails unless we are the owner or
+    /// creator of the set, or root.
+    ///
+    /// This is C's check that an opener may read and change the set
     /// (mdb10.c lines 6168-6173).
     fn check_access(semid: c_int, buf: &mut SemidDs) -> io::Result<()> {
         for cmd in [libc::IPC_STAT, libc::IPC_SET] {
             // SAFETY: IPC_STAT writes and IPC_SET reads one struct
-            // semid_ds through `arg.buf`, passed as the pointer (see
-            // `create`); `buf` is larger than that struct and aligned.
+            // semid_ds through `arg.buf`. It is passed as the pointer, see
+            // `create`. `buf` is larger than that struct and aligned.
             if unsafe { semctl(semid, 0, cmd, buf.0.as_mut_ptr()) } < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -976,51 +1046,80 @@ mod sysv {
         Ok(())
     }
 
-    /// The set that the lock file mapped in `map` names, as an earlier
-    /// user of the environment left it: `mtb_semid` at `rlock`, if the
-    /// file holds a table of this version and platform (`mti_magic` is
-    /// `MDB_MAGIC`, `mti_format` is `lock_format`). `None` for a new file
-    /// (all zeros: an id of 0 is a valid one) or a table of another
-    /// version, where `rlock` holds something else.
+    /// Returns the set that the lock file mapped in `map` names, as an
+    /// earlier user of the environment left it. That is `mtb_semid` at
+    /// `rlock`.
     ///
-    /// Read by the exclusive opener before it resets the table: the file
-    /// is then as the last process that had the environment open left it,
-    /// and if that process died, `mtb_semid` names the set it was using.
+    /// The id is only returned if the file holds a table of this version
+    /// and platform: `mti_magic` is `MDB_MAGIC` and `mti_format` is
+    /// `lock_format`. Otherwise the result is `None`:
+    ///
+    /// * for a new file, which is all zeros. An id of 0 is a valid one, so
+    ///   it cannot stand for "no set".
+    /// * for a table of another version, where `rlock` holds something
+    ///   else.
+    ///
+    /// The exclusive opener reads this before it resets the table. The
+    /// file is then as the last process that had the environment open left
+    /// it. If that process died, `mtb_semid` names the set it was using.
     fn named_set(map: &LockMap, lock_format: u32, rlock: usize) -> Option<c_int> {
         let ours =
             map.load_u32(TXNINFO_MAGIC) == MDB_MAGIC && map.load_u32(TXNINFO_FORMAT) == lock_format;
         ours.then(|| map.load_i32(rlock))
     }
 
-    /// Checks that set `semid`, which `semget` returned for the lock
-    /// file's key, is one [`create`] may reset; `named` is the set the
-    /// stale lock file names ([`named_set`]) and `owner` is
-    /// [`check_access`], which only the set's owner or creator or root
-    /// pass (a parameter only so that the tests can play another user,
-    /// which needs a second account). C 1.0 resets whatever set it gets
-    /// (`KNOWN_C_BUGS.md` row 46); the key is `ftok`'s, which keeps 8 bits
-    /// of the device and 16 of the inode, so another program's set can
-    /// have it.
+    /// Checks that [`create`] may reset set `semid`, which `semget`
+    /// returned for the key of the lock file.
     ///
-    /// * The set has exactly two semaphores, else `EEXIST`. `semget` with
-    ///   `nsems` 2 returns an existing set only if it has at least two,
-    ///   and semaphore number 2 exists only in a larger one: `GETVAL` of
-    ///   it fails with `EINVAL` in a set of two (POSIX). (`sem_nsems` would
-    ///   say so too, but the `libc` crate has no `struct semid_ds` for
-    ///   these BSDs.) `SETALL` of a larger set would read one value per
-    ///   semaphore from our two-element array and overwrite the other
-    ///   program's semaphores.
-    /// * And it is this environment's: either the lock file names it
-    ///   (`named` is `semid`: a process that had the environment open died
-    ///   and left the set behind, whoever it ran as), or we pass `owner`,
-    ///   the check C's other openers make ([`attach`]): the set is ours.
-    ///   Otherwise it is another program's set whose key collides with the
-    ///   lock file's, or a set of the environment that the lock file no
-    ///   longer names and another account made, which nothing tells apart:
-    ///   `EEXIST`, where C takes it over if its mode lets it.
+    /// * `named` is the set that the stale lock file names
+    ///   ([`named_set`]).
+    /// * `owner` is [`check_access`], which only the owner or creator of
+    ///   the set, or root, pass. It is a parameter only so that the tests
+    ///   can play another user, which would otherwise need a second
+    ///   account.
     ///
-    /// A refused set is left as it is; errors other than a refusal (the
-    /// set removed meanwhile) are returned as they are.
+    /// C 1.0 resets whatever set it gets (`KNOWN_C_BUGS.md` row 46). The
+    /// key is that of `ftok`, which keeps 8 bits of the device and 16 of
+    /// the inode. So a set of another program can have it.
+    ///
+    /// # The set must have exactly two semaphores
+    ///
+    /// Otherwise the result is `EEXIST`.
+    ///
+    /// `semget` with `nsems` 2 returns an existing set only if it has at
+    /// least two. Semaphore number 2 exists only in a larger set: `GETVAL`
+    /// of it fails with `EINVAL` in a set of two (POSIX). `sem_nsems`
+    /// would say so too, but the `libc` crate has no `struct semid_ds` for
+    /// these BSDs.
+    ///
+    /// `SETALL` of a larger set would read one value per semaphore from
+    /// our two-element array, and overwrite the semaphores of the other
+    /// program.
+    ///
+    /// # The set must belong to this environment
+    ///
+    /// One of two things shows that:
+    ///
+    /// * The lock file names it: `named` is `semid`. A process that had
+    ///   the environment open died and left the set behind, whoever it ran
+    ///   as.
+    /// * We pass `owner`, so the set is ours. That is the check that C's
+    ///   other openers make ([`attach`]).
+    ///
+    /// Otherwise the set is one of two things, which nothing tells apart:
+    ///
+    /// * a set of another program, whose key collides with that of the
+    ///   lock file,
+    /// * a set of the environment that the lock file no longer names and
+    ///   that another account made.
+    ///
+    /// The result is `EEXIST`, where C takes the set over if its mode lets
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// A refused set is left as it is. Errors other than a refusal, such
+    /// as the set being removed meanwhile, are returned as they are.
     fn check_reusable(
         semid: c_int,
         named: Option<c_int>,
@@ -1045,14 +1144,17 @@ mod sysv {
         }
     }
 
-    /// Creates (or reuses) the set for a lock file that we hold
-    /// exclusively and whose metadata is `md`, sets both semaphores to 1,
-    /// and stores its id at `rlock` (`mti_semid`) and cleared flags
-    /// (`mdb_env_setup_locks`, `*excl > 0`). The lock file still holds
-    /// what its last user left; if that is a table of format
-    /// `lock_format`, the set it names may be reused. An existing set of
-    /// the key that is not this environment's is refused
-    /// ([`check_reusable`]).
+    /// Creates the set for a lock file that we hold exclusively, or reuses
+    /// it (`mdb_env_setup_locks`, `*excl > 0`). `md` is the metadata of
+    /// the lock file.
+    ///
+    /// It sets both semaphores to 1. It stores the id of the set at
+    /// `rlock` (`mti_semid`), and cleared flags.
+    ///
+    /// The lock file still holds what its last user left. If that is a
+    /// table of format `lock_format`, the set that it names may be reused.
+    /// An existing set of the key that is not this environment's is
+    /// refused ([`check_reusable`]).
     pub fn create(
         map: &LockMap,
         md: &Metadata,
@@ -1070,12 +1172,12 @@ mod sysv {
         check_reusable(semid, named, |id| check_access(id, &mut SemidDs([0; 512])))?;
         let mut vals: [c_ushort; 2] = [1, 1];
         // SAFETY: SETALL reads one value per semaphore of the set from
-        // `arg.array`, and `check_reusable` found two, as many as `vals`
-        // holds. A set never changes size, and its id names no other set
-        // before the kernel has reused its slot as many times as the id's
-        // sequence number has values. The `union semun` argument is passed
-        // as the pointer it holds: the C ABIs pass a pointer-sized union
-        // like a pointer.
+        // `arg.array`. `check_reusable` found two semaphores, as many as
+        // `vals` holds. A set never changes size. Its id names no other
+        // set before the kernel has reused its slot as many times as the
+        // sequence number of the id has values. The `union semun` argument
+        // is passed as the pointer it holds, because the C ABIs pass a
+        // pointer-sized union like a pointer.
         if unsafe { semctl(semid, 0, SETALL, vals.as_mut_ptr()) } < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -1085,12 +1187,14 @@ mod sysv {
         Ok(pair(map, semid, rlock, wlock))
     }
 
-    /// Uses the set whose id another process stored at `rlock`, after
-    /// checking, as C does, that we may read and change it
-    /// ([`check_access`]). `None` if the id names no set (`EINVAL`; some
-    /// systems say `EIDRM` for a removed one): the last user removed it
-    /// ([`SysVSemaphore::remove`]) after our exclusive probe failed, or the
-    /// lock file holds garbage.
+    /// Uses the set whose id another process stored at `rlock`. It first
+    /// checks, as C does, that we may read and change the set
+    /// ([`check_access`]).
+    ///
+    /// Returns `None` if the id names no set. The error for that is
+    /// `EINVAL`, and some systems say `EIDRM` for a removed set. Either
+    /// the last user removed the set ([`SysVSemaphore::remove`]) after our
+    /// exclusive probe failed, or the lock file holds garbage.
     pub fn attach(
         map: &LockMap,
         rlock: usize,
@@ -1111,8 +1215,8 @@ mod sysv {
         use std::fs::File;
         use std::os::unix::ffi::OsStrExt;
 
-        /// Where the tests put the set: `mtb_semid` at 20, `mt2_wlocked`
-        /// at 64, as in the version 2 layout of these BSDs.
+        /// Where the tests put the set: `mtb_semid` at 20 and
+        /// `mt2_wlocked` at 64, as in the version 2 layout of these BSDs.
         const RLOCK: usize = 20;
         const WLOCK: usize = 64;
 
@@ -1133,9 +1237,10 @@ mod sysv {
             unsafe { semctl(semid, c_int::from(semnum), GETVAL) }
         }
 
-        /// A lock file whose `ftok` key had no set, and a set of `nsems`
-        /// semaphores that we then create at that key, as another program
-        /// whose key collides with the lock file's would.
+        /// Returns a lock file whose `ftok` key had no set, and a set of
+        /// `nsems` semaphores that we then create at that key. Another
+        /// program whose key collides with that of the lock file would
+        /// create such a set.
         fn file_with_set(nsems: c_int) -> (File, c_int) {
             // Files whose key is taken stay open, so that the next one
             // gets another inode.
@@ -1165,13 +1270,13 @@ mod sysv {
         }
 
         /// `mti_format` of the version 2 lock file of OpenBSD, NetBSD and
-        /// DragonFly (`MDB_LOCK_TYPE` 8), which the tests' lock files
-        /// carry.
+        /// DragonFly (`MDB_LOCK_TYPE` 8). The lock files of the tests
+        /// carry it.
         const FORMAT: u32 = 0x2889_a002;
 
-        /// What a process that died with the environment open leaves in
-        /// the lock file: a version 2 table naming set `semid`, with both
-        /// flags still set.
+        /// Writes what a process that died with the environment open
+        /// leaves in the lock file. That is a version 2 table naming set
+        /// `semid`, with both flags still set.
         fn name_set(map: &LockMap, semid: c_int) {
             map.store_u32(TXNINFO_MAGIC, MDB_MAGIC);
             map.store_u32(TXNINFO_FORMAT, FORMAT);
@@ -1180,9 +1285,10 @@ mod sysv {
             map.store_i32(WLOCK, 1);
         }
 
-        /// What `IPC_SET` says to us for a set of another account (its
-        /// owner and creator someone else, we not root), which one account
-        /// cannot make: stands in for `check_access` in `check_reusable`.
+        /// Stands in for `check_access` in `check_reusable`. It returns
+        /// what `IPC_SET` says to us for a set of another account, where
+        /// the owner and creator are someone else and we are not root. One
+        /// account cannot make such a set.
         fn not_owner(_: c_int) -> io::Result<()> {
             Err(io::Error::from_raw_os_error(libc::EPERM))
         }
@@ -1196,11 +1302,13 @@ mod sysv {
             r.err().and_then(|e| e.raw_os_error())
         }
 
-        /// Another program's set at the lock file's key with more
-        /// semaphores than ours: `create` refuses it and changes nothing
-        /// (C 1.0's `SETALL` would read three values from its two-element
-        /// array). The size check comes first: the set is ours (the owner
-        /// branch would take it), and a lock file that names it does not
+        /// A set of another program at the key of the lock file, with more
+        /// semaphores than ours. `create` refuses it and changes nothing.
+        /// C 1.0's `SETALL` would read three values from its two-element
+        /// array.
+        ///
+        /// The size check comes first. The set is ours, so the owner
+        /// branch would take it. A lock file that names the set does not
         /// help either.
         #[test]
         fn create_refuses_larger_set() {
@@ -1225,9 +1333,10 @@ mod sysv {
             assert_eq!(map.load_i32(RLOCK + size_of::<c_int>()), 1);
         }
 
-        /// The owner branch: a set of two at the key that we own, with a
-        /// lock file that names no set (new, or reset since): `create`
-        /// takes it over and resets both semaphores, as C does.
+        /// The owner branch. There is a set of two at the key that we own,
+        /// and the lock file names no set, because it is new or was reset
+        /// since. `create` takes the set over and resets both semaphores,
+        /// as C does.
         #[test]
         fn create_reuses_set_of_two() {
             let (f, id) = file_with_set(2);
@@ -1250,11 +1359,13 @@ mod sysv {
             }
         }
 
-        /// The lock-file branch: the lock file names the set of two at the
+        /// The lock-file branch. The lock file names the set of two at the
         /// key, as a process that died with the environment open leaves
-        /// them. `check_reusable` takes it without the owner check, so a
-        /// set another account left behind would be taken too (played by
-        /// `not_owner`); `create` then resets the set and the flags.
+        /// them.
+        ///
+        /// `check_reusable` takes the set without the owner check. So a
+        /// set that another account left behind would be taken too, which
+        /// `not_owner` plays. `create` then resets the set and the flags.
         #[test]
         fn create_takes_over_set_the_lock_file_names() {
             let (f, id) = file_with_set(2);
@@ -1271,12 +1382,17 @@ mod sysv {
             assert_eq!((map.load_i32(RLOCK + 4), map.load_i32(WLOCK)), (0, 0));
         }
 
-        /// A set of two at the key that the lock file does not name: taken
-        /// if it is ours (owner branch), refused with `EEXIST` if it is
-        /// another account's (played by `not_owner`): another program's
-        /// set whose key collides, which C would take over. The lock file
-        /// names no set (new: `None`), another set, or names this one in a
-        /// table of another format (then `rlock` is not `mtb_semid`).
+        /// A set of two at the key that the lock file does not name.
+        ///
+        /// * It is taken if it is ours (the owner branch).
+        /// * It is refused with `EEXIST` if it is that of another account,
+        ///   which `not_owner` plays. That is a set of another program
+        ///   whose key collides, which C would take over.
+        ///
+        /// The lock file does not name the set in three ways. It names no
+        /// set (new, `None`). It names another set. Or it names this one
+        /// in a table of another format, where `rlock` is not `mtb_semid`.
+        ///
         /// Errors other than a refusal pass through.
         #[test]
         fn check_reusable_refuses_unnamed_set_of_another_account() {
@@ -1300,7 +1416,7 @@ mod sysv {
         }
 
         /// The lock file names a set only if it holds a version 2 table of
-        /// this platform: a new file is all zeros, and 0 is a valid id.
+        /// this platform. A new file is all zeros, and 0 is a valid id.
         #[test]
         fn named_set_needs_a_table_of_this_format() {
             let f = tempfile::tempfile().unwrap();
@@ -1326,9 +1442,9 @@ mod sysv {
             assert_eq!(ftok_key(&f.as_file().metadata().unwrap()), want);
         }
 
-        /// Lock, unlock, a second handle on the set, and the robustness:
-        /// a process that dies holding the writer lock leaves it free and
-        /// its flag set, and the next holder is told.
+        /// Lock, unlock, a second handle on the set, and the robustness. A
+        /// process that dies while it holds the writer lock leaves the
+        /// lock free and its flag set, and the next holder is told.
         #[test]
         fn protocol() {
             let f = tempfile::tempfile().unwrap();
@@ -1354,8 +1470,8 @@ mod sysv {
             w2.unlock().unwrap();
 
             // A child takes the writer lock and exits without releasing it.
-            // SAFETY: the child only calls semop (through `lock`, which
-            // does not allocate on success) and _exit.
+            // SAFETY: the child only calls semop and _exit. It calls semop
+            // through `lock`, which does not allocate on success.
             let pid = unsafe { libc::fork() };
             assert!(pid >= 0);
             if pid == 0 {
@@ -1368,7 +1484,7 @@ mod sysv {
             // SAFETY: waits for our own child.
             assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
             assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
-            // SEM_UNDO gave the semaphore back; the flag is still set.
+            // SEM_UNDO gave the semaphore back. The flag is still set.
             assert_eq!(value(w.semid, WRITER), 1);
             assert_eq!(map.load_i32(WLOCK), 1);
             assert_eq!(w.lock().unwrap(), LockStatus::OwnerDied);
@@ -1376,7 +1492,7 @@ mod sysv {
             assert_eq!(w.lock().unwrap(), LockStatus::Acquired);
             w.unlock().unwrap();
 
-            // The last user removes the set; a later opener finds it gone.
+            // The last user removes the set. A later opener finds it gone.
             r.remove();
             assert_eq!(value(r.semid, READER), -1);
             assert!(attach(&map, RLOCK, WLOCK).unwrap().is_none());

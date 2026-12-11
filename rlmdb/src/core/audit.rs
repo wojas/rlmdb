@@ -1,14 +1,18 @@
-//! Test support: a page audit of the newest snapshot, in the spirit of the
-//! C peer's `check-freelist` (interop/c/cpeer_pagewalk.c), for unit
-//! tests that cannot reach the C tools.
+//! Test support: a page audit of the newest snapshot. It is in the spirit
+//! of the C peer's `check-freelist` (interop/c/cpeer_pagewalk.c), and is
+//! for unit tests that cannot reach the C tools.
 //!
-//! Every page from 2 to `last_pgno` must be used exactly once: by a tree
-//! (branch, leaf and overflow pages of the free DB, the main DB, the named
-//! DBs and their `DUP_SORT` sub-DBs) or listed in a free DB record; and
-//! each DB record's depth and page counts must match its tree.
+//! The audit checks two things:
 //!
-//! [`page_use`] reports who uses which page in any snapshot, for tests that
-//! check which pages a writer may reuse while a reader pins one.
+//! * Every page from 2 to `last_pgno` is used exactly once. A page is
+//!   used by a tree, or it is listed in a free DB record. The trees are
+//!   those of the free DB, the main DB, the named DBs and their
+//!   `DUP_SORT` sub-DBs, with their branch, leaf and overflow pages.
+//! * The depth and the page counts of each DB record match its tree.
+//!
+//! [`page_use`] reports who uses which page in any snapshot. It is for
+//! tests that check which pages a writer may reuse while a reader pins
+//! one.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -124,8 +128,9 @@ impl Audit<'_, '_> {
 /// Who uses the pages of a snapshot (see [`page_use`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PageUse {
-    /// The pages of every tree: the free DB, the main DB, the named DBs and
-    /// their `DUP_SORT` sub-DBs, overflow runs.
+    /// The pages of every tree. The trees are those of the free DB, the
+    /// main DB, the named DBs and their `DUP_SORT` sub-DBs. Overflow runs
+    /// are included.
     pub(crate) tree: BTreeSet<u64>,
     /// The pages listed in free DB records, with the record's txnid.
     pub(crate) free: BTreeMap<u64, u64>,
@@ -133,8 +138,9 @@ pub(crate) struct PageUse {
     pub(crate) last_pgno: u64,
 }
 
-/// Who uses which page in the snapshot of `txn`. Panics, like [`audit`],
-/// on a page used twice or a DB record that does not match its tree.
+/// Returns who uses which page in the snapshot of `txn`. Like [`audit`],
+/// it panics on a page used twice and on a DB record that does not match
+/// its tree.
 pub(crate) fn page_use(txn: &RoTxn<'_>) -> PageUse {
     let core = txn.core();
     let mut a = Audit {
@@ -169,7 +175,8 @@ pub(crate) fn page_use(txn: &RoTxn<'_>) -> PageUse {
     uses
 }
 
-/// Audits the newest snapshot of `env` (see the module documentation).
+/// Audits the newest snapshot of `env`. The module documentation says
+/// what is checked.
 pub(crate) fn audit(env: &Environment) {
     let txn = env.begin_ro_txn().unwrap();
     let uses = page_use(&txn);

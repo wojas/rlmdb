@@ -1,23 +1,27 @@
 //! In-place edits of a page buffer: the byte-shuffling halves of
 //! `mdb_node_add`, `mdb_node_del`, `mdb_node_shrink` and `mdb_update_key`.
 //!
-//! Everything here works on one `&mut [u8]` that is exactly a page (or a
-//! `P_SUBP` sub-page inside a leaf node: offsets in a sub-page are relative
-//! to its start, so the same code applies). The B-tree logic around these
-//! edits (choosing the node size, allocating overflow pages, splitting when
-//! a page is full, fixing up cursors) lives in the write-transaction
-//! modules.
+//! Everything here works on one `&mut [u8]` that is exactly a page. The
+//! buffer may also be a `P_SUBP` sub-page inside a leaf node. Offsets in
+//! a sub-page are relative to its start, so the same code applies.
 //!
-//! The functions mirror the C byte layout exactly, because C readers parse
-//! these pages. They return `None` when the page is malformed (an offset
-//! or count that points outside the buffer) instead of panicking; callers
-//! turn that into `MDB_CORRUPTED`.
+//! The B-tree logic around these edits lives in the write-transaction
+//! modules. That logic chooses the node size, allocates overflow pages,
+//! splits a page that is full and fixes up cursors.
 //!
-//! Every function takes the environment's [`Layout`]. Offsets passed in and
-//! out (`lower`, `upper`, `ptr`, node offsets) are from the start of the
-//! buffer; the layout's `PAGEBASE` is added when a stored `mp_lower`,
-//! `mp_upper` or `mp_ptrs[i]` is read and subtracted when one is written,
-//! so the algorithms below are C's with `PAGEBASE` folded in.
+//! The functions mirror the C byte layout exactly, because C readers
+//! parse these pages. For a malformed page they return `None` and do not
+//! panic. A page is malformed if an offset or a count points outside the
+//! buffer. Callers turn the `None` into `MDB_CORRUPTED`.
+//!
+//! # Offsets and `PAGEBASE`
+//!
+//! Every function takes the [`Layout`] of the environment. Offsets that
+//! are passed in and out are from the start of the buffer. These are
+//! `lower`, `upper`, `ptr` and node offsets. The `PAGEBASE` of the layout
+//! is added when a stored `mp_lower`, `mp_upper` or `mp_ptrs[i]` is read,
+//! and subtracted when one is written. So the algorithms below are C's
+//! with `PAGEBASE` folded in.
 
 pub(crate) use crate::format::layout::even;
 use crate::format::layout::{
@@ -56,13 +60,15 @@ pub(crate) fn pad(l: &Layout, p: &[u8]) -> u16 {
     hdr(p, l.pad_offset())
 }
 
-/// Sets `mp_lower` to `v - PAGEBASE` (`v` is from the page start).
+/// Sets `mp_lower` to `v - PAGEBASE`. `v` is an offset from the page
+/// start.
 #[inline]
 pub(crate) fn set_lower(l: &Layout, p: &mut [u8], v: usize) {
     put_u16(p, l.lower_offset(), (v - l.ptr_base) as u16);
 }
 
-/// Sets `mp_upper` to `v - PAGEBASE` (`v` is from the page start).
+/// Sets `mp_upper` to `v - PAGEBASE`. `v` is an offset from the page
+/// start.
 #[inline]
 pub(crate) fn set_upper(l: &Layout, p: &mut [u8], v: usize) {
     put_u16(p, l.upper_offset(), (v - l.ptr_base) as u16);
@@ -86,14 +92,14 @@ pub(crate) fn set_overflow_pages(l: &Layout, p: &mut [u8], pages: u32) {
     crate::format::put_u32(p, l.pages_offset(), pages);
 }
 
-/// `mp_pages` of the first page of an overflow run (`None` if `p` is
-/// shorter than a header).
+/// Returns `mp_pages` of the first page of an overflow run, or `None` if
+/// `p` is shorter than a header.
 #[inline]
 pub(crate) fn overflow_pages(l: &Layout, p: &[u8]) -> Option<u32> {
     crate::format::get_u32(p, l.pages_offset())
 }
 
-/// Sets `mp_pgno` (the first 8 bytes in every format).
+/// Sets `mp_pgno`, the first 8 bytes in every format.
 #[inline]
 pub(crate) fn set_pgno(p: &mut [u8], pgno: u64) {
     put_u64(p, 0, pgno);
@@ -105,9 +111,12 @@ pub(crate) fn num_keys(l: &Layout, p: &[u8]) -> usize {
     l.num_keys(hdr(p, l.lower_offset()))
 }
 
-/// `SIZELEFT`: modulo 2^16 for a `P_LEAF2` page, as C computes it (see
-/// [`leaf2_count`] and `PageRef::size_left`); 0 if a corrupt `mp_upper`
-/// lies below `mp_lower` on any other page.
+/// `SIZELEFT`, the free space of the page.
+///
+/// * For a `P_LEAF2` page it is computed modulo 2^16, as C computes it.
+///   See [`leaf2_count`] and `PageRef::size_left`.
+/// * For any other page it is 0 if a corrupt `mp_upper` lies below
+///   `mp_lower`.
 #[inline]
 pub(crate) fn size_left(l: &Layout, p: &[u8]) -> usize {
     if flags(l, p) & P_LEAF2 != 0 {
@@ -124,7 +133,8 @@ pub(crate) fn ptr(l: &Layout, p: &[u8], i: usize) -> Option<usize> {
     get_u16(p, l.ptrs_offset() + 2 * i).map(|v| usize::from(v) + l.ptr_base)
 }
 
-/// Sets `mp_ptrs[i]` to `v - PAGEBASE` (`v` is from the page start).
+/// Sets `mp_ptrs[i]` to `v - PAGEBASE`. `v` is an offset from the page
+/// start.
 #[inline]
 pub(crate) fn set_ptr(l: &Layout, p: &mut [u8], i: usize, v: usize) -> Option<()> {
     let off = l.ptrs_offset() + 2 * i;
@@ -148,8 +158,8 @@ fn node_hdr(p: &[u8], off: usize) -> Option<(usize, u16, usize)> {
     ))
 }
 
-/// The byte range of the inline data of leaf node `i` (`NODEDATA`,
-/// `NODEDSZ` bytes).
+/// Returns the byte range of the inline data of leaf node `i`. That is
+/// `NODEDSZ` bytes at `NODEDATA`.
 pub(crate) fn node_data_range(l: &Layout, p: &[u8], i: usize) -> Option<std::ops::Range<usize>> {
     if i >= num_keys(l, p) {
         return None;
@@ -161,10 +171,11 @@ pub(crate) fn node_data_range(l: &Layout, p: &[u8], i: usize) -> Option<std::ops
     (end <= p.len()).then_some(start..end)
 }
 
-/// Replaces the overflow reference stored as the data of `F_BIGDATA` leaf
-/// node `i` with `r` (0.9 stores only `r.pgno`). The node's data size is
-/// that of the value, not of the reference, so [`node_data_range`] does
-/// not apply.
+/// Replaces the overflow reference that is stored as the data of
+/// `F_BIGDATA` leaf node `i` with `r`. 0.9 stores only `r.pgno`.
+///
+/// The data size of the node is that of the value, not that of the
+/// reference. So [`node_data_range`] does not apply.
 pub(crate) fn set_node_overflow_ref(
     l: &Layout,
     p: &mut [u8],
@@ -207,8 +218,8 @@ pub(crate) fn set_node_pgno(l: &Layout, p: &mut [u8], i: usize, pgno: u64) -> Op
 pub(crate) enum NodeBody<'a> {
     /// A branch node pointing at a child (`SETPGNO`).
     Branch(u64),
-    /// A leaf node with `size` bytes of data stored inline, copied from the
-    /// slice (which must be `size` long).
+    /// A leaf node with `size` bytes of data stored inline. The data is
+    /// copied from the slice, which must be `size` long.
     Inline(&'a [u8]),
     /// A leaf node whose `size` inline bytes are left as they are
     /// (`MDB_RESERVE`).
@@ -218,10 +229,15 @@ pub(crate) enum NodeBody<'a> {
     Overflow { r: OverflowRef, size: usize },
 }
 
-/// The `update:` part of `mdb_node_add`: make room in the pointer array at
-/// `indx`, carve `node_size` bytes (already `EVEN`) off the top of the free
-/// space and write the node header, key and body there. The caller has
-/// checked that the node fits. Returns the node's offset in the page.
+/// The `update:` part of `mdb_node_add`. It does three things:
+///
+/// 1. It makes room in the pointer array at `indx`.
+/// 2. It carves `node_size` bytes off the top of the free space.
+///    `node_size` is already `EVEN`.
+/// 3. It writes the node header, the key and the body there.
+///
+/// The caller has checked that the node fits. Returns the offset of the
+/// node in the page.
 pub(crate) fn insert_node(
     l: &Layout,
     p: &mut [u8],
@@ -235,8 +251,8 @@ pub(crate) fn insert_node(
     if indx > nkeys {
         return None;
     }
-    // Move higher pointers up one slot (one move of the pointer bytes, as
-    // C's loop over `mp_ptrs` does them one by one).
+    // Move higher pointers up one slot. This is one move of the pointer
+    // bytes. C's loop over `mp_ptrs` moves them one by one.
     let ptrs = l.ptrs_offset();
     p.get_mut(ptrs + 2 * indx..ptrs + 2 * (nkeys + 1))?
         .copy_within(..2 * (nkeys - indx), 2);
@@ -296,22 +312,31 @@ pub(crate) fn insert_leaf2(
 }
 
 /// The `mp_lower`/`mp_upper` bookkeeping of a `P_LEAF2` page after `n`
-/// items of `ksize` bytes were added to it (`n < 0`: removed), as
-/// `mdb_node_add`, `mdb_node_del` and `mdb_page_split` do it.
+/// items of `ksize` bytes were added to it. A negative `n` means that
+/// items were removed. This is what `mdb_node_add`, `mdb_node_del` and
+/// `mdb_page_split` do.
 ///
-/// A `P_LEAF2` page has no pointer array and no node area; C uses the two
-/// fields "just for counting": `mp_lower` grows by `sizeof(indx_t)` per
-/// item, so that `NUMKEYS` works, and `mp_upper` drops by
-/// `ksize - sizeof(indx_t)`, so that `SIZELEFT` drops by `ksize`. C
-/// computes that difference unsigned and stores the result modulo 2^16:
-/// for 1-byte items (`MDB_DUPFIXED` values of one byte) it is negative,
-/// and `mp_upper` grows by one per item, past the end of the page. That is
-/// what C writes and what C readers expect (they never use `mp_upper` of a
-/// `P_LEAF2` page as an offset), so the stored fields are updated here
-/// with the same wrapping 16-bit arithmetic, for every `ksize`. On 1.0's
-/// 64 KiB pages the stored `mp_upper` starts at 65,512 and wraps to 0 at
-/// the 24th 1-byte item; [`size_left`] subtracts modulo 2^16 as `SIZELEFT`
-/// does, so the free space stays exact.
+/// A `P_LEAF2` page has no pointer array and no node area. C uses the two
+/// fields "just for counting":
+///
+/// * `mp_lower` grows by `sizeof(indx_t)` per item, so that `NUMKEYS`
+///   works.
+/// * `mp_upper` drops by `ksize - sizeof(indx_t)`, so that `SIZELEFT`
+///   drops by `ksize`.
+///
+/// C computes that difference unsigned and stores the result modulo 2^16.
+/// For 1-byte items, that is, `MDB_DUPFIXED` values of one byte, the
+/// difference is negative. `mp_upper` then grows by one per item, past
+/// the end of the page.
+///
+/// That is what C writes and what C readers expect. They never use the
+/// `mp_upper` of a `P_LEAF2` page as an offset. So the stored fields are
+/// updated here with the same wrapping 16-bit arithmetic, for every
+/// `ksize`.
+///
+/// On 1.0's 64 KiB pages the stored `mp_upper` starts at 65,512 and wraps
+/// to 0 at the 24th 1-byte item. [`size_left`] subtracts modulo 2^16 as
+/// `SIZELEFT` does, so the free space stays exact.
 pub(crate) fn leaf2_count(l: &Layout, p: &mut [u8], n: isize, ksize: usize) {
     let n = n as i64;
     let lower = i64::from(hdr(p, l.lower_offset())) + 2 * n;
@@ -321,8 +346,9 @@ pub(crate) fn leaf2_count(l: &Layout, p: &mut [u8], n: isize, ksize: usize) {
     put_u16(p, l.upper_offset(), upper as u16);
 }
 
-/// The on-page size of node `i` (header, key and inline data or overflow
-/// reference), `EVEN`, as `mdb_node_del` computes it.
+/// Returns the on-page size of node `i`, as `mdb_node_del` computes it.
+/// The size covers the header, the key and the inline data or the
+/// overflow reference. It is rounded up with `EVEN`.
 fn node_size(l: &Layout, p: &[u8], off: usize, is_leaf: bool) -> Option<usize> {
     let (ksize, nflags, dsize) = node_hdr(p, off)?;
     let mut sz = NODE_SIZE + l.node_key_len(ksize);
@@ -355,9 +381,10 @@ pub(crate) fn delete_node(l: &Layout, p: &mut [u8], indx: usize, ksize: usize) -
 
     let node_ofs = ptr(l, p, indx)?;
     let sz = node_size(l, p, node_ofs, pflags & P_LEAF != 0)?;
-    // Drop the pointer and move the nodes below the deleted one up by its
-    // size: stored values, as C's loop over `mp_ptrs` does (`node_ofs` is
-    // the stored value plus `PAGEBASE`; `as u16` truncates as C does).
+    // Drop the pointer, and move the nodes below the deleted one up by
+    // its size. This works on the stored values, as C's loop over
+    // `mp_ptrs` does. `node_ofs` is the stored value plus `PAGEBASE`, and
+    // `as u16` truncates as C does.
     let first = l.ptrs_offset();
     let ptrs = p.get_mut(first..first + 2 * numkeys)?;
     let below = node_ofs - l.ptr_base;
@@ -400,8 +427,8 @@ pub(crate) fn shrink_node(l: &Layout, p: &mut [u8], indx: usize, page_pgno: u64)
         }
         nsize
     } else {
-        // The pointer array moves up by `delta` (into the destination
-        // sub-page); its entries shrink by `delta` because the sub-page
+        // The pointer array moves up by `delta`, into the destination
+        // sub-page. Its entries shrink by `delta`, because the sub-page
         // now starts `delta` bytes later.
         let xp = sp + delta;
         for i in (0..sub_keys).rev() {
@@ -437,8 +464,9 @@ pub(crate) fn shrink_node(l: &Layout, p: &mut [u8], indx: usize, page_pgno: u64)
 pub(crate) enum KeyUpdate {
     /// The key was replaced in place.
     Done,
-    /// The page has no room for the longer key: the caller must delete the
-    /// node and re-insert it with a split (`mdb_update_key`'s fallback).
+    /// The page has no room for the longer key. The caller must delete
+    /// the node and insert it again with a split, which is the fallback
+    /// of `mdb_update_key`.
     NeedsSplit,
 }
 
@@ -537,8 +565,9 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    /// `insert_node` and `delete_node` as they were, moving one pointer at
-    /// a time, for [`pointer_moves_match_the_per_pointer_loop`].
+    /// Versions of `insert_node` and `delete_node` that move one pointer
+    /// at a time, as C's loops do.
+    /// [`pointer_moves_match_the_per_pointer_loop`] compares against them.
     fn insert_node_reference(
         l: &Layout,
         p: &mut [u8],
@@ -604,10 +633,11 @@ mod tests {
         Some(())
     }
 
-    /// The pointer moves of `insert_node` (one `copy_within`) and
-    /// `delete_node` (one pass over the stored values) leave the pages the
-    /// per-pointer loops of C left, in both layouts, at every index; on a
-    /// page whose `mp_lower` claims more pointers than fit, both fail.
+    /// `insert_node` moves the pointers with one `copy_within`, and
+    /// `delete_node` with one pass over the stored values. Both must
+    /// leave the pages that the per-pointer loops of C leave, in both
+    /// layouts and at every index. On a page whose `mp_lower` claims more
+    /// pointers than fit, both must fail.
     #[test]
     fn pointer_moves_match_the_per_pointer_loop() {
         for l in [&V09, &crate::format::layout::V10] {
@@ -686,9 +716,9 @@ mod tests {
         assert!(insert_leaf2(L, &mut buf, 0, b"xx", 4).is_none());
     }
 
-    /// 1-byte items: C's unsigned `mp_upper -= ksize - sizeof(indx_t)`
-    /// moves `mp_upper` up by one per item, past the page end, while
-    /// `SIZELEFT` still drops by one; deleting moves it back.
+    /// With 1-byte items, C's unsigned `mp_upper -= ksize - sizeof(indx_t)`
+    /// moves `mp_upper` up by one per item, past the page end. `SIZELEFT`
+    /// still drops by one. Deleting moves `mp_upper` back.
     #[test]
     fn leaf2_one_byte_items() {
         for l in [&V09, V10L] {
@@ -715,9 +745,10 @@ mod tests {
     }
 
     /// On 1.0's 64 KiB pages the stored `mp_upper` of a `P_LEAF2` page of
-    /// 1-byte items starts at 65,512 and wraps to 0 at the 24th item;
-    /// `SIZELEFT` is the 16-bit difference, as C's, and stays exact. On
-    /// other pages an `mp_upper` below `mp_lower` is damage: no room.
+    /// 1-byte items starts at 65,512 and wraps to 0 at the 24th item.
+    /// `SIZELEFT` is the 16-bit difference, as in C, and stays exact. On
+    /// other pages an `mp_upper` below `mp_lower` is damage, and the page
+    /// has no room.
     #[test]
     fn leaf2_upper_wraps_on_64k_pages() {
         let l = V10L;

@@ -1,34 +1,54 @@
 //! Write transactions: [`RwTxn`] and [`RwCursor`].
 //!
-//! Life cycle (C function, mdb.c line):
+//! # Life cycle
 //!
-//! * [`Environment::begin_rw_txn`] = `mdb_txn_begin` + the write branch of
-//!   `mdb_txn_renew0` (line 2758): lock the shared writer mutex (after the
-//!   in-process writer state, see `WriterState`), take the last committed
-//!   txnid from the lock file (`mti_txnid`), read its meta page, and start
-//!   txn `last + 1` from it.
-//! * Changes go to owned page copies (`super::dirty`); every read of the
-//!   transaction sees them because `TxnCore::page` looks there first.
-//! * [`RwTxn::commit`] = `mdb_txn_commit` (line 3791, see `super::commit`):
-//!   write named DB records into the main DB, save the free list, write the
-//!   dirty pages, sync, write the meta page, publish the txnid.
-//!   [`RwTxn::prepare`] (LMDB 1.0's `mdb_txn_prepare`) does all but the
-//!   last two, which [`PreparedTxn::commit`](crate::core::PreparedTxn::commit)
-//!   does later.
-//! * [`RwTxn::abort`] or dropping the transaction = `mdb_txn_abort` /
-//!   `mdb_txn_end`: discard the dirty pages, close handles of databases
-//!   created by the transaction, unlock.
+//! Each step names its C function and the line in mdb.c.
 //!
-//! * [`RwTxn::begin_nested_txn`] = `mdb_txn_begin` with a parent (see
-//!   `super::nested`): a child transaction whose changes become the parent's
-//!   when it commits and vanish when it aborts.
-//! * When the dirty list approaches `MDB_IDL_UM_MAX` pages, some dirty
-//!   pages are written to the data file early (`mdb_page_spill`, see
-//!   `super::spill`), so transactions of any size can commit.
+//! **Begin.** [`Environment::begin_rw_txn`] is `mdb_txn_begin` with the
+//! write branch of `mdb_txn_renew0` (line 2758):
 //!
-//! An `RwTxn` is `!Send`: on Linux the writer mutex is a pthread mutex owned
-//! by the locking thread, so the transaction must end on the thread that
-//! began it.
+//! 1. Lock the in-process writer state, see `WriterState`.
+//! 2. Lock the shared writer mutex.
+//! 3. Take the last committed txnid from the lock file (`mti_txnid`).
+//! 4. Read the meta page of that txnid.
+//! 5. Start transaction `last + 1` from it.
+//!
+//! **Changes.** Changes go to owned copies of pages (`super::dirty`).
+//! Every read of the transaction sees them, because `TxnCore::page` looks
+//! there first.
+//!
+//! **Commit.** [`RwTxn::commit`] is `mdb_txn_commit` (line 3791, see
+//! `super::commit`):
+//!
+//! 1. Write the records of the named DBs into the main DB.
+//! 2. Save the free list.
+//! 3. Write the dirty pages.
+//! 4. Sync.
+//! 5. Write the meta page.
+//! 6. Publish the txnid.
+//!
+//! [`RwTxn::prepare`] is LMDB 1.0's `mdb_txn_prepare`. It does all but the
+//! last two steps. [`PreparedTxn::commit`](crate::core::PreparedTxn::commit)
+//! does those later.
+//!
+//! **Abort.** [`RwTxn::abort`], or dropping the transaction, is
+//! `mdb_txn_abort` and `mdb_txn_end`. It discards the dirty pages, closes
+//! the handles of databases that the transaction created, and unlocks.
+//!
+//! **Nested transactions.** [`RwTxn::begin_nested_txn`] is `mdb_txn_begin`
+//! with a parent, see `super::nested`. The changes of the child
+//! transaction become those of the parent when it commits. They vanish
+//! when it aborts.
+//!
+//! **Spilling.** When the dirty list approaches `MDB_IDL_UM_MAX` pages,
+//! some dirty pages are written to the data file early (`mdb_page_spill`,
+//! see `super::spill`). So transactions of any size can commit.
+//!
+//! # Threads
+//!
+//! An `RwTxn` is `!Send`. On Linux the writer mutex is a pthread mutex
+//! that the locking thread owns. So the transaction must end on the
+//! thread that began it.
 
 use std::sync::MutexGuard;
 
@@ -55,95 +75,110 @@ use crate::idl::Idl;
 
 /// `MDB_TXN_FINISHED`: the transaction ended.
 pub(crate) const TXN_FINISHED: u32 = 0x01;
-/// `MDB_TXN_ERROR`: an operation failed half-way; only abort is allowed.
+/// `MDB_TXN_ERROR`: an operation failed half-way. Only abort is allowed.
 pub(crate) const TXN_ERROR: u32 = 0x02;
-/// `MDB_TXN_DIRTY`: must write a meta page even without dirty pages.
+/// `MDB_TXN_DIRTY`: the commit must write a meta page, also without dirty
+/// pages.
 pub(crate) const TXN_DIRTY: u32 = 0x04;
-/// `MDB_TXN_SPILLS`: the transaction (or a parent) spilled pages.
+/// `MDB_TXN_SPILLS`: the transaction or a parent spilled pages.
 pub(crate) const TXN_SPILLS: u32 = 0x08;
 /// `MDB_TXN_HAS_CHILD`: a nested transaction is active.
 pub(crate) const TXN_HAS_CHILD: u32 = 0x10;
 /// `MDB_TXN_BLOCKED`: most operations are illegal.
 pub(crate) const TXN_BLOCKED: u32 = TXN_FINISHED | TXN_ERROR | TXN_HAS_CHILD;
 
-/// The write-only part of `MDB_txn`, plus the free-page state C keeps in
-/// `MDB_env` while a writer runs (`me_pghead`, `me_pglast`).
+/// The part of `MDB_txn` that only write transactions use. It also holds
+/// the free-page state that C keeps in `MDB_env` while a writer runs
+/// (`me_pghead`, `me_pglast`).
 #[derive(Debug, Default)]
 pub(crate) struct WriteState {
     /// `mt_flags` (`TXN_*`).
     pub(crate) flags: u32,
-    /// `mt_free_pgs`: pages this transaction stopped using. Unsorted until
-    /// `mdb_freelist_save` writes it under this transaction's id.
+    /// `mt_free_pgs`: pages this transaction stopped using. The list is
+    /// unsorted until `mdb_freelist_save` writes it under the id of this
+    /// transaction.
     pub(crate) free_pgs: Idl,
-    /// `mt_loose_pgs`: dirty pages freed again in this transaction, reused
-    /// first by `mdb_page_alloc` (last freed first). They stay in the dirty
-    /// list, marked `P_LOOSE`.
+    /// `mt_loose_pgs`: dirty pages that this transaction freed again.
+    /// `mdb_page_alloc` reuses them first, the last freed one first. They
+    /// stay in the dirty list, marked `P_LOOSE`.
     pub(crate) loose: Vec<u64>,
     /// `mt_dirty_room`: how many more pages may become dirty.
     pub(crate) dirty_room: usize,
-    /// `me_pghead`: pages reclaimed from the free DB, descending; `None`
-    /// until the first record is read (C's `NULL`, which some code tests).
+    /// `me_pghead`: pages reclaimed from the free DB, in descending order.
+    /// It is `None` until the first record is read. That is C's `NULL`,
+    /// which some code tests.
     pub(crate) pghead: Option<Idl>,
     /// `me_pglast`: id of the last free DB record merged into `pghead`.
     pub(crate) pglast: u64,
     /// `me_pgoldest`, copied from the environment for the transaction.
     pub(crate) pg_oldest: u64,
-    /// `me_pbuf->mp_pad`, copied from the environment for the transaction
-    /// (see `WriterState::pbuf_pad`) and handed back when it ends, committed
-    /// or not, as C's scratch page keeps it.
+    /// `me_pbuf->mp_pad`, copied from the environment for the transaction,
+    /// see `WriterState::pbuf_pad`. It is handed back when the transaction
+    /// ends, committed or not. C's scratch page keeps it the same way.
     pub(crate) pbuf_pad: u16,
     /// The cursors of this transaction (`mt_cursors`).
     pub(crate) cursors: Arena,
-    /// The main DB record of the snapshot a top-level transaction began on
-    /// (to tell which named DBs exist again after an abort).
+    /// The main DB record of the snapshot that a top-level transaction
+    /// began on. It tells which named DBs exist again after an abort.
     pub(crate) base_main: Option<Db>,
-    /// `mm_mapsize` of the meta page a top-level transaction began from
-    /// (for `mdb_env_write_meta`).
+    /// `mm_mapsize` of the meta page that a top-level transaction began
+    /// from. `mdb_env_write_meta` needs it.
     pub(crate) base_mapsize: u64,
-    /// The txnid a top-level transaction began with, if the free-list save
-    /// split the pages it freed over several records and the transaction
-    /// commits under a higher txnid (feature `split-freelist`, see
-    /// `RwTxn::save_split_free_pgs`); `None` otherwise.
+    /// The txnid that a top-level transaction began with, or `None`.
+    ///
+    /// It is set if the free-list save split the pages it freed over
+    /// several records. The transaction then commits under a higher txnid.
+    /// This is the feature `split-freelist`, see
+    /// `RwTxn::save_split_free_pgs`.
     pub(crate) split_from: Option<u64>,
-    /// Handles closed by `drop_db` in this transaction (or its committed
-    /// children): slot index, the environment slot and its sequence number
-    /// before the close, so that a nested transaction that aborts can
-    /// reopen them.
+    /// Handles that `drop_db` closed in this transaction or in its
+    /// committed children. A nested transaction that aborts reopens them.
+    ///
+    /// Each entry holds the slot index, the slot of the environment and
+    /// its sequence number before the close.
     pub(crate) dropped: Vec<(usize, DbiSlot, u32)>,
     /// Spare byte buffers for the temporary pages and node data of puts
-    /// and splits (C's `me_pbuf` and stack buffers), see
-    /// [`RwTxn::take_scratch`]. A nested transaction borrows them.
+    /// and splits, see [`RwTxn::take_scratch`]. C uses `me_pbuf` and stack
+    /// buffers for these. A nested transaction borrows them.
     pub(crate) scratch: Vec<Vec<u8>>,
-    /// The pages `RwTxn::page_flush` writes at commit (page number, slot,
-    /// bytes), kept so that its memory is reused.
+    /// The pages that `RwTxn::page_flush` writes at commit, each with page
+    /// number, slot and bytes. The list is kept so that its memory is
+    /// reused.
     pub(crate) flush: Vec<(u64, PageSlot, usize)>,
 }
 
-/// How many spare buffers [`WriteState::scratch`] keeps: enough for a
-/// `DUPSORT` put (two) that splits a leaf and its parent (two each).
+/// How many spare buffers [`WriteState::scratch`] keeps. A `DUPSORT` put
+/// needs two. Splitting a leaf and its parent needs two each. This is
+/// enough for a put that does both.
 const SCRATCH_BUFS: usize = 8;
 
-/// How many entries the lists of a [`SpareTxn`] keep room for: the
-/// allocations of an ordinary transaction are kept, those of a huge one
-/// (more pages than this) go back to the allocator.
+/// How many entries the lists of a [`SpareTxn`] keep room for. The
+/// allocations of an ordinary transaction are kept. Those of a huge one,
+/// with more pages than this, go back to the allocator.
 const SPARE_ENTRIES: usize = 4096;
 
 /// How many cursor slots a [`SpareTxn`] keeps.
 const SPARE_CURSORS: usize = 16;
 
-/// The containers of a top-level write transaction, kept by the
-/// environment between write transactions (`WriterState::spare`, under
-/// the writer lock): [`RwTxn::begin`] takes them, and the end of the
-/// transaction empties them and gives them back, so that the next write
-/// transaction fills the same memory instead of allocating it again. C
-/// allocates its write transaction, with its dirty list and free list,
-/// once per environment (`me_txn0`, `me_dirty_list`, `me_free_pgs`); a
-/// small transaction here allocated a dozen vectors and freed them again.
-/// The dirty list brings its spare page buffers (C's `me_dpages`).
+/// The containers of a top-level write transaction. The environment keeps
+/// them between write transactions (`WriterState::spare`, under the
+/// writer lock).
 ///
-/// What is kept is bounded: lists keep room for up to `SPARE_ENTRIES`
-/// entries and the cursor arena up to `SPARE_CURSORS` slots; the page
-/// buffers follow the page pool's own policy (`PagePool::trim`).
+/// [`RwTxn::begin`] takes them. The end of the transaction empties them
+/// and gives them back. So the next write transaction fills the same
+/// memory and does not allocate it again. Without this, a small
+/// transaction would allocate a dozen vectors and free them again.
+///
+/// C allocates its write transaction once per environment, with its dirty
+/// list and free list (`me_txn0`, `me_dirty_list`, `me_free_pgs`). The
+/// dirty list brings its spare page buffers, which are C's `me_dpages`.
+///
+/// What is kept is bounded:
+///
+/// * Lists keep room for up to `SPARE_ENTRIES` entries.
+/// * The cursor arena keeps up to `SPARE_CURSORS` slots.
+/// * The page buffers follow the policy of the page pool
+///   (`PagePool::trim`).
 #[derive(Debug, Default)]
 pub(crate) struct SpareTxn {
     /// The DBI table (`TxnCore::dbs`).
@@ -175,11 +210,13 @@ impl SpareTxn {
     }
 }
 
-/// Wraps a write transaction for a mutating operation: if the operation
-/// panics (a user comparator, `set_compare`/`set_dupsort`), dropping the
-/// guard while unwinding marks the transaction failed (`MDB_TXN_ERROR`),
-/// because the tree may be half changed; a caller that catches the panic
-/// can then only abort, commit fails with `MdbError::BadTxn`.
+/// Wraps a write transaction for an operation that changes it. If the
+/// operation panics, the transaction is marked failed (`MDB_TXN_ERROR`).
+///
+/// A user comparator can panic (`set_compare`, `set_dupsort`). The tree
+/// may then be half changed. Dropping the guard while unwinding sets the
+/// mark. A caller that catches the panic can then only abort. A commit
+/// fails with `MdbError::BadTxn`.
 pub(crate) struct FailOnPanic<'a, 'env>(pub(crate) &'a mut RwTxn<'env>);
 
 impl Drop for FailOnPanic<'_, '_> {
@@ -203,25 +240,34 @@ impl std::ops::DerefMut for FailOnPanic<'_, '_> {
     }
 }
 
-/// The writer locks a write transaction holds: the in-process writer state
-/// of its handle and, unless `MDB_NOLOCK`, the shared writer mutex; with
-/// `MDB_NOLOCK`, the writer lock of every handle of the data file in the
-/// process instead. Dropping it unlocks in the reverse order (`Drop`, then
-/// the fields in order). [`Environment::rollback`] holds it too.
+/// The writer locks that a write transaction holds.
+/// [`Environment::rollback`] holds them too.
+///
+/// * With a lock file: the in-process writer state of its handle and the
+///   shared writer mutex.
+/// * With `MDB_NOLOCK`: the in-process writer state of its handle and the
+///   writer lock of every handle of the data file in the process.
+///
+/// Dropping it unlocks in the reverse order. `Drop` runs first, then the
+/// fields are dropped in their order.
 pub(crate) struct WriterLock<'env> {
     state: MutexGuard<'env, WriterState>,
-    /// `NO_LOCK`: the file's in-process writer lock (`registry::LocalShared`),
-    /// held only.
+    /// With `NO_LOCK`, the in-process writer lock of the file
+    /// (`registry::LocalShared`). It is only held.
     _file: Option<MutexGuard<'env, ()>>,
     shared: Option<&'env LockRegion>,
 }
 
 impl<'env> WriterLock<'env> {
-    /// Takes the writer locks of `env`, waiting for other writers of this
-    /// process and (with a lock file) of other processes: first, without a
-    /// lock file, the writer lock of every handle of the file in this
-    /// process, then the handle's writer state, then the shared writer
-    /// mutex (`LOCK_MUTEX(env->me_wmutex)`).
+    /// Takes the writer locks of `env`. It waits for other writers of this
+    /// process and, with a lock file, of other processes.
+    ///
+    /// The locks are taken in this order:
+    ///
+    /// 1. Without a lock file, the writer lock of every handle of the file
+    ///    in this process.
+    /// 2. The writer state of the handle.
+    /// 3. The shared writer mutex (`LOCK_MUTEX(env->me_wmutex)`).
     pub(crate) fn acquire(env: &'env Environment) -> Result<WriterLock<'env>> {
         let file = env.local_shared().map(|l| l.lock_writer());
         let state = env.lock_writer_state();
@@ -248,10 +294,12 @@ impl Drop for WriterLock<'_> {
 /// A read-write transaction (`MDB_txn` without `MDB_RDONLY`).
 ///
 /// Only one top-level write transaction exists per environment at a time,
-/// across all processes. Ends with [`commit`](RwTxn::commit),
-/// [`abort`](RwTxn::abort) or drop (which aborts). All read operations of
-/// [`Transaction`] work and see the transaction's own changes. A nested
-/// transaction ([`RwTxn::begin_nested_txn`]) is an `RwTxn` too.
+/// across all processes. It ends with [`commit`](RwTxn::commit),
+/// [`abort`](RwTxn::abort) or a drop, which aborts.
+///
+/// All read operations of [`Transaction`] work, and they see the changes
+/// of the transaction itself. A nested transaction
+/// ([`RwTxn::begin_nested_txn`]) is an `RwTxn` too.
 ///
 /// It must end on the thread that began it, so it is not `Send`:
 ///
@@ -280,14 +328,20 @@ impl std::fmt::Debug for RwTxn<'_> {
     }
 }
 
-/// A cursor handle of a write transaction for the handle-based cursor API
-/// ([`RwTxn::open_cursor`] & co., which the C API binds). Stale handles
-/// (closed, or from another transaction) are rejected with `EINVAL`.
+/// A cursor handle of a write transaction, for the handle-based cursor API
+/// ([`RwTxn::open_cursor`] and the functions next to it). The C API binds
+/// that API.
 ///
-/// A handle names the transaction's cursor arena by an identity no other
-/// transaction of the process shares (a nested transaction shares its
-/// parent's, so the parent's handles work through it), then the slot and
-/// the slot's generation, which changes when the cursor is closed.
+/// A stale handle is rejected with `EINVAL`. That is a handle that was
+/// closed, or one of another transaction.
+///
+/// A handle names three things:
+///
+/// * The cursor arena of the transaction, by an identity that no other
+///   transaction of the process shares. A nested transaction shares the
+///   arena of its parent, so the handles of the parent work through it.
+/// * The slot in the arena.
+/// * The generation of the slot, which changes when the cursor is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CursorId {
     arena: u64,
@@ -295,8 +349,11 @@ pub struct CursorId {
     gen: u32,
 }
 
-/// `MDB_RESERVE` is documented as not allowed with `MDB_DUPSORT`; C does
-/// not check and misbehaves, we refuse it (`db_flags`: the database's).
+/// Refuses `MDB_RESERVE` for an `MDB_DUPSORT` database. `db_flags` are the
+/// flags of the database.
+///
+/// The combination is documented as not allowed. C does not check it and
+/// misbehaves.
 fn check_reserve(db_flags: u16, flags: u32) -> Result<()> {
     if flags & MDB_RESERVE != 0 && u32::from(db_flags) & MDB_DUPSORT != 0 {
         return Err(Error::einval());
@@ -326,20 +383,27 @@ impl<'env> RwTxn<'env> {
                 (t, env.read_meta((t & 1) as usize)?)
             }
             None => {
-                // With PREV_SNAPSHOT the older one, as in C. Name it in the
-                // state the file's handles in this process share, where
-                // `mti_txnid` would be, before this transaction reuses any
-                // page: another process may have committed since this
-                // process last did (`NO_LOCK` leaves keeping the processes
-                // apart to the caller), and a reader of ours that starts
-                // from the txnid it last saw must not land on a snapshot
-                // whose pages this transaction may reuse. With ordinary
-                // commits that cannot happen (the page it copies holds one
-                // of the two newest snapshots, whose pages every writer
-                // keeps); after a split commit of another process that
-                // stopped between its two meta writes, the old snapshot on
-                // that page is several txnids behind (`RoTxn::take_snapshot`,
-                // `docs/split-freelist-details.md`).
+                // With PREV_SNAPSHOT this is the older meta page, as in C.
+                //
+                // Name it in the state that the handles of the file in
+                // this process share. That is where `mti_txnid` would be.
+                // Do so before this transaction reuses any page.
+                //
+                // Another process may have committed since this process
+                // last did. `NO_LOCK` leaves keeping the processes apart
+                // to the caller. A reader of ours starts from the txnid it
+                // last saw. It must not land on a snapshot whose pages
+                // this transaction may reuse.
+                //
+                // With ordinary commits that cannot happen. The page it
+                // copies holds one of the two newest snapshots, and every
+                // writer keeps the pages of those.
+                //
+                // It can happen after a split commit of another process
+                // that stopped between its two meta writes. The old
+                // snapshot on that page is then several txnids behind, see
+                // `RoTxn::take_snapshot` and
+                // `docs/split-freelist-details.md`.
                 let m = env.pick_meta()?;
                 if let Some(local) = env.local_shared() {
                     local.set_txnid(m.txnid);
@@ -347,8 +411,8 @@ impl<'env> RwTxn<'env> {
                 (m.txnid, m)
             }
         };
-        // The environment's spare containers (and page buffers) are the
-        // transaction's until it ends.
+        // The spare containers and page buffers of the environment belong
+        // to the transaction until it ends.
         let mut spare = lock
             .state
             .spare
@@ -393,10 +457,14 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// `mdb_txn_end`: for a top-level write transaction, export (`keep`)
-    /// or close the handles of databases this transaction created
-    /// (`mdb_dbis_update`), drop the dirty pages and cursors, unlock. A
-    /// nested transaction hands its state back to its parent instead.
+    /// `mdb_txn_end`. For a top-level write transaction:
+    ///
+    /// 1. Export or close the handles of databases that this transaction
+    ///    created (`mdb_dbis_update`). `keep` says which.
+    /// 2. Drop the dirty pages and cursors.
+    /// 3. Unlock.
+    ///
+    /// A nested transaction hands its state back to its parent instead.
     pub(crate) fn end(&mut self, keep: bool) {
         if self.w.flags & TXN_FINISHED != 0 {
             return;
@@ -405,10 +473,11 @@ impl<'env> RwTxn<'env> {
             self.end_nested(if keep { End::Commit } else { End::Abort });
             return;
         }
-        // A nested transaction leaked with `mem::forget` (at any depth) took
-        // the dirty list with the environment's page pool, and the tables of
-        // the databases created below this transaction. (It cannot have
-        // committed, so `keep` is false.)
+        // A nested transaction that was leaked with `mem::forget`, at any
+        // depth, took the dirty list with the page pool of the
+        // environment. It also took the tables of the databases created
+        // below this transaction. It cannot have committed, so `keep` is
+        // false.
         let leaked_child = self.w.flags & TXN_HAS_CHILD != 0;
         let registry = &self.core.env.dbis;
         for (i, e) in self
@@ -442,16 +511,16 @@ impl<'env> RwTxn<'env> {
         if let Some(mut lock) = self.lock.take() {
             lock.state.pg_oldest = self.w.pg_oldest;
             lock.state.pbuf_pad = self.w.pbuf_pad;
-            // The dirty list left after a leak keeps no buffers: the next
-            // transaction had better start afresh.
+            // The dirty list that is left after a leak keeps no buffers.
+            // The next transaction had better start afresh.
             if !leaked_child {
                 lock.state.spare = Some(self.spare());
             }
         }
     }
 
-    /// The emptied containers of this (top-level) transaction, for the
-    /// environment to keep (see [`SpareTxn`]).
+    /// Returns the emptied containers of this top-level transaction, for
+    /// the environment to keep, see [`SpareTxn`].
     fn spare(&mut self) -> SpareTxn {
         let mut dirty = std::mem::take(&mut self.core.dirty);
         dirty.recycle(SPARE_ENTRIES);
@@ -481,28 +550,41 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// After an abort, with this transaction's own pages already dropped
-    /// so that reads see the state it reverts to (whose main DB record is
-    /// `main`): close the handles that name a database which does not
-    /// exist there. C closes only the handles of databases the transaction
-    /// created (`DB_NEW`); a handle the transaction opened for a database
-    /// that it (or a committed child) had created after the first handle
-    /// was closed (`drop_db`) would stay open in C and refer to nothing,
-    /// and `create_db` would return it (KNOWN_C_BUGS.md row 19).
+    /// Closes the handles that name a database which does not exist after
+    /// an abort.
     ///
-    /// A nested transaction reverts to the state of its parent, whose DB
-    /// table is `parent` (`None` for a top-level transaction). A database
-    /// the parent has a live view of under the same registration
-    /// ([`TxnDb::is_live_view`]) is the parent's, so its handle is kept
-    /// without a lookup, as C keeps it. That is more than a saved search:
-    /// the main DB can be out of order (a comparator changed between
-    /// opens, a damaged file), and a search could then miss a database the
-    /// parent changed; closing its handle would make the parent's commit
-    /// fail with `MDB_BAD_DBI`, or, once a new database took the slot, lose
-    /// the parent's changes to it and leak its pages, where C writes them.
+    /// It runs after the abort, when the pages of this transaction are
+    /// already dropped. Reads then see the state that the transaction
+    /// reverts to. `main` is the main DB record of that state.
+    ///
+    /// C closes only the handles of databases that the transaction created
+    /// (`DB_NEW`). Take a database that the transaction, or a committed
+    /// child, created after the first handle was closed (`drop_db`), and a
+    /// handle that the transaction opened for it. In C that handle would
+    /// stay open and refer to nothing, and `create_db` would return it
+    /// (`KNOWN_C_BUGS.md` row 19).
+    ///
+    /// # Nested transactions
+    ///
+    /// A nested transaction reverts to the state of its parent. `parent`
+    /// is the DB table of the parent, and `None` for a top-level
+    /// transaction.
+    ///
+    /// The parent may have a live view of a database under the same
+    /// registration ([`TxnDb::is_live_view`]). That database is the
+    /// parent's, so its handle is kept without a lookup, as C keeps it.
+    ///
+    /// That is more than a saved search. The main DB can be out of order,
+    /// after a comparator changed between opens or in a damaged file. A
+    /// search could then miss a database that the parent changed. Closing
+    /// its handle would make the commit of the parent fail with
+    /// `MDB_BAD_DBI`. Or, once a new database took the slot, it would lose
+    /// the changes of the parent to it and leak its pages, where C writes
+    /// them.
+    ///
     /// Every other handle is still looked up, also one registered before
-    /// the child began: its database may have been deleted by another
-    /// process (row 19 says what remains of the difference to C).
+    /// the child began. Its database may have been deleted by another
+    /// process. Row 19 says what remains of the difference to C.
     pub(crate) fn close_vanished_handles(&mut self, main: Db, parent: Option<&[TxnDb]>) {
         let registry = &self.core.env.dbis;
         let candidates: Vec<usize> = self
@@ -562,17 +644,17 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// `mdb_txn_commit`: make all changes durable (unless `NO_SYNC`) and
-    /// visible to new transactions. On failure the transaction is aborted
-    /// and nothing changes on disk that a reader could see.
+    /// `mdb_txn_commit`: makes all changes visible to new transactions,
+    /// and durable unless `NO_SYNC` is set. On failure the transaction is
+    /// aborted, and nothing changes on disk that a reader could see.
     ///
-    /// For a nested transaction: make its changes part of the parent
-    /// (nothing is written). If it failed earlier (`MdbError::BadTxn`), it
-    /// is aborted instead and the parent is marked failed too, as in C.
+    /// A nested transaction makes its changes part of the parent. Nothing
+    /// is written. If it failed earlier (`MdbError::BadTxn`), it is
+    /// aborted instead, and the parent is marked failed too, as in C.
     ///
-    /// A transaction whose nested transaction was leaked with `mem::forget`
-    /// fails with `MdbError::BadTxn` at any depth, and so do its ancestors
-    /// (see [`RwTxn::begin_nested_txn`]).
+    /// A transaction whose nested transaction was leaked with
+    /// `mem::forget` fails with `MdbError::BadTxn`, at any depth. So do
+    /// its ancestors, see [`RwTxn::begin_nested_txn`].
     pub fn commit(mut self) -> Result<()> {
         if self.nested.is_some() {
             if let Err(e) = self.check_usable() {
@@ -587,10 +669,12 @@ impl<'env> RwTxn<'env> {
         rc
     }
 
-    /// An empty buffer for temporary bytes (a sub-page being built, a copy
-    /// of a page being split, ...). It is the caller's, so it cannot alias
-    /// a page; [`RwTxn::give_scratch`] it back when done so the next
-    /// operation reuses its memory instead of allocating.
+    /// Returns an empty buffer for temporary bytes, such as a sub-page
+    /// being built or a copy of a page being split.
+    ///
+    /// The buffer belongs to the caller, so it cannot alias a page. Give
+    /// it back with [`RwTxn::give_scratch`] when done. The next operation
+    /// then reuses its memory and does not allocate.
     pub(crate) fn take_scratch(&mut self) -> Vec<u8> {
         self.w.scratch.pop().unwrap_or_default()
     }
@@ -603,15 +687,22 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// `MDB_TXN_BLOCKED` → `MdbError::BadTxn`: the state check of every
-    /// operation, and of the commit, nested or not. Set when an operation
-    /// failed half-way (`MapFull`, `TxnFull`, an I/O error, ...) and may
+    /// The state check of every operation and of the commit, nested or
+    /// not. Returns `MdbError::BadTxn` if a flag of `MDB_TXN_BLOCKED` is
+    /// set.
+    ///
+    /// The error flag is set when an operation failed half-way, with
+    /// `MapFull`, `TxnFull`, an I/O error or the like. The operation may
     /// have left a tree half changed, so the transaction can only be
-    /// aborted. `TXN_HAS_CHILD` can only be set here if a nested
-    /// transaction was leaked with `mem::forget` (a live one borrows this
-    /// transaction); its pages went with it. Public for a caller whose own
-    /// argument checks come after it in C (the C API's `mdb_cursor_get`
-    /// checks its operation after it).
+    /// aborted.
+    ///
+    /// `TXN_HAS_CHILD` can only be set here if a nested transaction was
+    /// leaked with `mem::forget`, because a live one borrows this
+    /// transaction. Its pages went with it.
+    ///
+    /// The function is public for a caller whose own argument checks come
+    /// after it in C. The C API's `mdb_cursor_get` checks its operation
+    /// after it.
     pub fn check_usable(&self) -> Result<()> {
         if self.w.flags & TXN_BLOCKED != 0 {
             return Err(MdbError::BadTxn.into());
@@ -619,12 +710,17 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// After a put or delete failed with `e`: unless `e` is one of the
-    /// errors returned before anything changed (or with the change
-    /// complete), the tree may be half changed, so the transaction may
-    /// only be aborted now (`MDB_TXN_ERROR`). C sets it on these paths too,
-    /// or (on a corrupt page) asserts or crashes; some Rust paths that
-    /// detect a corrupt page part-way through did not set it.
+    /// Marks the transaction failed (`MDB_TXN_ERROR`) after a put or
+    /// delete failed with `e`, unless `e` is a clean error. A failed
+    /// transaction may only be aborted.
+    ///
+    /// A clean error is one that is returned before anything changed, or
+    /// with the change complete. After any other error the tree may be
+    /// half changed.
+    ///
+    /// C sets the flag on these paths too, or, on a corrupt page, asserts
+    /// or crashes. Some Rust paths that detect a corrupt page part-way
+    /// through do not set it themselves.
     pub(crate) fn fail_unless_clean(&mut self, e: &Error) {
         let clean = matches!(
             e,
@@ -643,8 +739,9 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `TXN_DBI_EXIST(txn, dbi, DB_USRVALID)` for a write operation, then
-    /// the stale-record refresh of `mdb_cursor_init`. Returns the record's
-    /// persistent flags (resolved once for the whole operation).
+    /// the stale-record refresh of `mdb_cursor_init`. Returns the
+    /// persistent flags of the record. They are resolved once for the
+    /// whole operation.
     fn user_dbi(&self, db: Dbi) -> Result<u16> {
         self.core.check_dbi(db, DB_USRVALID)?;
         self.check_usable()?;
@@ -653,28 +750,38 @@ impl<'env> RwTxn<'env> {
 
     // --- databases ---------------------------------------------------------------
 
-    /// `mdb_dbi_open` (mdb.c line 9955) in a write transaction: the handle
-    /// of database `name` (`None` = the main DB), created with the
-    /// persistent bits of `flags` if it does not exist and `flags`
-    /// contains [`DatabaseFlags::CREATE`].
+    /// `mdb_dbi_open` (mdb.c line 9955) in a write transaction. Returns
+    /// the handle of database `name`, where `None` is the main DB.
     ///
-    /// Errors as C: `MDB_NOTFOUND` (does not exist, no `CREATE`),
-    /// `MDB_DBS_FULL`, `MDB_INCOMPATIBLE` (the name holds plain data, or
-    /// the main DB is `DUP_SORT`/`INTEGER_KEY` so it cannot hold names),
-    /// `EINVAL` for unknown flags. For the main DB, persistent flags are
-    /// added to its record (and committed).
+    /// The database is created if it does not exist and `flags` contains
+    /// [`DatabaseFlags::CREATE`]. It gets the persistent bits of `flags`.
+    /// For the main DB, persistent flags are added to its record and
+    /// committed.
     ///
-    /// A database created here becomes visible to other transactions'
-    /// handles at commit; an abort closes its handle. A handle of an
-    /// existing database is valid immediately and stays valid (see
-    /// [`crate::core::dbi`]).
+    /// # Errors
+    ///
+    /// The errors are C's:
+    ///
+    /// * `MDB_NOTFOUND` if the database does not exist and `CREATE` is not
+    ///   given.
+    /// * `MDB_DBS_FULL`.
+    /// * `MDB_INCOMPATIBLE` if the name holds plain data, or if the main
+    ///   DB is `DUP_SORT` or `INTEGER_KEY` and so cannot hold names.
+    /// * `EINVAL` for unknown flags.
+    ///
+    /// # When the handle is valid
+    ///
+    /// A database created here becomes visible to the handles of other
+    /// transactions at commit. An abort closes its handle. A handle of an
+    /// existing database is valid immediately and stays valid, see
+    /// [`crate::core::dbi`].
     pub fn create_db(&mut self, name: Option<&str>, flags: DatabaseFlags) -> Result<Dbi> {
         self.create_db_bytes(name.map(str::as_bytes), flags)
     }
 
-    /// [`RwTxn::create_db`] for a name given as bytes: C database names
-    /// are arbitrary bytes without NUL (`EINVAL` for a name with a NUL
-    /// byte), not necessarily UTF-8.
+    /// [`RwTxn::create_db`] for a name given as bytes. C database names
+    /// are arbitrary bytes without NUL, not necessarily UTF-8. A name with
+    /// a NUL byte is `EINVAL`.
     pub fn create_db_bytes(&mut self, name: Option<&[u8]>, flags: DatabaseFlags) -> Result<Dbi> {
         let flags = flags.bits();
         if flags & !VALID_FLAGS != 0 {
@@ -689,7 +796,7 @@ impl<'env> RwTxn<'env> {
         let name: &[u8] = &key;
         let env = self.core.env;
         // The registry stays locked until the slot is registered. Nothing
-        // below touches the registry: the main DB is never stale.
+        // below touches the registry, because the main DB is never stale.
         let mut slots = env.dbis.write();
         let mut unused = None;
         for (i, slot) in slots.iter().enumerate().skip(CORE_DBS as usize) {
@@ -700,8 +807,9 @@ impl<'env> RwTxn<'env> {
                 Some(n) if &**n == name => {
                     drop(slots);
                     if !self.core.adopt_registration(i, name) && flags & MDB_CREATE != 0 {
-                        // Dropped in this transaction while the name stayed
-                        // open elsewhere: create it again in this slot.
+                        // The database was dropped in this transaction
+                        // while the name stayed open elsewhere. Create it
+                        // again in this slot.
                         self.recreate_db(i, name, flags)?;
                     }
                     return Ok(Dbi(i as u32));
@@ -758,9 +866,9 @@ impl<'env> RwTxn<'env> {
     }
 
     /// The create branch of `mdb_dbi_open` for a name that is open in slot
-    /// `i` although this transaction dropped the database: store an empty
-    /// record again (if the name is not in the main DB) and take a new view
-    /// of the slot.
+    /// `i` although this transaction dropped the database. It stores an
+    /// empty record again, if the name is not in the main DB, and takes a
+    /// new view of the slot.
     fn recreate_db(&mut self, i: usize, name: &[u8], flags: u32) -> Result<()> {
         let (db, state) = self.find_or_create_named_db(name, flags)?;
         let registry = &self.core.env.dbis;
@@ -779,20 +887,28 @@ impl<'env> RwTxn<'env> {
     }
 
     /// The search and the create branch of `mdb_dbi_open` (mdb.c 0.9 lines
-    /// 10020 and 10045, 1.0 lines 12356 and 12381): the record of database
-    /// `name` in the main DB with the view's state bits; if there is none,
-    /// `MDB_NOTFOUND` without [`DatabaseFlags::CREATE`] in `flags`, else an
-    /// empty record with the persistent bits of `flags`, stored in the main
-    /// DB (`DB_NEW | DB_DIRTY`).
+    /// 10020 and 10045, 1.0 lines 12356 and 12381). Returns the record of
+    /// database `name` in the main DB, with the state bits of the view.
     ///
-    /// As in C, the record is put with the cursor the search left where it
-    /// ended, not after a search of its own: the put's `mdb_cursor_set`
-    /// then starts on that leaf (0.9 line 6187, 1.0 line 8073), comparing
-    /// `name` with its first and last keys; a name before the first goes
-    /// to index 0 of a root leaf. In a main DB in order that is where a new
-    /// search puts it too; in one out of order (a comparator changed
-    /// between opens, a damaged file) it can be another place, and the
-    /// page must be C's.
+    /// If there is no record:
+    ///
+    /// * Without [`DatabaseFlags::CREATE`] in `flags`, the result is
+    ///   `MDB_NOTFOUND`.
+    /// * With it, an empty record with the persistent bits of `flags` is
+    ///   stored in the main DB (`DB_NEW | DB_DIRTY`).
+    ///
+    /// # Where the record is put
+    ///
+    /// As in C, the record is put with the cursor that the search left
+    /// where it ended. The put does not search again. Its `mdb_cursor_set`
+    /// then starts on that leaf (0.9 line 6187, 1.0 line 8073) and
+    /// compares `name` with the first and last keys of the leaf. A name
+    /// before the first key goes to index 0 of a root leaf.
+    ///
+    /// In a main DB that is in order, a new search puts the record there
+    /// too. In one out of order it can be another place, and the page must
+    /// be C's. A main DB is out of order after a comparator changed
+    /// between opens, or in a damaged file.
     fn find_or_create_named_db(&mut self, name: &[u8], flags: u32) -> Result<(Db, u8)> {
         let slot = self.open_slot(MAIN_DBI as usize, true);
         let rc = self.find_or_create_at(CRef::main(slot), name, flags);
@@ -821,34 +937,46 @@ impl<'env> RwTxn<'env> {
         Ok((db, DB_NEW | DB_VALID | DB_USRVALID | DB_DIRTY))
     }
 
-    /// `mdb_drop(txn, db, 1)`: delete database `db` from the environment
-    /// and close its handle. All its pages (with overflow pages and the
-    /// sub-DBs of a `DUP_SORT` database) go on the free list, its record is
-    /// removed from the main DB, and cursors on it become unpositioned. The
-    /// handle is closed in the environment at once, for every transaction
-    /// (whether or not this one commits, as in C); later use of it fails
-    /// with `MdbError::BadDbi`.
+    /// `mdb_drop(txn, db, 1)`: deletes database `db` from the environment
+    /// and closes its handle.
     ///
-    /// The main DB cannot be deleted: for [`Dbi::MAIN`] this is
-    /// [`RwTxn::clear_db`]. `EINVAL` for the free DB or an unknown handle.
+    /// * All its pages go on the free list. That includes overflow pages
+    ///   and the sub-DBs of a `DUP_SORT` database.
+    /// * Its record is removed from the main DB.
+    /// * Cursors on it become unpositioned.
+    ///
+    /// The handle is closed in the environment at once, for every
+    /// transaction, whether or not this one commits, as in C. Later use of
+    /// it fails with `MdbError::BadDbi`.
+    ///
+    /// The main DB cannot be deleted. For [`Dbi::MAIN`] this is
+    /// [`RwTxn::clear_db`]. The free DB or an unknown handle is `EINVAL`.
     pub fn drop_db(&mut self, db: Dbi) -> Result<()> {
         let dbi = self.drop_checks(db)?;
         self.mdb_drop(dbi, true)
     }
 
-    /// `mdb_drop(txn, db, 0)`: empty database `db`. All its pages go on the
-    /// free list (as for [`RwTxn::drop_db`]), its record is reset to an
-    /// empty tree with the same flags and written at commit, and cursors on
-    /// it become unpositioned. The handle stays valid.
+    /// `mdb_drop(txn, db, 0)`: empties database `db`.
     ///
-    /// Emptying the main DB of an environment with named databases differs
-    /// between the formats, as between C 0.9 and C 1.0. LMDB 0.9 removes
-    /// their records but frees none of their pages, which leak
-    /// (`KNOWN_C_BUGS.md` row 21). LMDB 1.0 deletes every named database first
-    /// ([`RwTxn::drop_db`], so their pages are freed), and fails with
-    /// `MdbError::DbisBusy` while a handle of a named database is open in the
-    /// environment (unless the main DB is `DUP_SORT` or `INTEGER_KEY`, which
-    /// rules out named databases).
+    /// * All its pages go on the free list, as for [`RwTxn::drop_db`].
+    /// * Its record is reset to an empty tree with the same flags, and
+    ///   written at commit.
+    /// * Cursors on it become unpositioned.
+    ///
+    /// The handle stays valid.
+    ///
+    /// # The main DB of an environment with named databases
+    ///
+    /// Emptying it differs between the formats, as between C 0.9 and C
+    /// 1.0:
+    ///
+    /// * LMDB 0.9 removes the records of the named databases but frees
+    ///   none of their pages, which leak (`KNOWN_C_BUGS.md` row 21).
+    /// * LMDB 1.0 deletes every named database first
+    ///   ([`RwTxn::drop_db`]), so their pages are freed. It fails with
+    ///   `MdbError::DbisBusy` while a handle of a named database is open
+    ///   in the environment. It does not fail so if the main DB is
+    ///   `DUP_SORT` or `INTEGER_KEY`, which rules out named databases.
     pub fn clear_db(&mut self, db: Dbi) -> Result<()> {
         let dbi = self.drop_checks(db)?;
         self.mdb_drop(dbi, false)
@@ -862,9 +990,10 @@ impl<'env> RwTxn<'env> {
         Ok(db.0 as usize)
     }
 
-    /// The main-DB branch of `mdb_dbi_open`: add persistent flags to the
-    /// main DB's record (`MDB_TXN_DIRTY` makes sure they get committed) and
-    /// pick its comparators again (`mdb_default_cmp`).
+    /// The main-DB branch of `mdb_dbi_open`. It adds persistent flags to
+    /// the record of the main DB, and `MDB_TXN_DIRTY` makes sure they get
+    /// committed. Then it picks the comparators of the main DB again
+    /// (`mdb_default_cmp`).
     fn update_main_flags(&mut self, flags: u32) {
         let f2 = (flags & PERSISTENT_FLAGS) as u16;
         let main = MAIN_DBI as usize;
@@ -884,16 +1013,26 @@ impl<'env> RwTxn<'env> {
 
     // --- writes --------------------------------------------------------------------
 
-    /// `mdb_put`: store `data` under `key` in `db`.
+    /// `mdb_put`: stores `data` under `key` in `db`.
     ///
-    /// Flags: [`WriteFlags::NO_OVERWRITE`] (`MdbError::KeyExist` if the key
-    /// exists), [`WriteFlags::NO_DUP_DATA`] (`KeyExist` if the pair exists,
-    /// `DUP_SORT` only), [`WriteFlags::APPEND`] / [`WriteFlags::APPEND_DUP`]
-    /// (the key/data sorts after all existing ones, else `KeyExist`). Other
-    /// flags give `EINVAL`; use [`RwTxn::reserve`] for `MDB_RESERVE`.
+    /// # Flags
     ///
-    /// Size limits as C: keys 1..=511 bytes, `DUP_SORT` data 1..=511 bytes
-    /// (and equal sizes for `DUP_FIXED`), otherwise `MdbError::BadValSize`.
+    /// * With [`WriteFlags::NO_OVERWRITE`] the put fails with
+    ///   `MdbError::KeyExist` if the key exists.
+    /// * With [`WriteFlags::NO_DUP_DATA`] it fails with `KeyExist` if the
+    ///   pair exists. This flag is for `DUP_SORT` only.
+    /// * With [`WriteFlags::APPEND`] or [`WriteFlags::APPEND_DUP`] the key
+    ///   or the data must sort after all existing ones. Otherwise the put
+    ///   fails with `KeyExist`.
+    ///
+    /// Other flags give `EINVAL`. Use [`RwTxn::reserve`] for
+    /// `MDB_RESERVE`.
+    ///
+    /// # Size limits
+    ///
+    /// The limits are C's. A key has 1 to 511 bytes. The data of a
+    /// `DUP_SORT` database has 1 to 511 bytes, and all items have the same
+    /// size for `DUP_FIXED`. Anything else is `MdbError::BadValSize`.
     pub fn put(&mut self, db: Dbi, key: &[u8], data: &[u8], flags: WriteFlags) -> Result<()> {
         if flags.bits() & MDB_RESERVE != 0 {
             return Err(Error::einval());
@@ -902,11 +1041,13 @@ impl<'env> RwTxn<'env> {
             .map(|_| ())
     }
 
-    /// `mdb_put` with `MDB_RESERVE`: make room for `len` bytes of data under
-    /// `key` and return them for the caller to fill in. The slice is valid
-    /// until the next change in this transaction (enforced by the borrow).
+    /// `mdb_put` with `MDB_RESERVE`: makes room for `len` bytes of data
+    /// under `key` and returns them for the caller to fill in. The slice
+    /// is valid until the next change in this transaction. The borrow
+    /// enforces that.
     ///
-    /// Not for `DUP_SORT` databases (`EINVAL`), as documented for C.
+    /// Not for `DUP_SORT` databases, which give `EINVAL`, as documented
+    /// for C.
     pub fn reserve(
         &mut self,
         db: Dbi,
@@ -949,9 +1090,9 @@ impl<'env> RwTxn<'env> {
         loc
     }
 
-    /// The location of the data of the node under cursor `c` (after a put,
-    /// the item just written): inline in a dirty leaf, or on its overflow
-    /// pages.
+    /// Returns the location of the data of the node under cursor `c`.
+    /// After a put that is the item just written. The data is inline in a
+    /// dirty leaf, or on its overflow pages.
     pub(crate) fn data_loc(&self, c: CRef) -> Result<DataLoc> {
         let page = self.top_page(c)?;
         let ki = self.cur(c).ki_top();
@@ -981,9 +1122,10 @@ impl<'env> RwTxn<'env> {
             .ok_or_else(|| MdbError::Corrupted.into())
     }
 
-    /// `mdb_del`: delete `key` from `db`; for a `DUP_SORT` database only the
-    /// pair `key`/`data` if `data` is given, else all of the key's items.
-    /// Returns `false` if there was nothing to delete (`MDB_NOTFOUND`).
+    /// `mdb_del`: deletes `key` from `db`. For a `DUP_SORT` database it
+    /// deletes only the pair `key`/`data` if `data` is given, and all
+    /// items of the key otherwise. Returns `false` if there was nothing to
+    /// delete (`MDB_NOTFOUND`).
     pub fn del(&mut self, db: Dbi, key: &[u8], data: Option<&[u8]>) -> Result<bool> {
         let db_flags = self.user_dbi(db)?;
         let dupsort = u32::from(db_flags) & MDB_DUPSORT != 0;
@@ -999,7 +1141,7 @@ impl<'env> RwTxn<'env> {
     // --- cursors ------------------------------------------------------------------
 
     /// `mdb_cursor_open` in a write transaction: a cursor over `db` that
-    /// can write. It borrows the transaction mutably; use the handle-based
+    /// can write. It borrows the transaction mutably. Use the handle-based
     /// [`RwTxn::open_cursor`] API for several cursors at once.
     pub fn cursor_mut(&mut self, db: Dbi) -> Result<RwCursor<'_>> {
         let id = self.open_cursor(db)?;
@@ -1010,15 +1152,16 @@ impl<'env> RwTxn<'env> {
         })
     }
 
-    /// `mdb_cursor_open`: a tracked cursor on `db`, named by a handle. The
-    /// cursor stays valid across all changes made through this transaction
-    /// (it is adjusted as C adjusts `mt_cursors`) until
-    /// [`RwTxn::close_cursor`] or the end of the transaction. `EINVAL` for
-    /// the free DB, as in C.
+    /// `mdb_cursor_open`: a tracked cursor on `db`, named by a handle.
+    ///
+    /// The cursor stays valid across all changes made through this
+    /// transaction, until [`RwTxn::close_cursor`] or the end of the
+    /// transaction. It is adjusted as C adjusts `mt_cursors`. The free DB
+    /// is `EINVAL`, as in C.
     ///
     /// While a nested transaction of this one runs, the handle can be used
-    /// through the nested transaction, as in C (see
-    /// [`RwTxn::begin_nested_txn`]).
+    /// through the nested transaction, as in C, see
+    /// [`RwTxn::begin_nested_txn`].
     pub fn open_cursor(&mut self, db: Dbi) -> Result<CursorId> {
         self.core.dbi_entry(db, DB_VALID)?;
         self.check_usable()?;
@@ -1036,8 +1179,9 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `mdb_cursor_close`. Closing a cursor of an ancestor transaction
-    /// through a nested one does nothing, as in C (`mdb_cursor_close`
-    /// skips cursors with an `mc_backup`); it stays the ancestor's.
+    /// through a nested one does nothing, as in C. The cursor stays the
+    /// ancestor's. C's `mdb_cursor_close` skips cursors with an
+    /// `mc_backup`.
     pub fn close_cursor(&mut self, id: CursorId) {
         if let Ok(slot) = self.cursor_slot(id) {
             let owner = self.w.cursors.slot(slot).map_or(0, |s| s.owner);
@@ -1047,14 +1191,20 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// The slot of a cursor handle usable in this transaction: one opened
-    /// by it, or, in a nested transaction, by one of its ancestors. As in
-    /// C (`mdb_cursor_shadow`), an ancestor's cursor then works on this
-    /// transaction's data; what it does is kept when this transaction
-    /// commits and undone (the cursor is put back where it was when this
-    /// transaction began) when it aborts. `EINVAL` for a handle of another
-    /// transaction (another arena), a closed cursor (another generation),
-    /// or one of a nested transaction of this one that ended.
+    /// Returns the slot of a cursor handle that is usable in this
+    /// transaction. That is one opened by it, or, in a nested transaction,
+    /// by one of its ancestors.
+    ///
+    /// As in C (`mdb_cursor_shadow`), a cursor of an ancestor then works
+    /// on the data of this transaction. What it does is kept when this
+    /// transaction commits. When this transaction aborts it is undone, and
+    /// the cursor is put back where it was when this transaction began.
+    ///
+    /// `EINVAL` for:
+    ///
+    /// * a handle of another transaction, which names another arena,
+    /// * a closed cursor, which has another generation,
+    /// * a cursor of a nested transaction of this one that ended.
     pub(crate) fn cursor_slot(&self, id: CursorId) -> Result<usize> {
         if id.arena != self.w.cursors.id() {
             return Err(Error::einval());
@@ -1179,9 +1329,9 @@ impl<'env> RwTxn<'env> {
         self.loc_mut(loc)
     }
 
-    /// `mdb_cursor_put` with `MDB_MULTIPLE` on a handle: store `count`
+    /// `mdb_cursor_put` with `MDB_MULTIPLE` on a handle: stores `count`
     /// items of `size` bytes each, packed in `items`, as duplicates of
-    /// `key` (`DUP_FIXED` only). Returns how many were stored.
+    /// `key`. For `DUP_FIXED` only. Returns how many were stored.
     pub fn cursor_put_multiple(
         &mut self,
         id: CursorId,
@@ -1226,11 +1376,13 @@ impl<'env> RwTxn<'env> {
         self.put_at(CRef::main(slot), key, data, flags & !MDB_NOSPILL)
     }
 
-    /// The handle of a cursor's database was closed, e.g. by
-    /// [`RwTxn::drop_db`]: operations that would search its tree fail with
-    /// `MDB_BAD_DBI`, as C's `mdb_page_search` does for a `DB_STALE` handle
-    /// whose sequence number changed (the others fail anyway because the
-    /// cursor is unpositioned).
+    /// Fails with `MDB_BAD_DBI` if the handle of the database of a cursor
+    /// was closed, e.g. by [`RwTxn::drop_db`].
+    ///
+    /// Operations that would search its tree call this. C's
+    /// `mdb_page_search` fails the same way for a `DB_STALE` handle whose
+    /// sequence number changed. The other operations fail anyway, because
+    /// the cursor is unpositioned.
     fn check_cursor_db(&self, slot: usize) -> Result<()> {
         let dbi = self.cur(CRef::main(slot)).dbi;
         let e = self.core.dbs.borrow()[dbi];
@@ -1397,7 +1549,7 @@ fn cursor_get_general<'t>(
 ///
 /// It borrows the transaction mutably, so while it exists the transaction
 /// can only be changed through it. Values returned by [`get`](RwCursor::get)
-/// borrow the cursor: they may live in dirty pages that the next
+/// borrow the cursor. They may live in dirty pages that the next
 /// [`put`](RwCursor::put) or [`del`](RwCursor::del) moves.
 ///
 /// Closing (dropping) the cursor removes it from the transaction.
@@ -1416,8 +1568,8 @@ impl std::fmt::Debug for RwCursor<'_> {
     }
 }
 
-/// What [`RwCursor`] needs from its transaction (lets the cursor carry one
-/// lifetime instead of the transaction's two).
+/// What [`RwCursor`] needs from its transaction. With it the cursor
+/// carries one lifetime, not the two of the transaction.
 trait CursorHost {
     fn get(
         &mut self,
@@ -1517,12 +1669,14 @@ impl RwCursor<'_> {
         self.txn.get(self.id, key, data, op)
     }
 
-    /// `mdb_cursor_put`: store `data` under `key` and leave the cursor on
-    /// the new item. Flags as [`RwTxn::put`], plus
-    /// [`WriteFlags::CURRENT`]: replace the item at the cursor position
-    /// (the key must match, and one that does not is ignored: the item
-    /// keeps the cursor's key, `KNOWN_C_BUGS.md` row 58; for `DUP_SORT` the
-    /// new data must sort like the old).
+    /// `mdb_cursor_put`: stores `data` under `key` and leaves the cursor on
+    /// the new item. The flags are those of [`RwTxn::put`], plus
+    /// [`WriteFlags::CURRENT`].
+    ///
+    /// `CURRENT` replaces the item at the cursor position. The key must
+    /// match. A key that does not match is ignored, and the item keeps the
+    /// key of the cursor (`KNOWN_C_BUGS.md` row 58). For `DUP_SORT` the
+    /// new data must sort like the old.
     pub fn put(&mut self, key: &[u8], data: &[u8], flags: WriteFlags) -> Result<()> {
         self.txn.put(self.id, key, data, flags)
     }
@@ -1532,9 +1686,9 @@ impl RwCursor<'_> {
         self.txn.reserve(self.id, key, len, flags)
     }
 
-    /// `mdb_cursor_put` with `MDB_MULTIPLE`: store the `size`-byte items
-    /// packed in `items` as duplicates of `key` (`DUP_FIXED` only). Returns
-    /// how many were stored.
+    /// `mdb_cursor_put` with `MDB_MULTIPLE`: stores the items packed in
+    /// `items`, each of `size` bytes, as duplicates of `key`. For
+    /// `DUP_FIXED` only. Returns how many were stored.
     pub fn put_multiple(
         &mut self,
         key: &[u8],
@@ -1545,8 +1699,9 @@ impl RwCursor<'_> {
         self.txn.put_multiple(self.id, key, items, size, flags)
     }
 
-    /// `mdb_cursor_del`: delete the item at the cursor position; with
-    /// [`WriteFlags::NO_DUP_DATA`] all duplicates of the current key.
+    /// `mdb_cursor_del`: deletes the item at the cursor position. With
+    /// [`WriteFlags::NO_DUP_DATA`] it deletes all duplicates of the current
+    /// key.
     pub fn del(&mut self, flags: WriteFlags) -> Result<()> {
         self.txn.del(self.id, flags)
     }
@@ -1559,8 +1714,8 @@ impl RwCursor<'_> {
     /// `mdb_cursor_is_db` (LMDB 1.0): `true` if the cursor is on the record
     /// of a named database, never an error (see [`RoCursor::is_db`]).
     pub fn is_db(&self) -> bool {
-        // The cursor borrows its transaction, so its handle stays valid and
-        // no nested transaction blocks it: the lookup cannot fail.
+        // The cursor borrows its transaction. So its handle stays valid
+        // and no nested transaction blocks it. The lookup cannot fail.
         self.txn.is_db(self.id).unwrap_or(false)
     }
 

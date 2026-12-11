@@ -22,8 +22,9 @@ pub const MDB_NOSYNC: u32 = 0x10000;
 pub const MDB_RDONLY: u32 = 0x20000;
 /// `MDB_NOMETASYNC`: do not fsync the meta page after commit.
 pub const MDB_NOMETASYNC: u32 = 0x40000;
-/// `MDB_WRITEMAP`: use a writable memory map (not used; its API limits
-/// are kept, see [`crate::EnvironmentFlags::WRITE_MAP`]).
+/// `MDB_WRITEMAP`: use a writable memory map. rlmdb does not use one but
+/// keeps the API limits of the flag. See
+/// [`crate::EnvironmentFlags::WRITE_MAP`].
 pub const MDB_WRITEMAP: u32 = 0x80000;
 /// `MDB_MAPASYNC`: asynchronous msync with `MDB_WRITEMAP` (accepted, ignored).
 pub const MDB_MAPASYNC: u32 = 0x100000;
@@ -36,8 +37,8 @@ pub const MDB_NORDAHEAD: u32 = 0x800000;
 /// `MDB_NOMEMINIT`: do not zero malloc'd pages (accepted, ignored).
 pub const MDB_NOMEMINIT: u32 = 0x1000000;
 /// `MDB_PREVSNAPSHOT` (LMDB 1.0): open the previous snapshot rather than the
-/// latest one, until the first write transaction commits. Not part of 0.9's
-/// `lmdb.h`; rlmdb takes it for environments of both formats.
+/// latest one, until the first write transaction commits. It is not part
+/// of 0.9's `lmdb.h`. rlmdb takes it for environments of both formats.
 pub const MDB_PREVSNAPSHOT: u32 = 0x2000000;
 
 /// Env flags that may be changed on an open environment (`CHANGEABLE`).
@@ -234,8 +235,9 @@ pub const MDB_ADDR_BUSY: c_int = -30769;
 /// `MDB_LAST_ERRCODE` of LMDB 1.0 (`MDB_ADDR_BUSY`).
 pub const MDB_LAST_ERRCODE_V10: c_int = MDB_ADDR_BUSY;
 
-// rlmdb's own codes (`rlmdb.h`), from -30600 downwards: the range -30600
-// ..= -30699 is reserved for them, clear of LMDB's (-30799 ..= -30769).
+// rlmdb's own codes (`rlmdb.h`), from -30600 downwards. The range -30600
+// ..= -30699 is reserved for them. It is clear of LMDB's range, -30799
+// ..= -30769.
 
 /// `RLMDB_UNKNOWN_FEATURE`: a feature name this build does not know
 /// ([`Error::UnknownFeature`](crate::Error::UnknownFeature)).
@@ -244,8 +246,8 @@ pub const RLMDB_UNKNOWN_FEATURE: c_int = -30600;
 /// ([`Error::FeatureIsFixed`](crate::Error::FeatureIsFixed)).
 pub const RLMDB_FEATURE_IS_FIXED: c_int = -30601;
 
-/// `MDB_ENCRYPT` (LMDB 1.0 environment flag, also recorded in the meta
-/// page's `mm_flags`): the pages are encrypted.
+/// `MDB_ENCRYPT`: the pages are encrypted. This is an environment flag of
+/// LMDB 1.0. It is also recorded in `mm_flags` of the meta page.
 pub const MDB_ENCRYPT: u32 = 0x2000;
 
 // ---------------------------------------------------------------------------
@@ -254,14 +256,14 @@ pub const MDB_ENCRYPT: u32 = 0x2000;
 
 /// `MDB_MAGIC`: stamp at the start of the meta and the lock file.
 pub const MDB_MAGIC: u32 = 0xBEEF_C0DE;
-/// `MDB_DATA_VERSION` of LMDB 0.9: the data file format version (1.0's is 3,
-/// [`Layout::data_version`](crate::format::Layout::data_version)).
+/// `MDB_DATA_VERSION` of LMDB 0.9: the data file format version. LMDB
+/// 1.0's is 3 ([`Layout::data_version`](crate::format::Layout::data_version)).
 pub const MDB_DATA_VERSION: u32 = 1;
 /// `MDB_LOCK_VERSION`: lock file format version.
 pub const MDB_LOCK_VERSION: u32 = 1;
-/// `MDB_PIDLOCK`: readers hold an fcntl lock on byte `pid` of the lock file
-/// (1 on Unix). 0 on Windows, where C checks whether a reader's process
-/// exists instead.
+/// `MDB_PIDLOCK`: whether readers hold an fcntl lock on byte `pid` of the
+/// lock file. 1 on Unix. 0 on Windows, where C checks instead whether the
+/// process of a reader exists.
 pub const MDB_PIDLOCK: u32 = if cfg!(windows) { 0 } else { 1 };
 /// `MDB_LOCK_FORMAT`: `MDB_LOCK_VERSION + (MDB_PIDLOCK << 16)` (`0x10001` on
 /// Unix, `0x1` on Windows).
@@ -282,19 +284,24 @@ pub const DEFAULT_MAPSIZE: usize = 1_048_576;
 /// `DEFAULT_READERS`: default size of the reader table.
 pub const DEFAULT_READERS: u32 = 126;
 
-/// The most named databases an environment can be configured for
-/// (`mdb_env_set_maxdbs`, `EnvironmentBuilder::max_dbs`): 1,048,576.
-/// Every transaction allocates a slot per database, so a count beyond
-/// this is of no practical use; C takes any count and breaks above about
-/// 35 million (`KNOWN_C_BUGS.md` row 54). rlmdb has no such constant in C.
+/// The most named databases an environment can be configured for:
+/// 1,048,576 (`mdb_env_set_maxdbs`, `EnvironmentBuilder::max_dbs`).
+///
+/// Every transaction allocates a slot per database, so a larger count is
+/// of no practical use. C takes any count and breaks above about 35
+/// million (`KNOWN_C_BUGS.md` row 54). This constant is rlmdb's own: C
+/// has none.
 pub const MAX_DBS_LIMIT: u32 = 1 << 20;
-/// The most reader slots a new lock file can be configured for
-/// (`mdb_env_set_maxreaders`, `EnvironmentBuilder::max_readers`):
-/// 1,048,576. A slot is 64 bytes in both lock-file versions, so the lock
-/// file is 64 MiB at the limit; C takes any count and makes a 256 GiB
-/// lock file at four billion (`KNOWN_C_BUGS.md` row 60). An existing lock
-/// file with a larger table is still attached to. rlmdb has no such
-/// constant in C.
+/// The most reader slots a new lock file can be configured for:
+/// 1,048,576 (`mdb_env_set_maxreaders`,
+/// `EnvironmentBuilder::max_readers`).
+///
+/// A slot is 64 bytes in both lock-file versions, so the lock file is
+/// 64 MiB at the limit. C takes any count and makes a 256 GiB lock file
+/// at four billion (`KNOWN_C_BUGS.md` row 60).
+///
+/// An existing lock file with a larger table is still attached to. This
+/// constant is rlmdb's own: C has none.
 pub const MAX_READERS_LIMIT: u32 = 1 << 20;
 /// `CURSOR_STACK`: maximum depth of a B-tree (and of a cursor's page stack).
 pub const CURSOR_STACK: usize = 32;
@@ -321,9 +328,11 @@ pub const MDB_IDL_DB_MAX: usize = MDB_IDL_DB_SIZE - 1;
 /// `MDB_IDL_UM_MAX` (midl.h): maximum number of dirty pages in one txn.
 pub const MDB_IDL_UM_MAX: usize = MDB_IDL_UM_SIZE - 1;
 
-// The version `mdb_version` reports where rlmdb stands in for C LMDB 0.9
-// (the tools' `-V`, the C API's 0.9 stub). The one exception to the rule
-// above: the patch level is not lmdb.h's (`DUAL_FORMAT.md` §4.4).
+// The version that `mdb_version` reports where rlmdb stands in for C LMDB
+// 0.9: in the tools' `-V` and in the C API's 0.9 stub.
+//
+// The patch level is the one exception to the rule at the top of this
+// file: it is not the value of lmdb.h (`DUAL_FORMAT.md` §4.4).
 
 /// `MDB_VERSION_MAJOR`, as rlmdb's `mdb_version` for LMDB 0.9 reports it:
 /// 0, as in 0.9's `lmdb.h`.
@@ -332,8 +341,10 @@ pub const MDB_VERSION_MAJOR: i32 = 0;
 /// 9, as in 0.9's `lmdb.h`.
 pub const MDB_VERSION_MINOR: i32 = 9;
 /// `MDB_VERSION_PATCH`, as rlmdb's `mdb_version` for LMDB 0.9 reports it:
-/// 85, where the 0.9.37 `lmdb.h` has 37. A patch level above every real
-/// 0.9 release lets a program tell rlmdb from C LMDB while it stays in the
-/// 0.9 series rlmdb is a drop-in for. The C release the 0.9 format matches
-/// is [`VersionInfo::v09`](crate::VersionInfo::v09).
+/// 85, where the 0.9.37 `lmdb.h` has 37.
+///
+/// A patch level above every real 0.9 release lets a program tell rlmdb
+/// from C LMDB. The version still stays in the 0.9 series, which rlmdb is
+/// a drop-in for. The C release that the 0.9 format matches is
+/// [`VersionInfo::v09`](crate::VersionInfo::v09).
 pub const MDB_VERSION_PATCH: i32 = 85;

@@ -1,45 +1,62 @@
 //! Committing a write transaction: `mdb_txn_commit` (mdb.c line 3791),
-//! `mdb_page_flush` (line 3394) and `mdb_env_write_meta` (line 3935), and
-//! LMDB 1.0's two-phase commit, which splits `_mdb_txn_commit` before the
-//! meta page write (`mdb_txn_prepare`, mdb.c 1.0 line 4659; see
-//! [`RwTxn::prepare`]).
+//! `mdb_page_flush` (line 3394) and `mdb_env_write_meta` (line 3935).
 //!
-//! The order matters for crash safety and for concurrent readers, and is
+//! The module also holds LMDB 1.0's two-phase commit, which splits
+//! `_mdb_txn_commit` before the meta page write (`mdb_txn_prepare`, mdb.c
+//! 1.0 line 4659). See [`RwTxn::prepare`].
+//!
+//! # The steps of a commit
+//!
+//! The order matters for crash safety and for concurrent readers. It is
 //! C's:
 //!
-//! 1. store the `MDB_db` record of every named DB changed in this
-//!    transaction in the main DB (`F_SUBDATA` nodes);
-//! 2. save the free list (`RwTxn::freelist_save`);
-//! 3. write all dirty pages with `pwritev`, in page order, up to
-//!    `MDB_COMMIT_PAGES` (64) contiguous pages per call;
-//! 4. `fdatasync` the data file (`F_FULLFSYNC` on macOS), unless `NO_SYNC`;
-//! 5. write the tail of the meta page `txnid % 2` (from `mm_mapsize` on)
-//!    through the `O_DSYNC` descriptor (unless `NO_SYNC`/`NO_META_SYNC`;
-//!    on macOS an `F_FULLFSYNC` follows); only now does the new snapshot
-//!    exist on disk. If the write or the sync fails, the old txnid is
-//!    written back and the environment is unusable (`MDB_FATAL_ERROR`);
-//! 6. publish the txnid in the lock file, so new readers pick it up
-//!    (without one, in the state the file's `NO_LOCK` handles share);
-//! 7. with `MDB_PREVSNAPSHOT`, share the exclusive lock and clear the flag
-//!    (`Environment::end_prev_snapshot`).
-//!
-//! A commit that split the pages it freed over several free-list records
-//! (feature `split-freelist`, see `freelist`) does steps 5 and 6 twice:
-//! its meta page under its txnid `P`, synced also with `NO_META_SYNC`;
-//! then the same snapshot once more under `P + 1` into the other meta
-//! page, synced too, so that the two meta pages hold consecutive txnids
-//! and both describe the committed state, as after two ordinary commits
-//! ([`RwTxn::write_meta`]).
-//!
-//! Steps 1 to 4 are the prepare phase (`RwTxn::prepare0`, what
-//! `mdb_txn_prepare` does), 5 to 7 the meta phase (`RwTxn::write_meta`,
-//! what `mdb_txn_commit` of a prepared transaction does); a plain commit
-//! runs both. Between them the transaction keeps the writer lock, and the
-//! file holds what a commit that stopped before its meta page write
-//! leaves: the new pages, which no meta page refers to.
+//! 1. Store the `MDB_db` record of every named DB that this transaction
+//!    changed in the main DB (`F_SUBDATA` nodes).
+//! 2. Save the free list (`RwTxn::freelist_save`).
+//! 3. Write all dirty pages with `pwritev`, in page order, with up to
+//!    `MDB_COMMIT_PAGES` (64) contiguous pages per call.
+//! 4. `fdatasync` the data file, unless `NO_SYNC` is set. On macOS this
+//!    is `F_FULLFSYNC`.
+//! 5. Write the tail of the meta page `txnid % 2`, from `mm_mapsize` on.
+//!    The write goes through the `O_DSYNC` descriptor, unless `NO_SYNC`
+//!    or `NO_META_SYNC` is set. On macOS an `F_FULLFSYNC` follows. Only
+//!    now does the new snapshot exist on disk. If the write or the sync
+//!    fails, the old txnid is written back and the environment is
+//!    unusable (`MDB_FATAL_ERROR`).
+//! 6. Publish the txnid in the lock file, so that new readers pick it
+//!    up. Without a lock file it is published in the state that the
+//!    `NO_LOCK` handles of the file share.
+//! 7. With `MDB_PREVSNAPSHOT`, share the exclusive lock and clear the
+//!    flag (`Environment::end_prev_snapshot`).
 //!
 //! A transaction without dirty pages commits without writing anything
 //! (`MDB_END_EMPTY_COMMIT`).
+//!
+//! # A commit that split the pages it freed
+//!
+//! Such a commit saved its freed pages in several free-list records
+//! (feature `split-freelist`, see `freelist`). It does steps 5 and 6
+//! twice:
+//!
+//! * First it writes its meta page under its txnid `P`. The page is
+//!   synced also with `NO_META_SYNC`.
+//! * Then it writes the same snapshot once more under `P + 1` into the
+//!   other meta page. That page is synced too.
+//!
+//! The two meta pages then hold consecutive txnids, and both describe
+//! the committed state, as after two ordinary commits
+//! ([`RwTxn::write_meta`]).
+//!
+//! # The two phases
+//!
+//! Steps 1 to 4 are the prepare phase (`RwTxn::prepare0`). That is what
+//! `mdb_txn_prepare` does. Steps 5 to 7 are the meta phase
+//! (`RwTxn::write_meta`). That is what `mdb_txn_commit` of a prepared
+//! transaction does. A plain commit runs both.
+//!
+//! Between the phases the transaction keeps the writer lock. The file
+//! then holds what a commit that stopped before its meta page write
+//! leaves: the new pages, which no meta page refers to.
 
 use crate::cmp::CmpFn;
 use crate::consts::*;
@@ -59,16 +76,17 @@ use crate::format::node::F_SUBDATA;
 use crate::format::page::{P_DIRTY, P_KEEP, P_LOOSE, P_OVERFLOW};
 use crate::os;
 
-/// `MDB_COMMIT_PAGES`: max number of pages to write in one `pwritev` call
-/// (below `IOV_MAX` on every supported platform).
+/// `MDB_COMMIT_PAGES`: max number of pages to write in one `pwritev` call.
+/// It is below `IOV_MAX` on every supported platform.
 const COMMIT_PAGES: usize = 64;
 
 /// `MAX_WRITE`: max bytes to write in one call.
 const MAX_WRITE: usize = 0x4000_0000;
 
 impl<'env> RwTxn<'env> {
-    /// `_mdb_txn_commit` for a top-level transaction, up to (not including)
-    /// `mdb_txn_end`: the prepare phase, then the meta phase.
+    /// `_mdb_txn_commit` for a top-level transaction, up to `mdb_txn_end`
+    /// but not including it. It runs the prepare phase, then the meta
+    /// phase.
     pub(crate) fn commit0(&mut self) -> Result<()> {
         if self.prepare0()? {
             self.write_meta()
@@ -77,17 +95,19 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// The prepare phase of `_mdb_txn_commit` for a top-level transaction:
-    /// everything before `mdb_env_write_meta` (steps 1 to 4 of the module
-    /// documentation). Returns `false` for a transaction without changes,
-    /// which has nothing to write (C's `goto done`, an empty commit).
+    /// The prepare phase of `_mdb_txn_commit` for a top-level transaction.
+    /// It is everything before `mdb_env_write_meta`, steps 1 to 4 of the
+    /// module documentation.
+    ///
+    /// Returns `false` for a transaction without changes, which has
+    /// nothing to write. That is C's `goto done`, an empty commit.
     pub(crate) fn prepare0(&mut self) -> Result<bool> {
-        // (TXN_HAS_CHILD is still set if a nested transaction was leaked
-        // with `mem::forget`: its pages are with the child, so nothing may
-        // be written.)
+        // TXN_HAS_CHILD is still set if a nested transaction was leaked
+        // with `mem::forget`. The pages of this transaction are then with
+        // the child, so nothing may be written.
         self.check_usable()?;
-        // mdb_cursors_close: no user cursor can be alive (they borrow the
-        // transaction), but handle-based ones may be.
+        // mdb_cursors_close. No user cursor can be alive, because they
+        // borrow the transaction. Handle-based cursors may be alive.
         self.w.cursors.clear();
 
         if self.core.dirty.is_empty() && self.w.flags & (TXN_DIRTY | TXN_SPILLS) == 0 {
@@ -110,7 +130,7 @@ impl<'env> RwTxn<'env> {
         if n <= CORE_DBS as usize {
             return Ok(());
         }
-        // C uses an untracked cursor; tracking it is equivalent here and
+        // C uses an untracked cursor. Tracking it is equivalent here and
         // keeps it consistent after nested splits (KNOWN_C_BUGS.md row 11).
         let slot = self.open_slot(MAIN_DBI as usize, true);
         let rc = self.update_db_records_with(CRef::main(slot), n);
@@ -135,12 +155,14 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `mdb_page_flush(txn, 0)` at commit: write every dirty page to the
-    /// data file, clearing `P_DIRTY` in each first. Loose pages (and
-    /// `P_KEEP` ones, which lose the mark) stay dirty and in the list;
-    /// written pages leave it.
+    /// data file, clearing `P_DIRTY` in each first.
     ///
-    /// As in C, one pass over the list prepares the pages, then they are
-    /// written; each page is reached through its slot, without a search.
+    /// Loose pages stay dirty and stay in the list. So do `P_KEEP` pages,
+    /// which lose the mark. Written pages leave the list.
+    ///
+    /// As in C, one pass over the list prepares the pages, and then they
+    /// are written. Each page is reached through its slot, without a
+    /// search.
     pub(crate) fn page_flush(&mut self) -> Result<()> {
         let l = self.layout();
         let ps = self.psize();
@@ -161,10 +183,12 @@ impl<'env> RwTxn<'env> {
         rc
     }
 
-    /// The writing part of `mdb_page_flush` for the dirty pages `pgnos`
-    /// (ascending), used by `mdb_page_spill`: clear `P_DIRTY` in each and
-    /// finalise its header for the format, write them and drop them from
-    /// the dirty list (see [`RwTxn::page_flush`]).
+    /// The writing part of `mdb_page_flush` for the dirty pages `pgnos`,
+    /// which are in ascending order. `mdb_page_spill` uses it.
+    ///
+    /// It clears `P_DIRTY` in each page and finalises its header for the
+    /// format. Then it writes the pages and drops them from the dirty
+    /// list, see [`RwTxn::page_flush`].
     pub(crate) fn write_pages(&mut self, pgnos: &[u64]) -> Result<()> {
         let l = self.layout();
         let ps = self.psize();
@@ -183,11 +207,13 @@ impl<'env> RwTxn<'env> {
         self.write_runs(&runs)
     }
 
-    /// Writes the prepared dirty pages `runs` (page number, slot in the
-    /// dirty list, bytes; ascending), contiguous runs batched into one
-    /// `pwritev` of up to `MDB_COMMIT_PAGES` buffers (C's `iov` array,
-    /// here on the stack too), then drops them from the dirty list
-    /// (`mt_dirty_room` grows accordingly).
+    /// Writes the prepared dirty pages `runs`, then drops them from the
+    /// dirty list. `mt_dirty_room` grows accordingly.
+    ///
+    /// Each entry of `runs` is a page number, a slot in the dirty list
+    /// and the bytes, in ascending order. Contiguous runs are batched
+    /// into one `pwritev` of up to `MDB_COMMIT_PAGES` buffers. That is
+    /// C's `iov` array, which is on the stack here too.
     fn write_runs(&mut self, runs: &[(u64, PageSlot, usize)]) -> Result<()> {
         let ps = self.psize();
         let env = self.core.env;
@@ -216,8 +242,8 @@ impl<'env> RwTxn<'env> {
         write_batch(file, &batch[..n], wpos, wsize)?;
         env.invalidate_map(wpos, wsize);
 
-        // Drop the written pages from the dirty list (both lists are
-        // ascending).
+        // Drop the written pages from the dirty list. Both lists are
+        // ascending.
         let mut next = runs.iter().map(|w| w.0).peekable();
         self.core.dirty.retain(|pgno, _| {
             while next.peek().is_some_and(|&w| w < pgno) {
@@ -230,54 +256,69 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `mdb_env_write_meta`: write the new meta page (`txnid % 2`) and
-    /// publish the txnid. A failed write makes the environment unusable
-    /// (`MDB_FATAL_ERROR`; later transactions fail with `MDB_PANIC`), after
-    /// trying to put the old txnid back so the half-written page is not
-    /// used. A failed sync after the write (macOS: the `F_FULLFSYNC` after
-    /// the `O_DSYNC` write) is the same failure: the new page is in the
-    /// file but the commit is not, so it gets the same treatment, where C
-    /// returns the error and leaves the page (`KNOWN_C_BUGS.md` row 41). The
-    /// txnid is published only after both succeeded.
+    /// publish the txnid.
     ///
-    /// Without a lock file the txnid is published in the state the file's
-    /// `NO_LOCK` handles share (`registry::LocalShared`). Readers copy the
-    /// meta page of the txnid they find there and re-check it afterwards,
-    /// as with `mti_txnid` (`RoTxn::take_snapshot`), so it must not name
-    /// the page being rewritten: first it is set to the snapshot this
-    /// transaction began from (on the other meta page), where it stays if
-    /// the write or the sync fails. It already is that unless another
-    /// process committed since this process last published a commit.
+    /// # Failures
+    ///
+    /// A failed write makes the environment unusable (`MDB_FATAL_ERROR`).
+    /// Later transactions fail with `MDB_PANIC`. Before that, the old
+    /// txnid is put back if possible, so that the half-written page is
+    /// not used.
+    ///
+    /// A failed sync after the write is the same failure. On macOS that
+    /// is the `F_FULLFSYNC` after the `O_DSYNC` write. The new page is in
+    /// the file but the commit is not, so it gets the same treatment. C
+    /// returns the error and leaves the page (`KNOWN_C_BUGS.md` row 41).
+    ///
+    /// The txnid is published only after both succeeded.
+    ///
+    /// # Without a lock file
+    ///
+    /// Without a lock file the txnid is published in the state that the
+    /// `NO_LOCK` handles of the file share (`registry::LocalShared`).
+    /// Readers copy the meta page of the txnid they find there and check
+    /// the txnid again afterwards, as with `mti_txnid`
+    /// (`RoTxn::take_snapshot`). So the published txnid must not name the
+    /// page that is being rewritten.
+    ///
+    /// For that, the published txnid is first set to the snapshot that
+    /// this transaction began from, which is on the other meta page. It
+    /// stays there if the write or the sync fails. It already has that
+    /// value, unless another process committed since this process last
+    /// published a commit.
     ///
     /// # A commit that split the pages it freed
     ///
-    /// The txnid is the one the transaction commits as: its own, or a
-    /// higher one `P` of the same parity if the free-list save split the
-    /// pages it freed (feature `split-freelist`, see the module
-    /// documentation of `freelist`). Such a commit:
+    /// The txnid is the one that the transaction commits as. That is its
+    /// own txnid, or a higher one `P` of the same parity if the free-list
+    /// save split the pages it freed (feature `split-freelist`, see the
+    /// module documentation of `freelist`). Such a commit does this:
     ///
-    /// 1. writes its meta page under `P` through the synchronous
-    ///    descriptor, also with `NO_META_SYNC`;
-    /// 2. publishes `P`;
-    /// 3. writes the same snapshot once more, under `P + 1`, into the
-    ///    other meta page (the one that held the snapshot it began from),
-    ///    synced too;
-    /// 4. publishes `P + 1`.
+    /// 1. It writes its meta page under `P` through the synchronous
+    ///    descriptor, also with `NO_META_SYNC`.
+    /// 2. It publishes `P`.
+    /// 3. It writes the same snapshot once more, under `P + 1`, into the
+    ///    other meta page. That is the page that held the snapshot it
+    ///    began from. This write is synced too.
+    /// 4. It publishes `P + 1`.
     ///
-    /// The order matters: `P` is published before the other page is
-    /// rewritten, so that a reader copying that page notices (it
-    /// re-checks the published txnid). Both writes are synced, so that a
-    /// writer that takes over after this process dies finds the new
-    /// snapshot on disk before it may reuse the old snapshot's pages; if
-    /// this process died between the writes, the old snapshot is still on
-    /// the other page until that writer's commit
-    /// (`docs/split-freelist-details.md`, section 5.2).
+    /// The order matters. `P` is published before the other page is
+    /// rewritten, so that a reader that copies that page notices. The
+    /// reader checks the published txnid again.
     ///
-    /// If the second write fails, the commit stands (`P` is durable and
-    /// published) and returns success. The page is not written back: if
-    /// the duplicate reached the file it is as good as `P`, and it is
-    /// published. The environment is marked unusable in this process, as
-    /// after any failed meta write. The file is consistent either way, and
-    /// the next writer's commit replaces the page
+    /// Both writes are synced. A writer that takes over after this
+    /// process dies then finds the new snapshot on disk before it may
+    /// reuse the pages of the old snapshot. If this process died between
+    /// the writes, the old snapshot is still on the other page until the
+    /// commit of that writer (`docs/split-freelist-details.md`, section
+    /// 5.2).
+    ///
+    /// If the second write fails, the commit stands and returns success,
+    /// because `P` is durable and published. The page is not written
+    /// back. If the duplicate reached the file, it is as good as `P`, and
+    /// it is published. The environment is marked unusable in this
+    /// process, as after any failed meta write. The file is consistent
+    /// either way, and the commit of the next writer replaces the page
     /// (`docs/split-freelist-details.md`).
     pub(crate) fn write_meta(&mut self) -> Result<()> {
         let env = self.core.env;
@@ -285,9 +326,9 @@ impl<'env> RwTxn<'env> {
         let began_as = self.w.split_from.unwrap_or(txnid);
         let toggle = (txnid & 1) as usize;
         // Persist any increases of mapsize config. Meta page `toggle ^ 1`
-        // is the one this transaction began from (it holds `began_as - 1`),
-        // and only a writer changes meta pages, so its map size is still
-        // the one read at begin.
+        // is the one that this transaction began from, and it holds
+        // `began_as - 1`. Only a writer changes meta pages, so the map
+        // size of that page is still the one read at begin.
         let mapsize = self.w.base_mapsize.max(env.map_size() as u64);
         let dbs = self.core.dbs.borrow();
         let meta = Meta {
@@ -300,8 +341,9 @@ impl<'env> RwTxn<'env> {
             txnid,
         };
         drop(dbs);
-        // `metab`: what to write back if the write or the sync fails, the
-        // new page with the old `mm_last_pg` and `mm_txnid`, as in C.
+        // `metab` is what to write back if the write or the sync fails.
+        // It is the new page with the old `mm_last_pg` and `mm_txnid`, as
+        // in C.
         let restore = env.meta_ids(toggle).map(|(last_pgno, txnid)| Meta {
             last_pgno,
             txnid,
@@ -315,10 +357,11 @@ impl<'env> RwTxn<'env> {
         env.publish_txnid(txnid);
         let mut published = txnid;
         if split {
-            // The other meta page still holds the snapshot this transaction
-            // began from; the split records list its pages, which the next
-            // writer may reuse. Replace it with this snapshot under the
-            // next txnid, so that nothing names it any more.
+            // The other meta page still holds the snapshot that this
+            // transaction began from. The split records list the pages of
+            // that snapshot, which the next writer may reuse. Replace it
+            // with this snapshot under the next txnid, so that nothing
+            // names it any more.
             debug_assert_eq!(
                 env.meta_ids(toggle ^ 1).map(|(_, t)| t),
                 Some(began_as.wrapping_sub(1))
@@ -332,56 +375,74 @@ impl<'env> RwTxn<'env> {
                 published = dup.txnid;
             }
         }
-        // C reaches this after a plain commit's meta page write and after a
-        // prepared transaction's (`prepared:` in `_mdb_txn_commit`).
+        // C reaches this after the meta page write of a plain commit, and
+        // after that of a prepared transaction (`prepared:` in
+        // `_mdb_txn_commit`).
         env.end_prev_snapshot(published)
     }
 
-    /// The txnid the commit of this transaction publishes: its txnid, or
-    /// one more if the free-list save split the pages it freed (feature
-    /// `split-freelist`: the second meta page's, see [`RwTxn::write_meta`]).
+    /// Returns the txnid that the commit of this transaction publishes.
+    /// That is its txnid, or one more if the free-list save split the
+    /// pages it freed. In that case it is the txnid of the second meta
+    /// page (feature `split-freelist`, see [`RwTxn::write_meta`]).
     pub(crate) fn commit_id(&self) -> u64 {
         self.core.txnid + u64::from(self.w.split_from.is_some())
     }
 
     /// `mdb_txn_prepare` (LMDB 1.0's two-phase commit): write everything
-    /// this transaction changed to the data file, synced as a commit
-    /// syncs it, but not the meta page, which makes the changes the
-    /// current snapshot; [`PreparedTxn::commit`] writes that, or
-    /// [`PreparedTxn::abort`] (or dropping it) gives the changes up. The
-    /// prepared transaction holds the writer lock until then, so no other
-    /// writer, in this process or another, can commit in between: the
-    /// meta page write is all that is left, and `lmdb.h` assumes it
-    /// cannot fail once the data pages are written. Read transactions
-    /// see the snapshot this transaction began from until the commit, as
-    /// they would during a commit.
+    /// this transaction changed to the data file, but not the meta page.
     ///
-    /// This is the commit up to the meta page (see the module
-    /// documentation of `commit`): the database records of changed named
-    /// databases are stored, the free list is saved, the dirty pages are
-    /// written and the data file is synced (unless
-    /// [`NO_SYNC`](crate::EnvironmentFlags::NO_SYNC)); prepare and commit
-    /// together write exactly what a [`commit`](RwTxn::commit) writes.
-    /// Nothing changes for other processes before the commit: a crash or
+    /// The data is synced as a commit syncs it. The meta page is what
+    /// makes the changes the current snapshot. [`PreparedTxn::commit`]
+    /// writes it. [`PreparedTxn::abort`], or dropping the prepared
+    /// transaction, gives the changes up.
+    ///
+    /// The prepared transaction holds the writer lock until then. So no
+    /// other writer, in this process or another, can commit in between.
+    /// The meta page write is all that is left, and `lmdb.h` assumes that
+    /// it cannot fail once the data pages are written. Until the commit,
+    /// read transactions see the snapshot that this transaction began
+    /// from, as they would during a commit.
+    ///
+    /// # What is written
+    ///
+    /// This is the commit up to the meta page, see the module
+    /// documentation of `commit`:
+    ///
+    /// * The database records of changed named databases are stored.
+    /// * The free list is saved.
+    /// * The dirty pages are written.
+    /// * The data file is synced, unless
+    ///   [`NO_SYNC`](crate::EnvironmentFlags::NO_SYNC) is set.
+    ///
+    /// Prepare and commit together write exactly what a
+    /// [`commit`](RwTxn::commit) writes.
+    ///
+    /// Nothing changes for other processes before the commit. A crash or
     /// an abort in between leaves the data file as a commit that stopped
-    /// before its meta page write leaves it: the new pages are in the
-    /// file (and may have made it longer), but no meta page refers to
-    /// them, and the next writer reuses them.
+    /// before its meta page write leaves it. The new pages are in the
+    /// file, and may have made it longer. No meta page refers to them,
+    /// and the next writer reuses them.
     ///
-    /// The transaction is consumed: its cursors (which borrow it) are gone
-    /// already, and nothing but [`PreparedTxn::commit`] and
+    /// # The transaction afterwards
+    ///
+    /// The transaction is consumed. Its cursors borrow it, so they are
+    /// gone already. Nothing but [`PreparedTxn::commit`] and
     /// [`PreparedTxn::abort`] can use it any more. On failure the
     /// transaction is aborted, as a commit that fails is.
     ///
-    /// A transaction with nothing to write (no change) ends here as an
-    /// empty commit does: nothing is written, the writer lock is released,
-    /// and the [`PreparedTxn`]'s commit and abort have nothing left to do.
-    /// (C's `mdb_txn_prepare` does the same; its `mdb_txn_commit` then
-    /// fails, `KNOWN_C_BUGS.md` row 61.)
+    /// A transaction without changes has nothing to write. It ends here,
+    /// as an empty commit does: nothing is written, the writer lock is
+    /// released, and the commit and abort of the [`PreparedTxn`] have
+    /// nothing left to do. C's `mdb_txn_prepare` does the same. Its
+    /// `mdb_txn_commit` then fails (`KNOWN_C_BUGS.md` row 61).
     ///
-    /// A nested transaction cannot be prepared, `EINVAL` (its changes are
-    /// written with its top-level transaction; C's `mdb_txn_prepare`
-    /// commits it into its parent then): it is aborted.
+    /// A nested transaction cannot be prepared. The call returns `EINVAL`
+    /// and aborts the transaction. The changes of a nested transaction
+    /// are written with its top-level transaction. C's `mdb_txn_prepare`
+    /// commits a nested transaction into its parent.
+    ///
+    /// # Example
     ///
     /// ```
     /// # let dir = tempfile::tempdir().unwrap();
@@ -409,8 +470,8 @@ impl<'env> RwTxn<'env> {
             return Err(Error::einval());
         }
         match self.prepare0() {
-            // The ID the commit publishes: the free-list save may have
-            // raised it (feature `split-freelist`).
+            // The ID that the commit publishes. The free-list save may
+            // have raised it (feature `split-freelist`).
             Ok(true) => Ok(PreparedTxn {
                 id: self.commit_id(),
                 txn: Some(self),
@@ -425,80 +486,99 @@ impl<'env> RwTxn<'env> {
 }
 
 /// A write transaction whose changes are written to the data file but not
-/// committed yet: [`RwTxn::prepare`], the first phase of LMDB 1.0's
+/// committed yet.
+///
+/// [`RwTxn::prepare`] makes one. That is the first phase of LMDB 1.0's
 /// two-phase commit (`mdb_txn_prepare`). The second phase is
-/// [`commit`](PreparedTxn::commit) or [`abort`](PreparedTxn::abort);
-/// dropping it aborts.
+/// [`commit`](PreparedTxn::commit) or [`abort`](PreparedTxn::abort).
+/// Dropping it aborts.
 ///
 /// It holds the writer lock of the environment until it ends, as the
-/// [`RwTxn`] did: no other write transaction, of this process or another,
-/// begins before, and [`Environment::rollback`] and
+/// [`RwTxn`] did. No other write transaction, of this process or
+/// another, begins before that. [`Environment::rollback`] and
 /// [`Environment::set_map_size`] wait or fail as they do while a write
-/// transaction is open. Like an [`RwTxn`], it must end on the thread that
-/// began it, so it is not `Send`:
+/// transaction is open.
+///
+/// Like an [`RwTxn`], it must end on the thread that began it, so it is
+/// not `Send`:
 ///
 /// ```compile_fail
 /// fn assert_send<T: Send>() {}
 /// assert_send::<rlmdb::PreparedTxn<'static>>();
 /// ```
 ///
-/// Nothing can be read or written through it (C: `MDB_TXN_PREPARE` makes
-/// every other operation fail with `MDB_BAD_TXN`), and it cannot be
-/// prepared again (C: `MDB_TXN_PENDING`): it has no such methods.
+/// Nothing can be read or written through it, and it cannot be prepared
+/// again. It has no such methods. In C, `MDB_TXN_PREPARE` makes every
+/// other operation fail with `MDB_BAD_TXN`, and a second prepare returns
+/// `MDB_TXN_PENDING`.
 #[derive(Debug)]
 pub struct PreparedTxn<'env> {
-    /// The transaction after its prepare phase; `None` if the prepare
-    /// ended it (it had nothing to write).
+    /// The transaction after its prepare phase. It is `None` if the
+    /// prepare ended the transaction, because it had nothing to write.
     txn: Option<RwTxn<'env>>,
-    /// The txnid its commit publishes (the one it began with if it has
-    /// nothing to write).
+    /// The txnid that its commit publishes. If the transaction has
+    /// nothing to write, it is the txnid it began with.
     id: u64,
 }
 
 impl PreparedTxn<'_> {
-    /// The transaction's ID (`mdb_txn_id`): the txnid the commit publishes
-    /// (the ID [`Environment::rollback`] takes, where the commit can be
-    /// rolled back). A transaction with nothing to write publishes
-    /// nothing; this is the ID it had.
+    /// The ID of the transaction (`mdb_txn_id`). It is the txnid that the
+    /// commit publishes. Where the commit can be rolled back, it is the
+    /// ID that [`Environment::rollback`] takes. A transaction with
+    /// nothing to write publishes nothing, and this is the ID it had.
     ///
     /// This is the final ID. With the feature
     /// [`split-freelist`](crate::Feature::SplitFreelist) it may be higher
-    /// than the [`Transaction::id`](crate::Transaction::id) the transaction
-    /// had before the prepare: a transaction that freed many pages saves
-    /// them in several free-list records, one ID each, and commits under
-    /// a higher ID. Only the prepare decides this, so a program that needs
-    /// the ID its commit publishes (to tell its own commits from those of
-    /// other writers) prepares and then commits, instead of committing at
-    /// once. Such a commit cannot be undone with
-    /// [`Environment::rollback`] afterwards; a program that needs that
-    /// aborts the prepared transaction when the ID is higher than it was.
+    /// than the [`Transaction::id`](crate::Transaction::id) that the
+    /// transaction had before the prepare. A transaction that freed many
+    /// pages saves them in several free-list records, with one ID each,
+    /// and commits under a higher ID.
+    ///
+    /// Only the prepare decides this. A program may need the ID that its
+    /// commit publishes, to tell its own commits from those of other
+    /// writers. Such a program prepares and then commits, and does not
+    /// commit at once.
+    ///
+    /// Such a commit cannot be undone with [`Environment::rollback`]
+    /// afterwards. A program that needs the undo aborts the prepared
+    /// transaction when the ID is higher than it was.
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    /// `mdb_txn_commit` of a prepared transaction: the meta phase. Writes
-    /// the meta page (synced unless
-    /// [`NO_SYNC`](crate::EnvironmentFlags::NO_SYNC) or
-    /// [`NO_META_SYNC`](crate::EnvironmentFlags::NO_META_SYNC)), which
-    /// makes the changes the current snapshot, publishes the txnid to
-    /// readers and releases the writer lock. Databases created in the
-    /// transaction become visible to other transactions, as with
-    /// [`RwTxn::commit`].
+    /// `mdb_txn_commit` of a prepared transaction: the meta phase.
     ///
-    /// If the write (or the sync after it) fails, the error is returned and
-    /// the transaction is aborted. The meta page is then put back as far
-    /// as the disk allows (its old txnid, as C does), the data file keeps
-    /// the new pages, which nothing refers to, and the environment is
-    /// unusable in this process: every later transaction fails with
-    /// [`MdbError::Panic`] (`MDB_FATAL_ERROR`) until it is opened again.
+    /// It writes the meta page, which makes the changes the current
+    /// snapshot. The page is synced unless
+    /// [`NO_SYNC`](crate::EnvironmentFlags::NO_SYNC) or
+    /// [`NO_META_SYNC`](crate::EnvironmentFlags::NO_META_SYNC) is set.
+    /// Then it publishes the txnid to readers and releases the writer
+    /// lock. Databases created in the transaction become visible to other
+    /// transactions, as with [`RwTxn::commit`].
+    ///
+    /// # Failures
+    ///
+    /// If the write, or the sync after it, fails, the error is returned
+    /// and the transaction is aborted. Then:
+    ///
+    /// * The meta page is put back as far as the disk allows. Its old
+    ///   txnid is written, as C does.
+    /// * The data file keeps the new pages, which nothing refers to.
+    /// * The environment is unusable in this process. Every later
+    ///   transaction fails with [`MdbError::Panic`] (`MDB_FATAL_ERROR`)
+    ///   until the environment is opened again.
+    ///
+    /// # A commit that split the pages it freed
     ///
     /// A transaction that split the pages it freed (feature
     /// [`split-freelist`](crate::Feature::SplitFreelist)) writes two meta
-    /// pages, both synced also with `NO_META_SYNC`, and publishes
-    /// [`id`](PreparedTxn::id) with the second. If the second write fails,
-    /// the commit stands under the first txnid and returns success; the
-    /// environment is unusable in this process all the same (see
-    /// `RwTxn::write_meta` and `docs/split-freelist-details.md`).
+    /// pages. Both are synced, also with `NO_META_SYNC`. It publishes
+    /// [`id`](PreparedTxn::id) with the second page.
+    ///
+    /// If the second write fails, the commit stands under the first txnid
+    /// and returns success. The environment is unusable in this process
+    /// all the same. See `RwTxn::write_meta` and
+    /// `docs/split-freelist-details.md`.
     pub fn commit(mut self) -> Result<()> {
         let Some(mut txn) = self.txn.take() else {
             return Ok(());
@@ -508,10 +588,12 @@ impl PreparedTxn<'_> {
         rc
     }
 
-    /// `mdb_txn_abort` of a prepared transaction: give the changes up. The
-    /// meta page is not written, so the file holds what a crash between
-    /// the phases leaves (see [`RwTxn::prepare`]), and the next writer
-    /// reuses the pages. Same as dropping it.
+    /// `mdb_txn_abort` of a prepared transaction: give the changes up.
+    ///
+    /// The meta page is not written. So the file holds what a crash
+    /// between the phases leaves, see [`RwTxn::prepare`], and the next
+    /// writer reuses the pages. This is the same as dropping the prepared
+    /// transaction.
     pub fn abort(self) {}
 
     /// The same as [`RwTxn::abort_leaving_writer_mutex`], for a prepared
@@ -523,21 +605,27 @@ impl PreparedTxn<'_> {
         }
     }
 
-    /// Whether the prepare ended the transaction (it had nothing to
-    /// write): then commit and abort do nothing. Not part of the API: the
-    /// C API's handle answers as C's ended transaction does.
+    /// Whether the prepare ended the transaction, because it had nothing
+    /// to write. Commit and abort then do nothing.
+    ///
+    /// Not part of the API. The handle of the C API uses it to answer as
+    /// C's ended transaction does.
     #[doc(hidden)]
     pub fn ended(&self) -> bool {
         self.txn.is_none()
     }
 
-    /// The transaction's checks of handle `db`, as an operation that
-    /// needs a user database (`user`, C's `DB_USRVALID`) or any valid one
-    /// (`DB_VALID`) makes them before it looks at the transaction's state:
-    /// `EINVAL` if it names no database of the transaction (also once the
-    /// prepare ended it), `MdbError::BadDbi` if it was closed since. Not
-    /// part of the API: C's operations on a prepared transaction make
-    /// these checks before they fail with `MDB_BAD_TXN`.
+    /// Makes the checks of the transaction for handle `db`. An operation
+    /// makes them before it looks at the state of the transaction. With
+    /// `user` the operation needs a user database (C's `DB_USRVALID`),
+    /// otherwise any valid one (`DB_VALID`).
+    ///
+    /// Returns `EINVAL` if `db` names no database of the transaction,
+    /// also once the prepare ended the transaction. Returns
+    /// `MdbError::BadDbi` if the handle was closed since.
+    ///
+    /// Not part of the API. C's operations on a prepared transaction
+    /// make these checks before they fail with `MDB_BAD_TXN`.
     #[doc(hidden)]
     pub fn check_dbi(&self, db: Dbi, user: bool) -> Result<()> {
         let txn = self.txn.as_ref().ok_or_else(Error::einval)?;
@@ -545,8 +633,10 @@ impl PreparedTxn<'_> {
         txn.core.dbi_entry(db, validity).map(drop)
     }
 
-    /// [`Transaction::db_flags`] of the transaction (`EINVAL` once the
-    /// prepare ended it). Not part of the API: C's `mdb_dbi_flags`,
+    /// [`Transaction::db_flags`] of the transaction. Returns `EINVAL` once
+    /// the prepare ended it.
+    ///
+    /// Not part of the API. It exists because C's `mdb_dbi_flags`,
     /// `mdb_cmp` and `mdb_dcmp` still work on a prepared transaction.
     #[doc(hidden)]
     pub fn db_flags(&self, db: Dbi) -> Result<DatabaseFlags> {
@@ -554,10 +644,13 @@ impl PreparedTxn<'_> {
         txn.db_flags(db)
     }
 
-    /// [`Transaction::set_compare`] (`dup`: [`Transaction::set_dupsort`])
-    /// of the transaction (`EINVAL` once the prepare ended it). Not part
-    /// of the API: C's `mdb_set_compare` and `mdb_set_dupsort` still work
-    /// on a prepared transaction (they set the handle's function).
+    /// [`Transaction::set_compare`] of the transaction, or with `dup`
+    /// [`Transaction::set_dupsort`]. Returns `EINVAL` once the prepare
+    /// ended the transaction.
+    ///
+    /// Not part of the API. It exists because C's `mdb_set_compare` and
+    /// `mdb_set_dupsort` still work on a prepared transaction. They set
+    /// the function of the handle.
     #[doc(hidden)]
     pub fn set_comparator(&self, db: Dbi, cmp: Option<CmpFn>, dup: bool) -> Result<()> {
         let txn = self.txn.as_ref().ok_or_else(Error::einval)?;
@@ -570,16 +663,23 @@ impl PreparedTxn<'_> {
 }
 
 /// `mdb_env_write_meta` for the meta page `toggle` (0 or 1), whose new
-/// contents are `meta` (used by the commit and by
-/// [`Environment::rollback`]): writes its tail, from `mm_mapsize` on,
-/// through the `O_DSYNC` descriptor unless the environment has `NO_SYNC`
-/// or, without `force_sync`, `NO_META_SYNC` (macOS: then an
-/// `F_FULLFSYNC` too). `force_sync` is for a commit that split its free
-/// pages (feature `split-freelist`, see `freelist`). If the write or
-/// that sync fails, `restore` (if any) is written over it with the plain
-/// descriptor, so that the page in the page cache is not used, the
-/// environment is marked unusable (`MDB_FATAL_ERROR`), and the error is
-/// returned. Publishing a txnid is the caller's business.
+/// contents are `meta`. The commit and [`Environment::rollback`] use it.
+///
+/// It writes the tail of the page, from `mm_mapsize` on. The write goes
+/// through the `O_DSYNC` descriptor, with two exceptions: the environment
+/// has `NO_SYNC`, or it has `NO_META_SYNC` and `force_sync` is not set.
+/// On macOS an `F_FULLFSYNC` follows the synced write. `force_sync` is
+/// for a commit that split its free pages (feature `split-freelist`, see
+/// `freelist`).
+///
+/// If the write or that sync fails:
+///
+/// 1. `restore`, if there is one, is written over the page with the plain
+///    descriptor, so that the page in the page cache is not used.
+/// 2. The environment is marked unusable (`MDB_FATAL_ERROR`).
+/// 3. The error is returned.
+///
+/// Publishing a txnid is the business of the caller.
 pub(crate) fn write_meta_page(
     env: &Environment,
     toggle: usize,
@@ -592,8 +692,8 @@ pub(crate) fn write_meta_page(
     let off = (toggle * ps + env.layout().meta_offset() + META_MAPSIZE) as u64;
     let mut buf = [0u8; META_SIZE];
     meta.write(&mut buf);
-    // Write to the SYNC fd unless NO_SYNC/NO_META_SYNC. (The meta fd goes
-    // to the same file, but writing to it also syncs to disk.)
+    // Write to the SYNC fd unless NO_SYNC/NO_META_SYNC. The meta fd goes
+    // to the same file, but writing to it also syncs to disk.
     let no_sync = if force_sync {
         MDB_NOSYNC
     } else {
@@ -627,21 +727,27 @@ pub(crate) fn write_meta_page(
     Ok(())
 }
 
-/// Writes `meta`, the snapshot of the newest meta page once more under the
-/// next txnid, into meta page `meta.txnid & 1`, through the synchronous
-/// descriptor unless the environment has `NO_SYNC` (macOS: an
-/// `F_FULLFSYNC` too): the second meta page of a commit that split the
-/// pages it freed (feature `split-freelist`, [`RwTxn::write_meta`]).
-/// Returns whether the page holds it afterwards. The caller has published `meta.txnid - 1`, the newest
-/// snapshot, so no reader copies this page unchecked while it is written.
+/// Writes the second meta page of a commit that split the pages it freed
+/// (feature `split-freelist`, [`RwTxn::write_meta`]). Returns whether the
+/// page holds `meta` afterwards.
 ///
-/// Unlike [`write_meta_page`], a failure writes nothing back: the page
-/// then holds either the old snapshot or this one, both valid, and this
-/// one is the better content (the old snapshot's pages may be reused). If
-/// the page reads back with `meta.txnid`, the write reached the file and
-/// the caller may publish it. Either way the environment is marked
-/// unusable in this process (`MDB_FATAL_ERROR`), as after any failed meta
-/// page write: the disk failed a write.
+/// `meta` is the snapshot of the newest meta page once more, under the
+/// next txnid. It goes into meta page `meta.txnid & 1`, through the
+/// synchronous descriptor unless the environment has `NO_SYNC`. On macOS
+/// an `F_FULLFSYNC` follows.
+///
+/// The caller has published `meta.txnid - 1`, the newest snapshot. So no
+/// reader copies this page unchecked while it is written.
+///
+/// Unlike [`write_meta_page`], a failure writes nothing back. The page
+/// then holds either the old snapshot or this one. Both are valid, and
+/// this one is the better content, because the pages of the old snapshot
+/// may be reused. If the page reads back with `meta.txnid`, the write
+/// reached the file and the caller may publish it.
+///
+/// After a failure the environment is marked unusable in this process
+/// either way (`MDB_FATAL_ERROR`), as after any failed meta page write.
+/// The disk failed a write.
 pub(crate) fn write_duplicate_meta(env: &Environment, meta: &Meta) -> bool {
     let ps = env.page_size();
     let toggle = (meta.txnid & 1) as usize;
@@ -671,11 +777,13 @@ pub(crate) fn write_duplicate_meta(env: &Environment, meta: &Meta) -> bool {
     }
 }
 
-/// Prepares dirty page `page` (flags `flags`, pages of `ps` bytes) for
-/// writing as `mdb_page_flush` does: clears `P_DIRTY` and finalises the
-/// header for the format
+/// Prepares dirty page `page` for writing, as `mdb_page_flush` does. The
+/// page has the flags `flags`, and pages are `ps` bytes.
+///
+/// It clears `P_DIRTY` and finalises the header for the format
 /// ([`Layout::stamp_clean_page`](crate::format::Layout::stamp_clean_page)).
-/// Returns how many bytes to write (the whole run for overflow pages).
+/// Returns how many bytes to write. For an overflow page that is the
+/// whole run.
 fn prepare_page(l: &Layout, ps: usize, page: &mut [u8], flags: u16, txnid: u64) -> usize {
     page_ops::set_flags(l, page, flags & !P_DIRTY);
     l.stamp_clean_page(page, txnid);
@@ -687,8 +795,8 @@ fn prepare_page(l: &Layout, ps: usize, page: &mut [u8], flags: u16, txnid: u64) 
     npages * ps
 }
 
-/// Writes one batch of contiguous pages at `pos` (`pwritev`, or `pwrite`
-/// for a single buffer). A short write is `EIO`, as in C.
+/// Writes one batch of contiguous pages at `pos`, with `pwritev`, or with
+/// `pwrite` for a single buffer. A short write is `EIO`, as in C.
 fn write_batch(file: &std::fs::File, bufs: &[&[u8]], pos: u64, size: usize) -> Result<()> {
     match bufs.len() {
         0 => Ok(()),

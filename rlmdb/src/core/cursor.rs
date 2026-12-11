@@ -1,18 +1,29 @@
 //! Cursor internals: B-tree search and movement, ported from `mdb.c`.
 //!
-//! A `Cursor` is `MDB_cursor` without its sub-cursor: a stack of pages
-//! from the root to a leaf (`mc_pg[]`), the index taken at each level
-//! (`mc_ki[]`), and state flags. A `MDB_DUPSORT` database pairs the main
-//! cursor with a second `Cursor` over the duplicates of the current key
-//! (`MDB_xcursor`); duplicates live either in a *sub-page* stored inline in
-//! the leaf node (`F_DUPDATA`) or in a *sub-DB*, a B-tree of its own whose
-//! `MDB_db` record is the node's data (`F_DUPDATA|F_SUBDATA`). Keys of a
-//! sub-DB or sub-page are the duplicate data items; with `MDB_DUPFIXED` they
-//! are packed in `P_LEAF2` pages.
+//! # What a cursor is
 //!
-//! The functions here are faithful ports, including C's quirks, because
-//! cursor positioning after edge cases (end of data, failed `SET`, …) is
-//! observable behaviour:
+//! A `Cursor` is `MDB_cursor` without its sub-cursor. It holds:
+//!
+//! * a stack of pages from the root to a leaf (`mc_pg[]`),
+//! * the index taken at each level (`mc_ki[]`),
+//! * state flags.
+//!
+//! A `MDB_DUPSORT` database pairs the main cursor with a second `Cursor`
+//! over the duplicates of the current key (`MDB_xcursor`). Duplicates live
+//! in one of two places:
+//!
+//! * a *sub-page*, which is stored inline in the leaf node (`F_DUPDATA`),
+//! * a *sub-DB*, which is a B-tree of its own. Its `MDB_db` record is the
+//!   data of the node (`F_DUPDATA|F_SUBDATA`).
+//!
+//! The keys of a sub-DB or sub-page are the duplicate data items. With
+//! `MDB_DUPFIXED` they are packed in `P_LEAF2` pages.
+//!
+//! # The functions and their C counterparts
+//!
+//! The functions here are faithful ports, including C's quirks. Where a
+//! cursor stands after an edge case is observable behaviour. Such cases
+//! are the end of the data, a failed `SET` and others.
 //!
 //! | here | C |
 //! |---|---|
@@ -26,11 +37,15 @@
 //! | `xcursor_init1` | `mdb_xcursor_init1` (line 7735) |
 //! | `node_read` | `mdb_node_read` (overflow pages) |
 //!
-//! C passes `key`/`data` out-pointers that may be `NULL`; here each function
-//! returns a `Kv`. For a sub-cursor the "key" is the duplicate data item and
-//! the data part is empty, exactly like C's recursive calls with
-//! `data == NULL`. Page lookups go through `TxnCore::page`, the single
-//! point where a write transaction will later add its dirty pages.
+//! # Return values
+//!
+//! C passes `key` and `data` out-pointers that may be `NULL`. Here each
+//! function returns a `Kv`. For a sub-cursor the "key" is the duplicate
+//! data item and the data part is empty, exactly like C's recursive calls
+//! with `data == NULL`.
+//!
+//! Page lookups go through `TxnCore::page`. It is the single point where
+//! a write transaction adds its dirty pages.
 
 use std::cmp::Ordering;
 
@@ -61,15 +76,18 @@ pub(crate) const PS_FIRST: u8 = 4;
 /// `MDB_PS_LAST`: descend to the last leaf.
 pub(crate) const PS_LAST: u8 = 8;
 
-/// Evaluates `$body` once per data-file format, with `$l` bound to that
-/// format's `&'static Layout` (the static itself, not a pointer loaded at
-/// run time), chosen by `$format`. Pages the body builds with `$l` then
-/// have every layout number folded into a constant, as in a build that
-/// knows only one layout; otherwise each access selects between the
-/// formats' numbers, which made scans about 1 ns per item slower. For the
-/// few functions that read pages once per item of a scan. (Not for
-/// `node_search`: two copies of the binary search made point lookups
-/// slower than the selects do.)
+/// Evaluates `$body` once per data-file format. `$l` is bound to the
+/// `&'static Layout` of that format, and `$format` chooses which copy
+/// runs. `$l` is the static itself, not a pointer loaded at run time.
+///
+/// Pages that the body builds with `$l` then have every layout number
+/// folded into a constant, as in a build that knows only one layout.
+/// Otherwise each access selects between the numbers of the formats,
+/// which costs a scan about 1 ns per item.
+///
+/// The macro is for the few functions that read pages once per item of a
+/// scan. It is not for `node_search`: two copies of the binary search made
+/// point lookups slower than the selects do.
 macro_rules! per_format {
     ($format:expr, |$l:ident| $body:expr) => {
         match $format {
@@ -85,9 +103,11 @@ macro_rules! per_format {
     };
 }
 
-/// A header-only page (of either layout: 24 bytes) used to fill unused
-/// cursor stack slots. A constant, so that filling a cursor's stack with it
-/// compiles to plain stores. An empty header has no keys.
+/// A header-only page used to fill unused cursor stack slots. Its 24 bytes
+/// hold a header of either layout. An empty header has no keys.
+///
+/// It is a constant, so that filling the stack of a cursor with it
+/// compiles to plain stores.
 const EMPTY_PAGE: &[u8] = &[0; 24];
 
 /// See [`EMPTY_PAGE`].
@@ -111,19 +131,22 @@ pub(crate) struct Kv<'t> {
     pub(crate) data: &'t [u8],
 }
 
-/// The leaf pages a cursor stepped onto in one direction since it was last
-/// positioned from the root ([`Cursor::step`]): what bounds a walk over a
-/// damaged tree.
+/// The leaf pages that a cursor stepped onto in one direction since it was
+/// last positioned from the root ([`Cursor::step`]). The count bounds a
+/// walk over a damaged tree.
 ///
 /// A walk in one direction over a sound tree reaches each of its leaves
-/// once. Changes to the tree (in a write transaction) can put a leaf ahead
-/// of the cursor again only by allocating it: a split's new page, the copy
-/// of a page touched, a freed page reused. So a walk makes fewer steps than
-/// [`TxnCore::walk_limit`], the pages of the snapshot plus those the write
-/// transaction allocated. In a tree whose branch pages share a child (two
-/// branches, or two slots of one, naming one page) a walk reaches that
-/// child once per path to it: exponentially often with sharing at several
-/// levels, which C walks to the end (`KNOWN_C_BUGS.md` row 50).
+/// once. In a write transaction, changes to the tree can put a leaf ahead
+/// of the cursor again only by allocating it. That is the new page of a
+/// split, the copy of a page that was touched, or a freed page that is
+/// reused. So a walk makes fewer steps than [`TxnCore::walk_limit`], which
+/// is the pages of the snapshot plus those that the write transaction
+/// allocated.
+///
+/// A damaged tree can have branch pages that share a child: two branches,
+/// or two slots of one, name the same page. A walk reaches that child
+/// once per path to it. With sharing at several levels that is
+/// exponentially often. C walks it to the end (`KNOWN_C_BUGS.md` row 50).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Walk {
     /// Steps taken.
@@ -134,17 +157,23 @@ pub(crate) struct Walk {
 
 /// `MDB_cursor` without the sub-cursor.
 ///
-/// `N` is the capacity of the page stack. Cursors that outlive a call
-/// have C's [`CURSOR_STACK`] levels. Safe Rust initialises the whole
-/// stack when a cursor is created, where C leaves `mc_pg` uninitialised;
-/// for the temporary cursor of every `mdb_get` that was a measurable part
-/// of a lookup in a small tree, so `TxnCore::get` uses a shorter stack
-/// and only falls back to a full one for a deeper tree. A push beyond `N`
-/// levels fails with `MDB_CURSOR_FULL`, as C's does beyond `CURSOR_STACK`.
+/// # The stack size
 ///
-/// The stack holds the bytes of each page, and the cursor the format they
-/// all share (that of its environment), rather than a [`PageRef`] per
-/// level: a `PageRef` is three words, and the larger stack made filling
+/// `N` is the capacity of the page stack. Cursors that outlive a call
+/// have C's [`CURSOR_STACK`] levels. A push beyond `N` levels fails with
+/// `MDB_CURSOR_FULL`, as C's does beyond `CURSOR_STACK`.
+///
+/// Safe Rust initialises the whole stack when a cursor is created, where
+/// C leaves `mc_pg` uninitialised. For the temporary cursor of every
+/// `mdb_get` that is a measurable part of a lookup in a small tree. So
+/// `TxnCore::get` uses a shorter stack, and only falls back to a full one
+/// for a deeper tree.
+///
+/// # What the stack holds
+///
+/// The stack holds the bytes of each page. The cursor holds the format
+/// that they all share, which is that of its environment. A [`PageRef`]
+/// per level would be three words each, and the larger stack made filling
 /// and copying cursors measurably slower.
 #[derive(Clone)]
 pub(crate) struct Cursor<'t, const N: usize = CURSOR_STACK> {
@@ -162,14 +191,15 @@ pub(crate) struct Cursor<'t, const N: usize = CURSOR_STACK> {
     pub(crate) db: Db,
     /// `mc_dbx->md_cmp`: key order (for a sub-cursor, the dup order).
     pub(crate) cmp: Comparator,
-    /// For a sub-cursor over a `P_SUBP` sub-page: that page, which is the
-    /// root of its one-page tree (C finds it through `mc_pg[0]`).
+    /// For a sub-cursor over a `P_SUBP` sub-page, that page. It is the
+    /// root of its one-page tree. C finds it through `mc_pg[0]`.
     subpage: Option<&'t [u8]>,
-    /// The format of every page on the stack. Kept as the [`Format`] value
-    /// rather than the `&'static Layout`, so that building a [`PageRef`]
-    /// from the stack needs no load through a pointer: the layout is
-    /// re-derived from it and its numbers fold into constants (see
-    /// `PageRef::l`).
+    /// The format of every page on the stack.
+    ///
+    /// It is kept as the [`Format`] value, not as the `&'static Layout`.
+    /// Building a [`PageRef`] from the stack then needs no load through a
+    /// pointer. The layout is derived again from the format, and its
+    /// numbers fold into constants, see `PageRef::l`.
     format: Format,
     /// The walk since the cursor was last positioned from the root.
     pub(crate) walk: Walk,
@@ -183,11 +213,17 @@ impl<'t> Cursor<'t> {
     }
 
     /// Loads the state of a write cursor (`wcursor`) into a cursor fresh
-    /// from [`Cursor::new`]: its flags, the indices, `snum` and `top`, for
-    /// a sub-cursor over a `P_SUBP` sub-page that sub-page, and `page(i)`
-    /// as the page of each of the `snum` levels. Done in place: cursors are
-    /// some 700 bytes, and the write path rebuilds them for every read
-    /// operation, so moving them around is measurably slow.
+    /// from [`Cursor::new`]. The state is:
+    ///
+    /// * its flags,
+    /// * the indices,
+    /// * `snum` and `top`,
+    /// * for a sub-cursor over a `P_SUBP` sub-page, that sub-page,
+    /// * `page(i)` as the page of each of the `snum` levels.
+    ///
+    /// It is done in place. Cursors are some 700 bytes, and the write path
+    /// rebuilds them for every read operation, so moving them around is
+    /// measurably slow.
     #[allow(clippy::too_many_arguments)]
     #[inline]
     pub(crate) fn load(
@@ -242,9 +278,10 @@ impl<'t, const N: usize> Cursor<'t, N> {
         }
     }
 
-    /// A page on the stack as a [`PageRef`]. Every slice on the stack is
-    /// either [`EMPTY_PAGE`] or came from a `PageRef` of this cursor's
-    /// format (see [`Cursor::stack_bytes`]), so it holds a header.
+    /// Returns a page on the stack as a [`PageRef`]. Every slice on the
+    /// stack is either [`EMPTY_PAGE`] or came from a `PageRef` of the
+    /// format of this cursor, see [`Cursor::stack_bytes`]. So it holds a
+    /// header.
     #[inline]
     fn page_from(&self, bytes: &'t [u8]) -> PageRef<'t> {
         PageRef::from_parts(bytes, self.format.layout())
@@ -299,7 +336,8 @@ impl<'t, const N: usize> Cursor<'t, N> {
         usize::from(self.ki[self.top])
     }
 
-    /// Sets `mc_ki[mc_top]` (an `indx_t`, i.e. truncated to 16 bits as in C).
+    /// Sets `mc_ki[mc_top]`. It is an `indx_t`, so the value is truncated
+    /// to 16 bits as in C.
     #[inline]
     pub(crate) fn set_ki_top(&mut self, i: usize) {
         self.ki[self.top] = i as u16;
@@ -365,9 +403,9 @@ impl<'t, const N: usize> Cursor<'t, N> {
         Ok((found, exact))
     }
 
-    /// `mdb_page_search`: put the root on the stack and descend to the leaf
-    /// for `key` (or the first/last leaf with `PS_FIRST`/`PS_LAST`).
-    /// `MDB_NOTFOUND` for an empty tree.
+    /// `mdb_page_search`: puts the root on the stack and descends to the
+    /// leaf for `key`. With `PS_FIRST` or `PS_LAST` it descends to the
+    /// first or last leaf. `MDB_NOTFOUND` for an empty tree.
     pub(crate) fn page_search(
         &mut self,
         txn: &'t TxnCore<'_>,
@@ -412,8 +450,8 @@ impl<'t, const N: usize> Cursor<'t, N> {
                 if flags & PS_LAST != 0 {
                     i = nkeys - 1;
                     // If already initialised, see if we are already in the
-                    // right place: the child we descended into last time is
-                    // still on the stack (snapshots never change).
+                    // right place. The child we descended into last time is
+                    // still on the stack, because snapshots never change.
                     if self.is_initialized() && self.ki_top() == i {
                         if self.snum >= N {
                             return Err(MdbError::CursorFull.into());
@@ -452,9 +490,9 @@ impl<'t, const N: usize> Cursor<'t, N> {
         Ok(())
     }
 
-    /// `mdb_cursor_sibling`: replace the top page with its right (or left)
+    /// `mdb_cursor_sibling`: replaces the top page with its right or left
     /// neighbour, climbing as far as needed. `MDB_NOTFOUND` at the edge of
-    /// the tree, leaving the stack as it was.
+    /// the tree, which leaves the stack as it was.
     pub(crate) fn sibling(&mut self, txn: &'t TxnCore<'_>, move_right: bool) -> Result<()> {
         if self.snum < 2 {
             return Err(not_found()); // root has no siblings
@@ -496,11 +534,13 @@ impl<'t, const N: usize> Cursor<'t, N> {
         Ok(())
     }
 
-    /// [`Cursor::sibling`] as a step of a walk (`mdb_cursor_next`,
-    /// `mdb_cursor_prev`, `MDB_PREV_MULTIPLE`), counted in the cursor's
-    /// [`Walk`]: `MDB_CORRUPTED`, with the cursor where it was, once the
-    /// walk in this direction has made [`TxnCore::walk_limit`] steps, which
-    /// no walk over a sound tree does.
+    /// [`Cursor::sibling`] as a step of a walk, counted in the [`Walk`] of
+    /// the cursor. The walks are `mdb_cursor_next`, `mdb_cursor_prev` and
+    /// `MDB_PREV_MULTIPLE`.
+    ///
+    /// Returns `MDB_CORRUPTED`, with the cursor where it was, once the
+    /// walk in this direction has made [`TxnCore::walk_limit`] steps. No
+    /// walk over a sound tree does that.
     pub(crate) fn step(&mut self, txn: &'t TxnCore<'_>, move_right: bool) -> Result<()> {
         let steps = if self.walk.backward != move_right {
             self.walk.steps
@@ -531,10 +571,12 @@ impl<'t, const N: usize> Cursor<'t, N> {
     }
 }
 
-/// The key at index `i` of `mp`, for `P_LEAF2` (keys of `ksize` bytes, the
-/// tree's `md_pad`) and node pages alike, plus the bytes from the key to
-/// the end of the page (C's integer comparators may read past a short
-/// stored key).
+/// Returns the key at index `i` of `mp`, and the bytes from the key to the
+/// end of the page. It works for `P_LEAF2` pages and node pages alike.
+/// `ksize` is the key size of a `P_LEAF2` page, the `md_pad` of the tree.
+///
+/// The second part is there because C's integer comparators may read past
+/// a short stored key.
 fn key_at<'t>(mp: PageRef<'t>, ksize: usize, i: usize) -> Result<(&'t [u8], &'t [u8])> {
     let k = if mp.is_leaf2() {
         mp.leaf2_key(i, ksize).zip(mp.leaf2_key_tail(i, ksize))
@@ -544,8 +586,8 @@ fn key_at<'t>(mp: PageRef<'t>, ksize: usize, i: usize) -> Result<(&'t [u8], &'t 
     k.ok_or_else(corrupted)
 }
 
-/// Compares `key` with the stored key at index `i` of `mp` (`ksize`: see
-/// [`key_at`]).
+/// Compares `key` with the stored key at index `i` of `mp`. For `ksize`
+/// see [`key_at`].
 fn cmp_at(
     cmp: Comparator,
     key: &[u8],
@@ -557,13 +599,17 @@ fn cmp_at(
     Ok(cmp.compare_in_page(key, k, tail))
 }
 
-/// `mdb_node_search` (mdb.c line 5422) on page `mp` of a tree ordered by
-/// `cmp` (`ksize`: its `P_LEAF2` key size, `md_pad`): binary search of
-/// `key`. Returns the index of the smallest entry `>= key` (C's
-/// `mc_ki[mc_top]`) and `(found, exact)`: `found` is false if every entry
-/// is smaller. Branch pages start at index 1 (the first branch key is
-/// implicit). Shared by read cursors ([`Cursor::node_search`]) and the
-/// write path's positioning on a write cursor's own stack (`wcursor`).
+/// `mdb_node_search` (mdb.c line 5422): binary search of `key` on page
+/// `mp` of a tree ordered by `cmp`. `ksize` is the `P_LEAF2` key size of
+/// the tree (`md_pad`).
+///
+/// Returns the index of the smallest entry `>= key`, which is C's
+/// `mc_ki[mc_top]`, and `(found, exact)`. `found` is false if every entry
+/// is smaller. Branch pages start at index 1, because the first branch key
+/// is implicit.
+///
+/// Read cursors use it ([`Cursor::node_search`]). So does the write path,
+/// when it positions on the stack of a write cursor itself (`wcursor`).
 pub(crate) fn search_page(
     mp: PageRef<'_>,
     cmp: Comparator,
@@ -585,7 +631,7 @@ pub(crate) fn search_page(
         cmp
     };
     // The page layout and the comparator are resolved once per search,
-    // not once per probe; the default order (memcmp) gets its own loop.
+    // not once per probe. The default order (memcmp) gets its own loop.
     let (mut i, rc) = match (mp.is_leaf2(), cmp) {
         (false, Comparator::Memn) => bsearch(low, high, |i| {
             Ok(cmp_memn(key, mp.node_key(i).ok_or_else(corrupted)?))
@@ -601,9 +647,10 @@ pub(crate) fn search_page(
 }
 
 /// The binary search loop of `mdb_node_search` over the indices
-/// `low..=high`: `probe(i)` compares the search key with entry `i`. Returns
-/// the last index probed and its result (`Equal` at once on a match;
-/// `(0, Equal)` if the range is empty).
+/// `low..=high`. `probe(i)` compares the search key with entry `i`.
+///
+/// Returns the last index probed and its result. A match returns `Equal`
+/// at once. An empty range returns `(0, Equal)`.
 #[inline(always)]
 fn bsearch(
     mut low: isize,
@@ -633,10 +680,12 @@ pub(crate) fn new_xcursor<'t, const N: usize>(
     if u32::from(entry.db.flags) & MDB_DUPSORT == 0 {
         return None;
     }
-    // Until mdb_xcursor_init1 runs the sub-tree is empty. (C leaves mx_db
-    // uninitialised and asserts if it is searched before that: a move after
-    // a failed MDB_SET does, where ours sets the sub-cursor up from the node
-    // first, KNOWN_C_BUGS.md rows 6 and 59.)
+    // Until mdb_xcursor_init1 runs the sub-tree is empty.
+    //
+    // C leaves mx_db uninitialised, and asserts if it is searched before
+    // that. A move after a failed MDB_SET does search it. Our move sets
+    // the sub-cursor up from the node first (KNOWN_C_BUGS.md rows 6 and
+    // 59).
     Some(Cursor::unpositioned(
         Db::empty(0),
         entry.dup_cmp.unwrap_or(Comparator::Memn),
@@ -645,9 +694,11 @@ pub(crate) fn new_xcursor<'t, const N: usize>(
     ))
 }
 
-/// `mdb_node_read`: the data of a leaf node, following `F_BIGDATA` to its
-/// overflow pages. Always inlined: called out of line, the three-word
-/// [`NodeRef`] goes through memory, which costs a scan step about 1 ns.
+/// `mdb_node_read`: returns the data of a leaf node, following
+/// `F_BIGDATA` to its overflow pages.
+///
+/// It is always inlined. Called out of line, the three-word [`NodeRef`]
+/// goes through memory, which costs a scan step about 1 ns.
 #[inline(always)]
 pub(crate) fn node_read<'t>(txn: &'t TxnCore<'_>, leaf: NodeRef<'t>) -> Result<&'t [u8]> {
     if !leaf.is_bigdata() {
@@ -656,17 +707,19 @@ pub(crate) fn node_read<'t>(txn: &'t TxnCore<'_>, leaf: NodeRef<'t>) -> Result<&
     overflow_read(txn, leaf.overflow_pgno(), leaf.data_size())
 }
 
-/// [`node_read`] of an `F_BIGDATA` node (its overflow page and data size).
-/// Takes the two numbers rather than the [`NodeRef`]: a node is three
-/// words and so passed through memory, which made the caller keep it on
-/// its stack also on the common path.
+/// [`node_read`] of an `F_BIGDATA` node, given its overflow page and data
+/// size.
+///
+/// It takes the two numbers, not the [`NodeRef`]. A node is three words
+/// and so passed through memory, which made the caller keep it on its
+/// stack also on the common path.
 #[inline(never)]
 fn overflow_read<'t>(txn: &'t TxnCore<'_>, pgno: Option<u64>, len: usize) -> Result<&'t [u8]> {
     txn.overflow_data(pgno.ok_or_else(corrupted)?, len)
 }
 
-/// `mdb_xcursor_init1`: point the sub-cursor `mx` at the duplicates in
-/// `node` (a sub-DB record or a sub-page).
+/// `mdb_xcursor_init1`: points the sub-cursor `mx` at the duplicates in
+/// `node`, which are a sub-DB record or a sub-page.
 pub(crate) fn xcursor_init1<'t, const N: usize>(
     mc: &Cursor<'t, N>,
     mx: &mut Cursor<'t, N>,
@@ -738,24 +791,38 @@ fn dup_order(cmp: Comparator, db: &Db) -> Comparator {
     }
 }
 
-/// Before a move enters the sub-cursor `mx` of a main cursor `mc` on
-/// `node`, a node with duplicates, while `mx` is not initialised: sets it
-/// up from the node as `mdb_xcursor_init1` does, but not positioned, so
-/// that the move positions it (`cursor_first` / `cursor_last` from the
-/// root) on the key's own duplicates and `mdb_cursor_count` counts them.
-/// Only a failed exact search (`MDB_SET`, `MDB_SET_KEY`, `MDB_GET_BOTH`)
-/// leaves a main cursor on such a node with the sub-cursor reset.
+/// Sets up the sub-cursor `mx` from `node` before a move enters it, when
+/// `mx` is not initialised. `mc` is the main cursor, and it is on `node`,
+/// a node with duplicates.
 ///
-/// C enters it with what the sub-cursor last held (`mdb_cursor_set`
-/// clears `C_INITIALIZED` and fails before `mdb_xcursor_init1`;
-/// `mdb_cursor_open` never sets a record up): another key's record, one
-/// from before other cursors added duplicates (`mdb_xcursor_init2` skips a
-/// sub-cursor that is not initialised), or garbage. It then walks another
-/// key's duplicates or the old root of a sub-DB, counts the old number, or
-/// reads the main leaf as a moved sub-page's root and crashes; a `C_DEL`
-/// mark left from an earlier delete (row 29) makes it return the first
-/// duplicate twice (`KNOWN_C_BUGS.md` row 59). Where C's record is right
-/// and unmarked, the result is C's.
+/// The setup is that of `mdb_xcursor_init1`, but `mx` is left
+/// unpositioned. The move then positions it on the duplicates of the key
+/// itself, with `cursor_first` or `cursor_last` from the root, and
+/// `mdb_cursor_count` counts them.
+///
+/// Only a failed exact search leaves a main cursor on such a node with
+/// the sub-cursor reset. The exact searches are `MDB_SET`, `MDB_SET_KEY`
+/// and `MDB_GET_BOTH`.
+///
+/// # What C does
+///
+/// C enters the sub-cursor with what it last held. `mdb_cursor_set`
+/// clears `C_INITIALIZED` and fails before `mdb_xcursor_init1`, and
+/// `mdb_cursor_open` never sets a record up. So the sub-cursor holds one
+/// of these:
+///
+/// * the record of another key,
+/// * a record from before other cursors added duplicates, because
+///   `mdb_xcursor_init2` skips a sub-cursor that is not initialised,
+/// * garbage.
+///
+/// C then walks the duplicates of another key or the old root of a
+/// sub-DB, counts the old number, or reads the main leaf as the root of a
+/// moved sub-page and crashes. A `C_DEL` mark left from an earlier delete
+/// (row 29) makes it return the first duplicate twice. This is
+/// `KNOWN_C_BUGS.md` row 59.
+///
+/// Where C's record is right and unmarked, the result is C's.
 #[inline(never)]
 fn reenter_dups<'t, const N: usize>(
     mc: &Cursor<'t, N>,
@@ -774,9 +841,9 @@ enum DupPos {
     Last,
 }
 
-/// The common tail of first/last/next/prev: read the entry at the cursor
-/// position; for a node with duplicates, set up the sub-cursor on its first
-/// or last duplicate and return that as the data.
+/// The common tail of first, last, next and prev: reads the entry at the
+/// cursor position. For a node with duplicates it sets up the sub-cursor
+/// on its first or last duplicate and returns that as the data.
 fn read_position<'t, const N: usize>(
     txn: &'t TxnCore<'_>,
     mc: &mut Cursor<'t, N>,
@@ -786,8 +853,8 @@ fn read_position<'t, const N: usize>(
     per_format!(mc.format, |l| read_position_in(txn, mc, mx, pos, l))
 }
 
-/// The body of [`read_position`], compiled once per format: `l` is the
-/// cursor's layout as a constant.
+/// The body of [`read_position`], compiled once per format. `l` is the
+/// layout of the cursor as a constant.
 #[inline(always)]
 fn read_position_in<'t, const N: usize>(
     txn: &'t TxnCore<'_>,
@@ -819,12 +886,14 @@ fn read_position_in<'t, const N: usize>(
     })
 }
 
-/// The duplicates branch of [`read_position`]: point the sub-cursor at
-/// the duplicates in the leaf node at `leaf` (its bytes, on a page of `mc`)
-/// and return the first or last of them. Out of line, so that the common
-/// case, an item without duplicates, gets by with a smaller stack frame;
-/// for the same reason it takes the node's bytes, not the three-word
-/// [`NodeRef`] (see [`overflow_read`]).
+/// The duplicates branch of [`read_position`]: points the sub-cursor at
+/// the duplicates in a leaf node and returns the first or last of them.
+/// `leaf` holds the bytes of the node, which is on a page of `mc`.
+///
+/// It is out of line, so that the common case, an item without
+/// duplicates, gets by with a smaller stack frame. For the same reason it
+/// takes the bytes of the node and not the three-word [`NodeRef`], see
+/// [`overflow_read`].
 #[inline(never)]
 fn enter_dups<'t, const N: usize>(
     txn: &'t TxnCore<'_>,
@@ -884,15 +953,20 @@ pub(crate) fn cursor_last<'t, const N: usize>(
     read_position(txn, mc, mx, DupPos::Last)
 }
 
-/// `mdb_cursor_last` as `mdb_cursor_put` uses it for `MDB_APPEND`, where the
-/// tree may be empty: a new key whose first duplicate does not fit a node
-/// goes straight to a new sub-DB whose root leaf has no items yet, and
-/// `MDB_APPENDDUP` then appends to that sub-DB. C sets `mc_ki` to
-/// `NUMKEYS - 1` (0xffff) there and compares the new item with a node read
-/// out of bounds (`KNOWN_C_BUGS.md` row 32; only reachable with LMDB 1.0's
-/// small pages). Here an empty leaf yields `None` with the cursor before
-/// its first slot (`mc_ki` wraps to 0 when the caller moves it on), which
-/// is where C inserts whenever its garbage compares lower.
+/// `mdb_cursor_last` as `mdb_cursor_put` uses it for `MDB_APPEND`, where
+/// the tree may be empty.
+///
+/// A new key whose first duplicate does not fit a node goes straight to a
+/// new sub-DB. The root leaf of that sub-DB has no items yet, and
+/// `MDB_APPENDDUP` then appends to it.
+///
+/// C sets `mc_ki` to `NUMKEYS - 1` there, which is 0xffff, and compares
+/// the new item with a node read out of bounds. That is `KNOWN_C_BUGS.md`
+/// row 32, and only the small pages of LMDB 1.0 reach it.
+///
+/// Here an empty leaf yields `None`, with the cursor before its first
+/// slot. `mc_ki` wraps to 0 when the caller moves it on. That is where C
+/// inserts whenever its garbage compares lower.
 pub(crate) fn cursor_last_for_append<'t, const N: usize>(
     txn: &'t TxnCore<'_>,
     mc: &mut Cursor<'t, N>,
@@ -902,7 +976,8 @@ pub(crate) fn cursor_last_for_append<'t, const N: usize>(
     if !mc.is_initialized() || mc.top > 0 {
         mc.page_search(txn, None, PS_LAST)?;
     }
-    // The rest of `cursor_last` (not called: it would search again).
+    // The rest of `cursor_last`. It is not called, because it would search
+    // again.
     let top = mc.top_page();
     let nkeys = top.num_keys();
     if nkeys == 0 {
@@ -919,25 +994,39 @@ pub(crate) fn cursor_last_for_append<'t, const N: usize>(
 }
 
 /// The common case of [`cursor_next`] and [`cursor_prev`] in one pass over
-/// the page: the cursor is on a leaf of a tree without duplicates (neither
-/// past its end nor after a delete), its neighbour on the same page
-/// (`forward`: the next item, else the previous one) has its key and data
-/// in the page, and the cursor moves there and returns it. Returns `None`,
-/// with the cursor unchanged, in every other case, and the caller then
-/// takes the general path from the same state, so the result is the same
-/// either way.
+/// the page. `forward` asks for the next item, otherwise it is the
+/// previous one.
 ///
-/// When this succeeds the general path would have done the same: with
+/// The common case is this:
+///
+/// * The cursor is on a leaf of a tree without duplicates.
+/// * It is neither past the end of the tree nor after a delete.
+/// * Its neighbour is on the same page, and has its key and data in the
+///   page.
+///
+/// The cursor then moves there and returns the item. In every other case
+/// the function returns `None` and leaves the cursor unchanged. The caller
+/// then takes the general path from the same state, so the result is the
+/// same either way.
+///
+/// # Why the result is the same
+///
+/// When this succeeds the general path would have done the same. With
 /// `C_EOF` and `C_DEL` clear and no `MDB_DUPSORT`, `mdb_cursor_next` and
 /// `mdb_cursor_prev` move the index by one within the page if they can,
-/// whatever the operation, and then read the item there
-/// ([`read_position`]: a `P_LEAF2` key, a key without data on a
-/// sub-cursor, or a node's key and inline data); the flags stay as they
-/// were. The general path dispatches on the format, checks the stack
-/// index and reads `NUMKEYS` once to move and again in `read_position`,
-/// and checks the key and the data against the page separately; here each
-/// happens once. (`l` is the cursor's layout as a constant, see
-/// `per_format!`.)
+/// whatever the operation. Then they read the item there
+/// ([`read_position`]). The item is a `P_LEAF2` key, a key without data
+/// on a sub-cursor, or the key and inline data of a node. The flags stay
+/// as they were.
+///
+/// # Why it is faster
+///
+/// The general path dispatches on the format. It checks the stack index
+/// and reads `NUMKEYS` once to move and again in `read_position`. It
+/// checks the key and the data against the page separately. Here each
+/// happens once.
+///
+/// `l` is the layout of the cursor as a constant, see `per_format!`.
 #[inline(always)]
 fn step_in_leaf<'t, const N: usize>(
     mc: &mut Cursor<'t, N>,
@@ -960,10 +1049,12 @@ fn step_in_leaf<'t, const N: usize>(
     Some(kv)
 }
 
-/// What [`read_position`] returns for item `ki` of `mp` (the top page of
-/// `mc`), if that needs neither the sub-cursor nor overflow pages; `None`
-/// if it does, and also if the general path would fail there (a branch
-/// page, `ki` out of range, a node outside the page).
+/// Returns what [`read_position`] returns for item `ki` of `mp`, the top
+/// page of `mc`, if that needs neither the sub-cursor nor overflow pages.
+///
+/// Returns `None` if it needs one of them. It also returns `None` if the
+/// general path would fail there: a branch page, `ki` out of range, or a
+/// node outside the page.
 #[inline(always)]
 fn item_in_leaf<'t, const N: usize>(
     mc: &Cursor<'t, N>,
@@ -991,9 +1082,10 @@ fn item_in_leaf<'t, const N: usize>(
     Some(Kv { key, data })
 }
 
-/// [`step_in_leaf`] forward: the next item if it is on the same page and
-/// needs neither the sub-cursor nor overflow pages, else `None` with the
-/// cursor unchanged (then [`cursor_next_any`] does the step).
+/// [`step_in_leaf`] forward. Returns the next item if it is on the same
+/// page and needs neither the sub-cursor nor overflow pages. Otherwise it
+/// returns `None` with the cursor unchanged, and [`cursor_next_any`] does
+/// the step.
 #[inline(always)]
 pub(crate) fn next_in_page<'t, const N: usize>(mc: &mut Cursor<'t, N>) -> Option<Kv<'t>> {
     per_format!(mc.format, |l| step_in_leaf(mc, true, l))
@@ -1117,8 +1209,8 @@ pub(crate) fn enter_subpage<'t>(
     Some((db, dup_order(cmp, &db), ki as u16, flags, dup.key))
 }
 
-/// `mdb_cursor_next` for `op` in `Next`, `NextDup`, `NextNoDup`. Inlined
-/// for the step within a page ([`next_in_page`]); everything else is
+/// `mdb_cursor_next` for `op` in `Next`, `NextDup`, `NextNoDup`. The step
+/// within a page ([`next_in_page`]) is inlined. Everything else is
 /// [`cursor_next_any`].
 #[inline]
 pub(crate) fn cursor_next<'t, const N: usize>(
@@ -1145,8 +1237,8 @@ pub(crate) fn cursor_next_any<'t, const N: usize>(
     per_format!(mc.format, |l| cursor_next_in(txn, mc, mx, op, l))
 }
 
-/// The body of [`cursor_next`], compiled once per format: `l` is the
-/// cursor's layout as a constant.
+/// The body of [`cursor_next`], compiled once per format. `l` is the
+/// layout of the cursor as a constant.
 #[inline(always)]
 fn cursor_next_in<'t, const N: usize>(
     txn: &'t TxnCore<'_>,
@@ -1165,10 +1257,10 @@ fn cursor_next_in<'t, const N: usize>(
     if mc.flags & C_EOF != 0 {
         // C returns MDB_NOTFOUND at once for a cursor on the last item of
         // its page. In a write transaction the key may have got more
-        // duplicates since, or the tree a page to the right (MDB_APPEND),
-        // so look (KNOWN_C_BUGS.md row 28; MDB_PREV_MULTIPLE also leaves a
-        // sub-cursor so marked on an earlier page). Only a cursor past its
-        // page's end stops here.
+        // duplicates since, or the tree a page to the right (MDB_APPEND).
+        // So look (KNOWN_C_BUGS.md row 28). MDB_PREV_MULTIPLE also leaves
+        // a sub-cursor so marked on an earlier page. Only a cursor past
+        // the end of its page stops here.
         if mc.ki_top() >= mp.num_keys() {
             return Err(not_found());
         }
@@ -1176,8 +1268,8 @@ fn cursor_next_in<'t, const N: usize>(
     }
 
     if u32::from(mc.db.flags) & MDB_DUPSORT != 0 {
-        // C reads NODEPTR(mp, ki) here without checking ki < NUMKEYS (the
-        // cursor may sit past the end after a failed MDB_SET); we treat a
+        // C reads NODEPTR(mp, ki) here without checking ki < NUMKEYS. The
+        // cursor may sit past the end after a failed MDB_SET. We treat a
         // position past the end as an item without duplicates
         // (KNOWN_C_BUGS.md).
         match mp.node(mc.ki_top()) {
@@ -1221,16 +1313,17 @@ fn cursor_next_in<'t, const N: usize>(
     read_position(txn, mc, mx, DupPos::First)
 }
 
-/// [`step_in_leaf`] backward: the previous item if it is on the same page
-/// and needs neither the sub-cursor nor overflow pages, else `None` with
-/// the cursor unchanged (then [`cursor_prev_any`] does the step).
+/// [`step_in_leaf`] backward. Returns the previous item if it is on the
+/// same page and needs neither the sub-cursor nor overflow pages.
+/// Otherwise it returns `None` with the cursor unchanged, and
+/// [`cursor_prev_any`] does the step.
 #[inline(always)]
 pub(crate) fn prev_in_page<'t, const N: usize>(mc: &mut Cursor<'t, N>) -> Option<Kv<'t>> {
     per_format!(mc.format, |l| step_in_leaf(mc, false, l))
 }
 
-/// `mdb_cursor_prev` for `op` in `Prev`, `PrevDup`, `PrevNoDup`. Inlined
-/// for the step within a page ([`prev_in_page`]); everything else is
+/// `mdb_cursor_prev` for `op` in `Prev`, `PrevDup`, `PrevNoDup`. The step
+/// within a page ([`prev_in_page`]) is inlined. Everything else is
 /// [`cursor_prev_any`].
 #[inline]
 pub(crate) fn cursor_prev<'t, const N: usize>(
@@ -1257,8 +1350,8 @@ pub(crate) fn cursor_prev_any<'t, const N: usize>(
     per_format!(mc.format, |l| cursor_prev_in(txn, mc, mx, op, l))
 }
 
-/// The body of [`cursor_prev`], compiled once per format: `l` is the
-/// cursor's layout as a constant.
+/// The body of [`cursor_prev`], compiled once per format. `l` is the
+/// layout of the cursor as a constant.
 #[inline(always)]
 fn cursor_prev_in<'t, const N: usize>(
     txn: &'t TxnCore<'_>,
@@ -1311,9 +1404,9 @@ fn cursor_prev_in<'t, const N: usize>(
 }
 
 /// `mdb_cursor_set` for `op` in `Set`, `SetKey`, `SetRange`, `GetBoth`,
-/// `GetBothRange`. `want_exact` corresponds to C's non-NULL `exactp`
-/// (everything but `SetRange`). Returns the position and whether the key
-/// matched exactly.
+/// `GetBothRange`. `want_exact` corresponds to C's non-NULL `exactp`,
+/// which is everything but `SetRange`. Returns the position and whether
+/// the key matched exactly.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cursor_set<'t, const N: usize>(
     txn: &'t TxnCore<'_>,
@@ -1539,10 +1632,12 @@ mod tests {
     /// Size of the hand-built pages.
     const PS: usize = 512;
 
-    /// A leaf page of `l` with plain items (odd and even key and data
-    /// lengths, an empty key, empty data, a named-DB record), an
-    /// `F_BIGDATA` item (pointing at a page that is not there) and an
-    /// `F_DUPDATA` sub-page.
+    /// A leaf page of `l` with these items:
+    ///
+    /// * plain items: odd and even key and data lengths, an empty key,
+    ///   empty data, a named-DB record,
+    /// * an `F_BIGDATA` item, which points at a page that is not there,
+    /// * an `F_DUPDATA` sub-page.
     fn leaf(l: &'static Layout) -> Vec<u8> {
         let mut sub = vec![0u8; l.page_hdr + 2 * 2 + 2 * 10];
         {
@@ -1589,9 +1684,9 @@ mod tests {
         page
     }
 
-    /// The pages of [`leaf`] and [`leaf2`] and copies of them with one
-    /// `u16` of the header, the pointer array or a node header replaced by
-    /// a boundary value, or cut short.
+    /// The pages of [`leaf`] and [`leaf2`], and damaged copies of them. A
+    /// copy has one `u16` of the header, the pointer array or a node
+    /// header replaced by a boundary value, or it is cut short.
     fn pages(l: &'static Layout) -> Vec<Vec<u8>> {
         let bogus = [
             0u16, 1, 2, 3, 7, 8, 15, 16, 17, 23, 24, 25, 0x22, 0x42, 0x100, 509, 511, 512, 513,
@@ -1640,9 +1735,10 @@ mod tests {
         (mc.flags, mc.ki, mc.snum, mc.top)
     }
 
-    /// [`step_in_leaf`] either does what the general path does (same item,
-    /// same cursor state afterwards) or leaves the cursor alone, on valid
-    /// and damaged pages of both formats, from every cursor state.
+    /// [`step_in_leaf`] either does what the general path does or leaves
+    /// the cursor alone. Doing the same means the same item and the same
+    /// cursor state afterwards. This holds on valid and damaged pages of
+    /// both formats, from every cursor state.
     #[test]
     fn step_in_leaf_matches_the_general_path() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,26 +1,28 @@
 //! `mdb_page_split` (mdb.c line 8813): split a full page and insert a new
 //! node.
 //!
-//! The cursor `mc` points at the full page and the index where the new node
-//! belongs. A new right sibling `rp` is allocated (and a new root above the
-//! page if it was the root). Then:
+//! The cursor `mc` points at the full page and at the index where the new
+//! node belongs. A new right sibling `rp` is allocated. If the page was
+//! the root, a new root is allocated above it. Then the nodes are divided
+//! in one of three ways:
 //!
-//! * with `MDB_APPEND`, the new node alone goes to `rp`;
-//! * on `P_LEAF2` pages the upper half of the keys moves to `rp`;
-//! * otherwise the split point is chosen as C does it (the middle, adjusted
-//!   by node sizes when nodes are large or few, and biased so sequential
-//!   inserts leave the old page full), and the nodes are redistributed
-//!   through a temporary copy of the page, the new node in its place.
+//! * With `MDB_APPEND`, the new node alone goes to `rp`.
+//! * On `P_LEAF2` pages, the upper half of the keys moves to `rp`.
+//! * Otherwise the split point is chosen as C chooses it. It is the
+//!   middle, adjusted by node sizes when nodes are large or few, and
+//!   biased so that sequential inserts leave the old page full. The nodes
+//!   are redistributed through a temporary copy of the page, with the new
+//!   node in its place.
 //!
-//! The first key of `rp` (the separator) is inserted into the parent,
-//! splitting the parent recursively if it is full; during that recursion a
-//! copy of the cursor is tracked so that the nested split's fixups adjust
-//! it (`WITH_CURSOR_TRACKING`). Finally every other cursor on the split
-//! page is moved to wherever its node went.
+//! The first key of `rp` is the separator. It is inserted into the
+//! parent. If the parent is full, the parent is split recursively. During
+//! that recursion a copy of the cursor is tracked, so that the fixups of
+//! the nested split adjust it (`WITH_CURSOR_TRACKING`). Finally every
+//! other cursor on the split page is moved to wherever its node went.
 //!
-//! A root split adds a level under every cursor on the tree; one that
-//! would not fit a cursor stack fails with `MDB_CURSOR_FULL`, where C
-//! overruns the stack ([`RwTxn::check_root_push`]).
+//! A root split adds a level under every cursor on the tree. A root split
+//! that would not fit a cursor stack fails with `MDB_CURSOR_FULL`. C
+//! overruns the stack there ([`RwTxn::check_root_push`]).
 
 use crate::consts::*;
 use crate::core::cursor::{corrupted, C_INITIALIZED};
@@ -35,8 +37,9 @@ use crate::format::page::{P_BRANCH, P_LEAF, P_LEAF2};
 use crate::format::{NodeRef, PageRef};
 
 impl<'env> RwTxn<'env> {
-    /// `mdb_page_split`: insert `newkey` (with `newdata`, or child `newpgno`
-    /// for a branch page) at `mc`'s position in its full top page.
+    /// `mdb_page_split`: insert `newkey` at the position of `mc` in its
+    /// full top page. The key comes with `newdata`, or for a branch page
+    /// with the child `newpgno`.
     pub(crate) fn page_split(
         &mut self,
         mc: CRef,
@@ -144,9 +147,10 @@ impl<'env> RwTxn<'env> {
             w.ki[ptop] = mc_ki_ptop + 1;
         }
 
-        // The page as it was (`src`), the temporary page holding the left
-        // half (`copy`), and the offsets of mp's nodes with a slot for the
-        // new one (C keeps those in copy->mp_ptrs).
+        // Three buffers: the page as it was (`src`), the temporary page
+        // that holds the left half (`copy`), and the offsets of mp's nodes
+        // with a slot for the new one. C keeps the offsets in
+        // copy->mp_ptrs.
         let SplitBufs { src, copy } = bufs;
         let mut copy_ptrs: Vec<usize> = Vec::new();
         let split_indx;
@@ -174,8 +178,9 @@ impl<'env> RwTxn<'env> {
                 };
                 let nsize = page_ops::even(nsize);
 
-                // Grab a page to hold a temporary copy (zero-filled: node
-                // padding bytes are not written but end up in mp).
+                // Grab a page to hold a temporary copy. It is zero-filled,
+                // because node padding bytes are not written but end up in
+                // mp.
                 let hdr = l.page_hdr;
                 copy.resize(ps, 0);
                 copy[..hdr].copy_from_slice(&src[..hdr]);
@@ -225,7 +230,7 @@ impl<'env> RwTxn<'env> {
                             psize += nsize;
                         } else {
                             // A corrupt page can be "full" with too few
-                            // keys for the scan (C reads garbage here).
+                            // keys for the scan. C reads garbage here.
                             let ptr = *copy_ptrs.get(i as usize).ok_or_else(corrupted)?;
                             let node = node_at(l, src, ptr)?;
                             psize += NODE_SIZE + l.node_key_len(node.key_size()) + 2;
@@ -374,8 +379,9 @@ impl<'env> RwTxn<'env> {
                     break;
                 }
             }
-            // Write the left half back into mp: mp_lower, mp_upper (the
-            // last 4 header bytes), the pointers and the node area.
+            // Write the left half back into mp. That is mp_lower and
+            // mp_upper, which are the last 4 header bytes, then the
+            // pointers and the node area.
             let n = page_ops::num_keys(l, copy);
             let cu = page_ops::upper(l, copy);
             let lo = l.lower_offset();
@@ -397,8 +403,9 @@ impl<'env> RwTxn<'env> {
         self.split_fixups(mc, mn, mp, rp, newindx, nflags, new_root, did_split, ptop)
     }
 
-    /// After a split, the cursor's node is on the right page: move there,
-    /// and make sure `mc_ki` is still valid (the parent may have split).
+    /// After a split, the node of the cursor is on the right page. Moves
+    /// the cursor there, and makes sure that `mc_ki` is still valid,
+    /// because the parent may have split.
     fn move_to_right_page(
         &mut self,
         mc: CRef,
@@ -424,9 +431,9 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// The `P_LEAF2` split: move keys `split_indx..` of `mp` (a copy of
-    /// which is `src`) to `rp`, inserting the new key on the side it belongs
-    /// to. Returns the separator key.
+    /// The `P_LEAF2` split. Moves the keys `split_indx..` of `mp` to `rp`,
+    /// and inserts the new key on the side it belongs to. `src` is a copy
+    /// of `mp`. Returns the separator key.
     #[allow(clippy::too_many_arguments)]
     fn split_leaf2<'k>(
         &mut self,
@@ -455,8 +462,9 @@ impl<'env> RwTxn<'env> {
         } else {
             keys.get(..ksize).ok_or_else(corrupted)?
         };
-        // C's `mp_lower -= lsize; mp_upper += rsize - lsize` and the reverse
-        // on `rp`, wrapping as C's unsigned arithmetic does (1-byte items).
+        // This is C's `mp_lower -= lsize; mp_upper += rsize - lsize`, and
+        // the reverse on `rp`. It wraps as C's unsigned arithmetic does,
+        // with 1-byte items.
         page_ops::leaf2_count(l, self.dirty_mut(mp)?, -(moved as isize), ksize);
         page_ops::leaf2_count(l, self.dirty_mut(rp)?, moved as isize, ksize);
         if x < 0 {
@@ -485,10 +493,11 @@ impl<'env> RwTxn<'env> {
         Ok(sepkey)
     }
 
-    /// The cursor fixups at the end of `mdb_page_split`: every other
-    /// tracked cursor on the split page `mp` follows its node (to `rp` if
-    /// it moved there), and after a root split every cursor on the old root
-    /// gets the new root pushed under it.
+    /// The cursor fixups at the end of `mdb_page_split`.
+    ///
+    /// Every other tracked cursor on the split page `mp` follows its
+    /// node, to `rp` if the node moved there. After a root split, every
+    /// cursor on the old root also gets the new root pushed under it.
     #[allow(clippy::too_many_arguments)]
     fn split_fixups(
         &mut self,
@@ -522,7 +531,7 @@ impl<'env> RwTxn<'env> {
                     continue;
                 }
                 // Root split. `check_root_push` made sure level `snum`
-                // exists; `nr` is the old `md_depth`, which a damaged file
+                // exists. `nr` is the old `md_depth`, which a damaged file
                 // may record larger than the stack.
                 for k in (0..=nr.min(CURSOR_STACK - 2)).rev() {
                     w3.ki[k + 1] = w3.ki[k];
@@ -554,10 +563,13 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// The cursor of slot `s` that a split through `mc` (on `dbi`, a
-    /// sub-cursor if `sub`) fixes up, if any: a tracked cursor of the same
-    /// tree other than `mc`, positioned (its slot's main cursor too), and
-    /// not on a `P_SUBP` sub-page (sub-pages are never split).
+    /// Returns the cursor of slot `s` that a split through `mc` fixes up,
+    /// if there is one. `mc` is on `dbi`, and it is a sub-cursor if `sub`
+    /// is set.
+    ///
+    /// Such a cursor is a tracked cursor of the same tree, other than
+    /// `mc`. It is positioned, and the main cursor of its slot is too. It
+    /// is not on a `P_SUBP` sub-page, because sub-pages are never split.
     fn split_peer(&self, s: usize, mc: CRef, dbi: usize, sub: bool) -> Option<CRef> {
         let m3 = self.w.cursors.peer(s, dbi, sub)?;
         if m3 == mc {
@@ -571,18 +583,23 @@ impl<'env> RwTxn<'env> {
         Some(m3)
     }
 
-    /// Before splitting the root page `mp` through `mc`: fails with
-    /// `MDB_CURSOR_FULL` if the new root would not fit under a cursor it is
-    /// pushed under, `mc` itself or one of the cursors on `mp` that
-    /// [`RwTxn::split_fixups`] moves down a level (other tracked cursors,
-    /// and the copies of the outer splits of a split that went up the
-    /// tree). Only a tree as deep as the stack gets there (`CURSOR_STACK`
-    /// levels: a damaged file, or in theory one of more than 2^31 pages).
+    /// Checks, before the root page `mp` is split through `mc`, that the
+    /// new root fits under every cursor it is pushed under. Fails with
+    /// `MDB_CURSOR_FULL` if it does not.
+    ///
+    /// The cursors in question are `mc` itself and the cursors on `mp`
+    /// that [`RwTxn::split_fixups`] moves down a level. Those are other
+    /// tracked cursors, and the copies of the outer splits of a split
+    /// that went up the tree.
+    ///
+    /// Only a tree as deep as the stack gets there, that is, one of
+    /// `CURSOR_STACK` levels. That takes a damaged file, or in theory a
+    /// file of more than 2^31 pages.
     ///
     /// C has no such check and writes past the end of `mc_pg` and `mc_ki`
-    /// (`KNOWN_C_BUGS.md` row 36); the split fails instead, before it changes
-    /// anything, and with it the write transaction, as after any error of
-    /// `mdb_page_split`.
+    /// (`KNOWN_C_BUGS.md` row 36). Here the split fails instead, before
+    /// it changes anything. The write transaction fails with it, as after
+    /// any error of `mdb_page_split`.
     fn check_root_push(&self, mc: CRef, mp: u64) -> Result<()> {
         let (dbi, sub, snum) = {
             let w = self.cur(mc);
@@ -607,9 +624,9 @@ impl<'env> RwTxn<'env> {
     }
 }
 
-/// The scratch buffers of a split (C uses the source page itself and one
-/// page from `mdb_page_malloc`): a copy of the page being split, and the
-/// temporary page its left half is built in.
+/// The scratch buffers of a split: a copy of the page being split, and
+/// the temporary page that its left half is built in. C uses the source
+/// page itself and one page from `mdb_page_malloc`.
 struct SplitBufs {
     src: Vec<u8>,
     copy: Vec<u8>,

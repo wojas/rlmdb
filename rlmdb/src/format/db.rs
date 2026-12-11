@@ -1,9 +1,12 @@
 //! `MDB_db`: the 48-byte record describing one B-tree.
 //!
-//! Two of them live in every meta page (`mm_dbs[FREE_DBI]`, `mm_dbs[MAIN_DBI]`),
-//! named databases store one as the data of an `F_SUBDATA` node in the main
-//! DB, and `MDB_DUPSORT` keys whose duplicates outgrew a sub-page store one
-//! as the data of an `F_DUPDATA|F_SUBDATA` node.
+//! The record is stored in three places:
+//!
+//! * Every meta page holds two (`mm_dbs[FREE_DBI]`, `mm_dbs[MAIN_DBI]`).
+//! * A named database stores one as the data of an `F_SUBDATA` node in
+//!   the main DB.
+//! * An `MDB_DUPSORT` key whose duplicates outgrew a sub-page stores one
+//!   as the data of an `F_DUPDATA|F_SUBDATA` node.
 
 use super::layout::*;
 use super::{get_u16, get_u32, get_u64, put_u16, put_u32, put_u64};
@@ -12,8 +15,9 @@ use crate::consts::P_INVALID;
 /// A decoded `MDB_db` record (mdb.c line 1058).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Db {
-    /// `md_pad`: in `mm_dbs[FREE_DBI]` the page size (`mm_psize`); in a
-    /// `MDB_DUPFIXED` sub-DB the fixed item size (`P_LEAF2` key size).
+    /// `md_pad`. In `mm_dbs[FREE_DBI]` it is the page size (`mm_psize`).
+    /// In a `MDB_DUPFIXED` sub-DB it is the fixed item size, which is the
+    /// key size of its `P_LEAF2` pages.
     pub pad: u32,
     /// `md_flags`: persistent database flags. In `mm_dbs[FREE_DBI]` this is
     /// `mm_flags`, the persistent environment flags.

@@ -1,18 +1,23 @@
 //! Error types: [`MdbError`] for LMDB's own return codes and the crate-wide
 //! [`Error`] (shaped like `heed::Error`).
 //!
-//! C LMDB functions return either `0`, one of its own negative codes
-//! (`MDB_KEYEXIST` … `MDB_BAD_DBI`; LMDB 1.0 adds `MDB_PROBLEM` …
-//! `MDB_ADDR_BUSY`), or an `errno` value. We keep both kinds
-//! distinguishable and losslessly convertible back to a C `int`
-//! ([`Error::to_err_code`]), because the C API crate must return exactly what
-//! C LMDB returns:
+//! A C LMDB function returns one of three things:
+//!
+//! * `0`;
+//! * one of LMDB's own negative codes, `MDB_KEYEXIST` … `MDB_BAD_DBI`, to
+//!   which LMDB 1.0 adds `MDB_PROBLEM` … `MDB_ADDR_BUSY`;
+//! * an `errno` value.
+//!
+//! The two kinds of error stay distinguishable here, and both convert
+//! back to a C `int` without loss ([`Error::to_err_code`]). The C API
+//! crate needs that, because it must return exactly what C LMDB returns.
 //!
 //! * LMDB codes become [`Error::Mdb`].
-//! * `errno` values (from system calls, and the `EINVAL`/`EACCES`/… that the
-//!   C API itself returns for misuse) become [`Error::Io`] holding
-//!   `io::Error::from_raw_os_error(errno)`. This mirrors heed, which converts
-//!   `MdbError::Other(errno)` into `Error::Io`.
+//! * `errno` values become [`Error::Io`], which holds
+//!   `io::Error::from_raw_os_error(errno)`. They come from system calls,
+//!   and from the C API itself, which returns `EINVAL`, `EACCES`, … for
+//!   misuse. This mirrors heed, which converts `MdbError::Other(errno)`
+//!   into `Error::Io`.
 //!
 //! The `Display` text of [`MdbError`] is byte-for-byte what `mdb_strerror`
 //! (`mdb.c`, `mdb_errstr[]`) returns.
@@ -69,7 +74,8 @@ pub enum MdbError {
     /// `MDB_BAD_DBI`: the specified DBI was changed unexpectedly.
     BadDbi,
     /// `MDB_PROBLEM` (LMDB 1.0 only): unexpected problem - txn should abort.
-    /// Never produced by this implementation; present for heed parity.
+    /// This implementation never produces it. It is present for parity
+    /// with heed.
     Problem,
     /// `MDB_BAD_CHECKSUM` (LMDB 1.0 only): page checksum incorrect. Returned
     /// when a 1.0 environment records page checksums, which are not
@@ -188,14 +194,18 @@ impl MdbError {
 
 /// The text `mdb_strerror` returns for `err`.
 ///
-/// For LMDB codes this is the `mdb_errstr[]` table (the 0.9 codes, then the
-/// ones LMDB 1.0 adds, with 1.0's texts), then rlmdb's own codes
-/// (`RLMDB_UNKNOWN_FEATURE`, `RLMDB_FEATURE_IS_FIXED`, in the same form); for positive values it is the C
-/// library's `strerror`; other negative values give
-/// `"Invalid error code"`, and `0` gives `"Successful return: 0"`. On
-/// Windows codes other than LMDB's are the system's, as in C there: the C
-/// runtime's text for the `errno` values LMDB uses, else the system's
-/// message, which is empty for negative values.
+/// * `0` gives `"Successful return: 0"`.
+/// * LMDB's codes give the texts of the `mdb_errstr[]` table: the 0.9
+///   codes, then the ones that LMDB 1.0 adds, with 1.0's texts.
+/// * rlmdb's own codes, `RLMDB_UNKNOWN_FEATURE` and
+///   `RLMDB_FEATURE_IS_FIXED`, give texts in the same form.
+/// * Positive values give the text of the C library's `strerror`.
+/// * Other negative values give `"Invalid error code"`.
+///
+/// On Windows the last two are different. All other codes are the
+/// system's there, as in C. The text is the C runtime's for the `errno`
+/// values that LMDB uses, and the system's message otherwise. That
+/// message is empty for negative values.
 pub fn strerror(err: c_int) -> String {
     let lmdb_text = match err {
         0 => "Successful return: 0",
@@ -236,8 +246,9 @@ pub fn strerror(err: c_int) -> String {
         // rlmdb's own codes (`rlmdb.h`).
         RLMDB_UNKNOWN_FEATURE => "RLMDB_UNKNOWN_FEATURE: Unknown feature",
         RLMDB_FEATURE_IS_FIXED => "RLMDB_FEATURE_IS_FIXED: Feature cannot be disabled",
-        // C on Windows asks the system (FormatMessage), which has no text
-        // for these: an empty string.
+        // C on Windows asks the system (FormatMessage) instead. The
+        // system has no text for these codes, so the result is an empty
+        // string.
         e if e < 0 && !cfg!(windows) => "Invalid error code",
         e => return crate::os::strerror(e),
     };
@@ -267,26 +278,29 @@ pub enum Error {
     Encoding(BoxedError),
     /// Decoding a key or value failed (heed layer).
     Decoding(BoxedError),
-    /// The environment is already open in this process. LMDB must not open
-    /// the same environment twice in one process: POSIX record locks are
-    /// per process, so closing one handle would drop the other's locks.
+    /// The environment is already open in this process.
+    ///
+    /// LMDB must not open the same environment twice in one process. POSIX
+    /// record locks are per process, so closing one handle would drop the
+    /// locks of the other.
+    ///
     /// Handles opened with `NO_LOCK` (no lock file) are exempt among
-    /// themselves: they share the process's reader table and writer lock
-    /// for the file. A `NO_LOCK` handle and one with a lock file of the
-    /// same file still refuse each other.
+    /// themselves. They share the reader table and the writer lock that
+    /// the process keeps for the file. A `NO_LOCK` handle and a handle
+    /// with a lock file still refuse each other on the same file.
     EnvAlreadyOpened,
-    /// A feature name this build does not know ([`crate::feature`];
-    /// `RLMDB_UNKNOWN_FEATURE` in C), given by the program or, if
-    /// `from_variable`, in the `RLMDB_FEATURES` variable.
+    /// A feature name that this build does not know ([`crate::feature`]).
+    /// In C this is `RLMDB_UNKNOWN_FEATURE`. The name was given by the
+    /// program, or in the `RLMDB_FEATURES` variable if `from_variable`.
     UnknownFeature {
         /// The name.
         name: String,
         /// The name came from `RLMDB_FEATURES`.
         from_variable: bool,
     },
-    /// A request to disable a fixed feature ([`crate::feature`];
-    /// `RLMDB_FEATURE_IS_FIXED` in C), by the program or, if
-    /// `from_variable`, in the `RLMDB_FEATURES` variable.
+    /// A request to disable a fixed feature ([`crate::feature`]). In C
+    /// this is `RLMDB_FEATURE_IS_FIXED`. The request was made by the
+    /// program, or in the `RLMDB_FEATURES` variable if `from_variable`.
     FeatureIsFixed {
         /// The feature's name.
         name: String,
@@ -296,12 +310,14 @@ pub enum Error {
 }
 
 impl Error {
-    /// The C return code for this error (as `mdb_*` would have returned it).
+    /// The C return code for this error, as `mdb_*` would have returned
+    /// it.
     ///
-    /// `Io` errors without an OS code map to `EIO`; `Encoding`/`Decoding`
-    /// map to `EINVAL`; `EnvAlreadyOpened` maps to `EBUSY`; the feature
-    /// errors to rlmdb's codes `RLMDB_UNKNOWN_FEATURE` and
-    /// `RLMDB_FEATURE_IS_FIXED`.
+    /// * `Io` errors without an OS code map to `EIO`.
+    /// * `Encoding` and `Decoding` map to `EINVAL`.
+    /// * `EnvAlreadyOpened` maps to `EBUSY`.
+    /// * The feature errors map to rlmdb's codes `RLMDB_UNKNOWN_FEATURE`
+    ///   and `RLMDB_FEATURE_IS_FIXED`.
     pub fn to_err_code(&self) -> c_int {
         match self {
             Error::Io(e) => e.raw_os_error().unwrap_or(libc::EIO),
@@ -313,9 +329,9 @@ impl Error {
         }
     }
 
-    /// Converts a non-zero C return code: LMDB codes become [`Error::Mdb`],
-    /// rlmdb's feature codes the feature errors (with an empty name), anything
-    /// else [`Error::Io`].
+    /// Converts a non-zero C return code. LMDB codes become
+    /// [`Error::Mdb`]. rlmdb's feature codes become the feature errors,
+    /// with an empty name. Anything else becomes [`Error::Io`].
     pub fn from_err_code(code: c_int) -> Error {
         let (name, from_variable) = (String::new(), false);
         match code {

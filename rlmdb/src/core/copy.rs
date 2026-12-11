@@ -1,44 +1,65 @@
 //! Copying an environment: `mdb_env_copy2` (mdb.c line 9788) and
-//! `mdb_env_copyfd2` (line 9773), plain (`mdb_env_copyfd0`, line 9674) or
-//! compacting (`mdb_env_copyfd1`, line 9543, with `mdb_env_cwalk`, line
-//! 9387).
+//! `mdb_env_copyfd2` (line 9773).
+//!
+//! A copy is plain (`mdb_env_copyfd0`, line 9674) or compacting
+//! (`mdb_env_copyfd1`, line 9543, with `mdb_env_cwalk`, line 9387).
 //!
 //! # Plain copy
 //!
-//! The data file as it is, up to the last page of the current snapshot.
-//! The two meta pages are copied while holding the writer lock (so no
-//! commit can change them halfway), after starting the read transaction
-//! that pins the snapshot; then the other pages follow without the lock.
-//! The result is byte for byte what C's `mdb_copy` writes. (C writes
-//! straight from its memory map; we `pread` the file, which reads the same
-//! bytes and does not hand out references to pages that are free in the
-//! snapshot and may change while they are copied.) One exception: a meta
-//! page newer than the snapshot, which only a commit whose meta page write
-//! or sync failed leaves (or, without a lock file, a writer of another
-//! process racing the copy), is copied as the snapshot's own meta, where C
-//! copies it as it is and its copy names pages it lacks. With
-//! `MDB_PREVSNAPSHOT` the snapshot is the previous one and the newer meta
-//! page is the latest commit's, so a plain copy is a copy of the previous
-//! snapshot, as a compacting one is; C's names the latest commit, cut off
-//! at the end of the previous snapshot (`KNOWN_C_BUGS.md` row 69).
+//! A plain copy is the data file as it is, up to the last page of the
+//! current snapshot.
+//!
+//! The two meta pages are copied while the writer lock is held, so that
+//! no commit can change them halfway. The read transaction that pins the
+//! snapshot is started before they are copied. The other pages follow
+//! without the lock.
+//!
+//! The result is byte for byte what C's `mdb_copy` writes. C writes
+//! straight from its memory map. Here the file is read with `pread`,
+//! which reads the same bytes. It also avoids handing out references to
+//! pages that are free in the snapshot and may change while they are
+//! copied.
+//!
+//! There is one exception to "byte for byte": a meta page that is newer
+//! than the snapshot. Here it is copied as the snapshot's own meta. C
+//! copies it as it is, and its copy then names pages that it lacks. Such
+//! a page comes from:
+//!
+//! * a commit whose meta page write or sync failed;
+//! * without a lock file, a writer of another process that races the
+//!   copy;
+//! * `MDB_PREVSNAPSHOT`. The snapshot is then the previous one, and the
+//!   newer meta page is that of the latest commit. So a plain copy is a
+//!   copy of the previous snapshot, as a compacting one is. C's copy
+//!   names the latest commit, cut off at the end of the previous
+//!   snapshot (`KNOWN_C_BUGS.md` row 69).
 //!
 //! # Compacting copy
 //!
-//! Only the pages the snapshot uses, renumbered from page 2 in the order of
-//! a depth-first walk (each page after the pages below it, so a tree's root
-//! comes last), with an empty free DB: meta page 0 is a new environment's
-//! (txnid 0), meta page 1 holds the main DB (txnid 1, unless the
-//! environment is empty) and the main root is the last page. A count of the
-//! pages the snapshot uses from its free list must add up, otherwise the
-//! copy fails with `MDB_INCOMPATIBLE` (a page leak or a corrupt database),
-//! as in C.
+//! A compacting copy has only the pages that the snapshot uses, and an
+//! empty free DB.
 //!
-//! C fills two 1 MiB buffers alternately and a second thread writes them;
-//! pages are copied into a buffer without their unused middle part
-//! (`mdb_page_copy`), which then keeps whatever an earlier page left there.
-//! The writer here is a plain loop over the same two buffers, filled and
-//! handed over at the same points, so even those unused bytes match and
-//! the output is byte for byte C's.
+//! * The pages are renumbered from page 2, in the order of a depth-first
+//!   walk. Each page comes after the pages below it, so the root of a
+//!   tree comes last.
+//! * Meta page 0 is that of a new environment (txnid 0).
+//! * Meta page 1 holds the main DB (txnid 1, unless the environment is
+//!   empty).
+//! * The main root is the last page.
+//!
+//! The number of pages that the snapshot uses is also computed from its
+//! free list. It must match the number of pages written. Otherwise the
+//! copy fails with `MDB_INCOMPATIBLE`, as in C: there is a page leak or
+//! the database is corrupt.
+//!
+//! C fills two 1 MiB buffers alternately, and a second thread writes
+//! them. Pages are copied into a buffer without their unused middle part
+//! (`mdb_page_copy`). That part of the buffer keeps whatever an earlier
+//! page left there.
+//!
+//! The writer here is a plain loop over the same two buffers. They are
+//! filled and handed over at the same points as in C. So even those
+//! unused bytes match, and the output is byte for byte C's.
 
 use std::fs::File;
 use std::io::Write;
@@ -64,26 +85,32 @@ const WBUF: usize = 1 << 20;
 /// `MAX_WRITE`: largest single write of a plain copy.
 const MAX_WRITE: usize = 0x4000_0000;
 
-/// Read size of a plain copy (C writes straight from the map, up to
-/// `MAX_WRITE` at a time; the size here only affects speed).
+/// Read size of a plain copy. C writes straight from the map, up to
+/// `MAX_WRITE` at a time. The size here only affects speed.
 const PLAIN_CHUNK: usize = 4 << 20;
 
 impl Environment {
-    /// `mdb_env_copy2`: copy the environment to a new data file: `path` is
-    /// the directory to put `data.mdb` in (it must exist), or with
-    /// [`NO_SUB_DIR`](crate::EnvironmentFlags::NO_SUB_DIR) the file name.
-    /// The file must not exist yet (it is created with `O_EXCL` and mode
-    /// `0666` before the umask; on Windows with `CREATE_NEW`, unshared). No
-    /// lock file is created.
+    /// `mdb_env_copy2`: copy the environment to a new data file.
     ///
-    /// With `compact`, only the pages in use are copied, renumbered, and
-    /// the free list of the copy is empty (`MDB_CP_COMPACT`); see the
-    /// module documentation of `copy`. Writers may continue while the copy
-    /// runs; it shows the snapshot current when it began. A plain copy
-    /// first waits for a write transaction that is active (as C's does with
-    /// a lock file; without one, the write transactions of this process's
-    /// `NO_LOCK` handles of the file), so a thread must not start it while
-    /// it has a write transaction of the environment open.
+    /// `path` is the directory to put `data.mdb` in, which must exist.
+    /// With [`NO_SUB_DIR`](crate::EnvironmentFlags::NO_SUB_DIR) it is the
+    /// file name. The file must not exist yet: it is created with `O_EXCL`
+    /// and mode `0666` before the umask, and on Windows with `CREATE_NEW`,
+    /// unshared. No lock file is created.
+    ///
+    /// With `compact`, only the pages in use are copied, they are
+    /// renumbered, and the free list of the copy is empty
+    /// (`MDB_CP_COMPACT`). See the module documentation of `copy`.
+    ///
+    /// Writers may continue while the copy runs. The copy shows the
+    /// snapshot that was current when it began.
+    ///
+    /// A plain copy first waits for a write transaction that is active.
+    /// With a lock file that is any write transaction of the environment,
+    /// as in C. Without one it is a write transaction of the `NO_LOCK`
+    /// handles of the file in this process. So a thread must not start a
+    /// plain copy while it has a write transaction of the environment
+    /// open.
     pub fn copy_to_path(&self, path: impl AsRef<Path>, compact: bool) -> Result<()> {
         let path = path.as_ref();
         let target = if self.raw_flags() & MDB_NOSUBDIR != 0 {
@@ -91,9 +118,9 @@ impl Environment {
         } else {
             path.join("data.mdb")
         };
-        // The source data is already in the OS cache; do not cache the copy
-        // too (needs aligned buffers with O_DIRECT or, on Windows,
-        // FILE_FLAG_NO_BUFFERING, which we use).
+        // The source data is already in the OS cache, so do not cache the
+        // copy too. That takes O_DIRECT, or FILE_FLAG_NO_BUFFERING on
+        // Windows. Both need aligned buffers, which we use.
         let file = os::open_copy_target(&target, self.page_size() >= os::os_page_size())?;
         let rc = self.copy_to_file(&file, compact);
         let closed = os::close(file);
@@ -101,11 +128,12 @@ impl Environment {
         Ok(closed?)
     }
 
-    /// `mdb_env_copyfd2`: write a copy of the environment's data file to
-    /// `fd` (a file, pipe or socket), starting at its current position (see
-    /// [`Environment::copy_to_path`] for `compact`). The descriptor (on
-    /// Windows a `HANDLE`, as C's `mdb_filehandle_t`) stays open and is not
-    /// synced.
+    /// `mdb_env_copyfd2`: write a copy of the data file of the environment
+    /// to `fd`, starting at its current position. `fd` is a file, a pipe
+    /// or a socket. See [`Environment::copy_to_path`] for `compact`.
+    ///
+    /// The descriptor stays open and is not synced. On Windows it is a
+    /// `HANDLE`, as C's `mdb_filehandle_t` is.
     pub fn copy_to_fd(&self, fd: os::BorrowedFile<'_>, compact: bool) -> Result<()> {
         // A duplicate shares the file position with `fd`.
         let file = File::from(fd.try_clone_to_owned()?);
@@ -142,23 +170,25 @@ impl Environment {
         Ok(())
     }
 
-    /// The start of `mdb_env_copyfd0` and `mdb_env_incr_dumpfd`: begins the
-    /// read transaction that pins the snapshot to copy and reads the two
-    /// meta pages into `metas` (two pages) while no commit can change them,
-    /// so that the transaction's snapshot is the newest of them (while the
-    /// environment has `PREV_SNAPSHOT`, the older one).
+    /// The start of `mdb_env_copyfd0` and `mdb_env_incr_dumpfd`. It begins
+    /// the read transaction that pins the snapshot to copy, and reads the
+    /// two meta pages into `metas` (two pages) while no commit can change
+    /// them. The snapshot of the transaction is then the newest of the
+    /// two. While the environment has `PREV_SNAPSHOT` it is the older one.
     pub(crate) fn begin_with_meta_pages(&self, metas: &mut [u8]) -> Result<RoTxn<'_>> {
         let ps = self.page_size();
         let metas = &mut metas[..2 * ps];
         Ok(match self.lock_region() {
             None => {
-                // No lock file: the in-process writer lock, which every
-                // NO_LOCK handle of the file shares, keeps this process's
-                // writers from rewriting a meta page while we copy them
-                // (C takes none: other processes are the caller's job).
-                // Holding it, we catch up with commits of other processes
-                // first, which the read transaction cannot do while we
-                // hold it (`RoTxn::take_snapshot`): the transaction must
+                // No lock file. The in-process writer lock, which every
+                // NO_LOCK handle of the file shares, keeps the writers of
+                // this process from rewriting a meta page while we copy
+                // them. C takes no lock here: other processes are the
+                // caller's job.
+                //
+                // While we hold the lock, we first catch up with commits
+                // of other processes. The read transaction cannot do that
+                // while we hold it (`RoTxn::take_snapshot`), and it must
                 // read the newest meta page that we copy.
                 let _writers = match self.local_shared() {
                     Some(local) => {
@@ -259,25 +289,36 @@ impl Environment {
     }
 }
 
-/// Keeps the meta pages `metas` (both, as read from a data file of layout
-/// `l` with pages of `ps` bytes) of a plain copy of snapshot `txnid` from
-/// naming a newer transaction: if the other meta page holds a newer txnid
-/// and the snapshot's own page holds the snapshot, the other page gets the
-/// snapshot's meta, the part `mdb_env_write_meta` writes (from
-/// `mm_mapsize` on). Both pages then describe the snapshot.
+/// Keeps the meta pages of a plain copy of snapshot `txnid` from naming a
+/// newer transaction. `metas` holds both meta pages, as read from a data
+/// file of layout `l` with pages of `ps` bytes.
 ///
-/// The copy holds the data file up to the snapshot's last page only, and
-/// a reader of the copy takes the newer meta page, so as it is, that page
-/// would name pages the copy lacks (`MDB_PAGE_NOTFOUND`). C's
-/// `mdb_env_copyfd0` copies it as it is. Holding the writer lock, the
-/// other page is never newer in a sound environment: it takes a commit
-/// whose meta page reached the file while its write or sync failed (C on
-/// macOS leaves such a page after a failed `F_FULLFSYNC`,
-/// `KNOWN_C_BUGS.md` row 41; C and rlmdb when writing the old txnid back
-/// failed too), or, without a lock file, a writer of another process that
-/// races the copy. With `MDB_PREVSNAPSHOT` it always is (the latest
-/// commit's, `KNOWN_C_BUGS.md` row 69): the copy is one of the previous
-/// snapshot.
+/// If the other meta page holds a newer txnid and the snapshot's own page
+/// holds the snapshot, the other page gets the snapshot's meta. Only the
+/// part that `mdb_env_write_meta` writes is copied, from `mm_mapsize` on.
+/// Both pages then describe the snapshot.
+///
+/// # Why
+///
+/// The copy holds the data file only up to the last page of the snapshot,
+/// and a reader of the copy takes the newer meta page. Left as it is,
+/// that page would name pages that the copy lacks (`MDB_PAGE_NOTFOUND`).
+/// C's `mdb_env_copyfd0` copies it as it is.
+///
+/// # When the other page is newer
+///
+/// The copy holds the writer lock, so in a sound environment the other
+/// page is never newer. It is newer in these cases:
+///
+/// * A commit whose meta page reached the file while its write or sync
+///   failed. C on macOS leaves such a page after a failed `F_FULLFSYNC`
+///   (`KNOWN_C_BUGS.md` row 41). C and rlmdb leave one when writing the
+///   old txnid back failed too.
+/// * Without a lock file, a writer of another process that races the
+///   copy.
+/// * With `MDB_PREVSNAPSHOT`, always. The other page is then that of the
+///   latest commit (`KNOWN_C_BUGS.md` row 69), and the copy is a copy of
+///   the previous snapshot.
 fn hide_newer_meta(l: &Layout, ps: usize, metas: &mut [u8], txnid: u64) {
     let own = (txnid & 1) as usize * ps + l.meta_offset();
     let other = (!txnid & 1) as usize * ps + l.meta_offset();
@@ -340,16 +381,19 @@ struct CopyWriter<'o, W: Write> {
     ps: usize,
     /// The page layout of the environment (and of the copy).
     layout: &'static Layout,
-    /// How many `cwalk`s are running (the main DB, a named DB, its
-    /// duplicates' sub-DBs). C recurses without a limit, so a corrupt
-    /// sub-DB record pointing back up the tree overflows its stack.
+    /// How many `cwalk`s are running: one for the main DB, one for a named
+    /// DB and one for a sub-DB of its duplicates. C recurses without a
+    /// limit, so a corrupt sub-DB record that points back up the tree
+    /// overflows its stack.
     nesting: usize,
-    /// The source snapshot's `mt_next_pgno`: a copy that writes each
-    /// reachable page once stays below it. Pages that a corrupt tree
-    /// shares or reaches again (a child pointing back up) would be written
-    /// again and again, C's `mdb_env_cwalk` writes them all (exponentially
-    /// many with sharing at every level), so passing this ends the copy
-    /// with `MDB_CORRUPTED` (`KNOWN_C_BUGS.md` row 44).
+    /// The `mt_next_pgno` of the source snapshot. A copy that writes each
+    /// reachable page once stays below it.
+    ///
+    /// A corrupt tree may share pages or reach them again, through a child
+    /// that points back up. Such pages would be written again and again.
+    /// C's `mdb_env_cwalk` writes them all, which is exponentially many
+    /// with sharing at every level. Here, passing this limit ends the
+    /// copy with `MDB_CORRUPTED` (`KNOWN_C_BUGS.md` row 44).
     limit: u64,
 }
 
@@ -387,8 +431,8 @@ impl<'o, W: Write> CopyWriter<'o, W> {
         &mut self.bufs.as_mut()[t * WBUF..(t + 1) * WBUF]
     }
 
-    /// `mdb_env_cthr_toggle(my, 1)`: write the filled buffer (and the
-    /// overflow pages `tail` that follow it), then fill the other one.
+    /// `mdb_env_cthr_toggle(my, 1)`: write the filled buffer and the
+    /// overflow pages `tail` that follow it, then fill the other one.
     fn toggle(&mut self, tail: Option<&[u8]>) -> Result<()> {
         let t = self.toggle;
         let n = self.wlen[t];
@@ -431,7 +475,7 @@ impl<'o, W: Write> CopyWriter<'o, W> {
         copy_used(l, dst, src, ps)?;
         put_u64(dst, 0, pgno);
         // 1.0's compacting copy writes every page as txn 1 (mdb.c 1.0,
-        // line 11517); a no-op for 0.9.
+        // line 11517). This does nothing for 0.9.
         l.stamp_clean_page(dst, 1);
         self.next_pgno += 1;
         self.wlen[self.toggle] += ps;
@@ -460,18 +504,19 @@ impl<'o, W: Write> CopyWriter<'o, W> {
     }
 
     /// `mdb_env_cwalk`: copy the tree rooted at `root` depth-first, each
-    /// page after its children, and return the root's new number. With
-    /// `dupdata` (a `DUP_SORT` sub-DB) the leaves are not scanned, since
-    /// they hold neither overflow pages nor sub-DBs.
+    /// page after its children, and return the new number of the root.
+    /// With `dupdata` (a `DUP_SORT` sub-DB) the leaves are not scanned,
+    /// because they hold neither overflow pages nor sub-DBs.
     fn cwalk(&mut self, txn: &TxnCore<'_>, root: u64, dupdata: bool) -> Result<u64> {
         // Empty DB, nothing to do.
         if root == P_INVALID {
             return Ok(root);
         }
-        // The cursor: writable copies of the branch pages on the path (their
-        // child pointers are rewritten as the children get their new
-        // numbers) with the index of the child being copied, and the leaf
-        // to copy next, if any.
+        // The cursor has two parts. The first is writable copies of the
+        // branch pages on the path, each with the index of the child that
+        // is being copied. Their child pointers are rewritten as the
+        // children get their new numbers. The second is the leaf to copy
+        // next, if any.
         let mut branches: Vec<(Vec<u8>, usize)> = Vec::new();
         let mut leaf = Some(descend(txn, root, &mut branches)?);
         loop {
@@ -529,7 +574,8 @@ impl<'o, W: Write> CopyWriter<'o, W> {
                 let r = node.overflow_ref().ok_or(MdbError::Corrupted)?;
                 let omp = txn.page(r.pgno)?;
                 // 0.9 takes the run length from the page, 1.0 from the
-                // reference's `op_pages` (the same in a sound file).
+                // `op_pages` of the reference. The two are the same in a
+                // sound file.
                 let pages = match l.format {
                     Format::V09 => omp.overflow_pages() as usize,
                     Format::V10 => usize::try_from(r.pages).map_err(|_| MdbError::Corrupted)?,
@@ -537,8 +583,8 @@ impl<'o, W: Write> CopyWriter<'o, W> {
                 let run = overflow_run(txn, r.pgno, pages, self.ps)?;
                 let new = self.put_overflow(run, pages)?;
                 let c = copy.get_or_insert_with(|| leaf.to_vec());
-                // The new page number; 1.0 also writes the run as txn 1
-                // and keeps op_pages (mdb.c 1.0, lines 11418-11420).
+                // Store the new page number. 1.0 also writes the run as
+                // txn 1 and keeps op_pages (mdb.c 1.0, lines 11418-11420).
                 let moved = OverflowRef {
                     pgno: new,
                     txnid: 1,
@@ -608,11 +654,16 @@ fn overflow_run<'t>(txn: &'t TxnCore<'_>, pgno: u64, pages: usize, ps: usize) ->
         .ok_or_else(|| MdbError::PageNotFound.into())
 }
 
-/// `mdb_page_copy`: copy page `src` into `dst` except the unused space
-/// between the node pointers and the nodes, with the boundaries widened to
-/// 8-byte alignment; if less than 8 bytes are unused, or for `P_LEAF2`
-/// pages, everything up to the (aligned) unused tail. `lower` and `upper`
-/// are taken from the page start (`+ PAGEBASE`), as in C 1.0.
+/// `mdb_page_copy`: copy page `src` into `dst`, except the unused space
+/// between the node pointers and the nodes. The two copied parts are
+/// extended to 8-byte boundaries.
+///
+/// If less than 8 bytes are unused, the whole page is copied. For a
+/// `P_LEAF2` page, everything up to the unused tail is copied, where the
+/// tail is rounded down to a multiple of 8 bytes.
+///
+/// `lower` and `upper` are taken from the page start (`+ PAGEBASE`), as
+/// in C 1.0.
 fn copy_used(l: &Layout, dst: &mut [u8], src: &[u8], ps: usize) -> Result<()> {
     let bad = || Error::from(MdbError::Corrupted);
     if src.len() < l.page_hdr {
@@ -625,9 +676,10 @@ fn copy_used(l: &Layout, dst: &mut [u8], src: &[u8], ps: usize) -> Result<()> {
         return Err(bad());
     }
     if flags & P_LEAF2 != 0 {
-        // `mp_lower`/`mp_upper` only count here, and 1-byte items take
-        // `mp_upper` past the page end (`page_ops::leaf2_count`): the free
-        // tail is C's `(indx_t)(upper - lower)`.
+        // `mp_lower` and `mp_upper` are only counters here, and 1-byte
+        // items take `mp_upper` past the page end
+        // (`page_ops::leaf2_count`). The free tail is C's
+        // `(indx_t)(upper - lower)`.
         let unused = usize::from(upper.wrapping_sub(lower) as u16) & !7;
         let used = ps.checked_sub(unused).ok_or_else(bad)?;
         dst[..used].copy_from_slice(&src[..used]);

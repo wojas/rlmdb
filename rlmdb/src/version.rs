@@ -4,7 +4,7 @@
 //! C LMDB only has `mdb_version()` (`lmdb.h`, "Version Macros"), which
 //! cannot tell a program which implementation it runs on. [`version_info`]
 //! answers that. The C API exports the same data as `rlmdb_version()` and
-//! `rlmdb_version_string()` (`rlmdb-capi/include/rlmdb.h`); the design is
+//! `rlmdb_version_string()` (`rlmdb-capi/include/rlmdb.h`). The design is
 //! in `DUAL_FORMAT.md` §4.4.
 
 use std::fmt;
@@ -23,29 +23,32 @@ const V10_RELEASE: (i32, i32, i32) = (1, 0, 3);
 /// The C struct `rlmdb_version_info` has the same fields. Like it, this
 /// struct only ever gains fields, so it is `#[non_exhaustive]`.
 ///
-/// [`Display`](fmt::Display) prints the one line a bug report needs, which
-/// is also what `rlmdb_version_string()` returns (in the C API's LMDB 0.9
-/// stub; `librlmdb` and the 1.0 stub put their own `mdb_version` in it):
+/// [`Display`](fmt::Display) prints the one line that a bug report needs.
+/// `rlmdb_version_string()` of the C API's LMDB 0.9 stub returns the same
+/// line. `librlmdb` and the 1.0 stub put their own `mdb_version` in it.
 ///
 /// ```text
 /// rlmdb 0.0.0 (mdb_version 0.9.85; format 0.9 = LMDB 0.9.37; format 1.0 = LMDB 1.0.3; features: split-freelist)
 /// ```
 ///
-/// The opt-in features of the build ([`crate::features`]) come last, each
-/// name followed by `*` if it is on by default and `!` if it is fixed
-/// ([`FeatureDefault::marker`](crate::FeatureDefault::marker)); the part is
-/// left out in a build without features. The line is for humans and logs:
-/// programs use [`crate::features`].
+/// The opt-in features of the build ([`crate::features`]) come last. Each
+/// name is followed by `*` if the feature is on by default and by `!` if
+/// it is fixed ([`FeatureDefault::marker`](crate::FeatureDefault::marker)).
+/// A build without features leaves the part out.
+///
+/// The line is for humans and logs. Programs use [`crate::features`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VersionInfo {
     /// The version of the rlmdb crate: `(major, minor, patch)`.
     pub rlmdb: (u32, u32, u32),
-    /// What `mdb_version` reports where rlmdb stands in for C LMDB 0.9,
-    /// [`crate::lmdb_version`]: 0.9.85, which the tools print for `-V` and
-    /// the C API's LMDB 0.9 stub reports. (The C API's `librlmdb` reports
-    /// the rlmdb version, the 1.0 stub 1.0.85; their `rlmdb_version()`
-    /// says so here.)
+    /// What `mdb_version` reports where rlmdb stands in for C LMDB 0.9
+    /// ([`crate::lmdb_version`]): 0.9.85. The tools print it for `-V`, and
+    /// the C API's LMDB 0.9 stub reports it.
+    ///
+    /// The C API's `librlmdb` reports the rlmdb version and the 1.0 stub
+    /// reports 1.0.85. Their `rlmdb_version()` has that value in this
+    /// field.
     pub lmdb: (i32, i32, i32),
     /// The C LMDB release whose format and API the 0.9 format matches:
     /// 0.9.37.
@@ -55,12 +58,12 @@ pub struct VersionInfo {
 }
 
 impl VersionInfo {
-    /// The string `mdb_version` returns, `LMDB 0.9.85: (rlmdb 0.0.0)`.
+    /// The string that `mdb_version` returns, `LMDB 0.9.85: (rlmdb 0.0.0)`.
     ///
     /// It keeps the `LMDB <version>: (<text>)` shape of C's
-    /// `MDB_VERSION_STRING` because programs print it verbatim; where C has
-    /// its release date in the parentheses, this names rlmdb and its
-    /// version. The tools print it for `-V`.
+    /// `MDB_VERSION_STRING`, because programs print it verbatim. Where C
+    /// has its release date in the parentheses, this string names rlmdb
+    /// and its version. The tools print it for `-V`.
     pub fn mdb_version_string(&self) -> String {
         format!("LMDB {}: (rlmdb {})", Dotted(self.lmdb), Dotted(self.rlmdb))
     }
@@ -115,8 +118,8 @@ pub fn version_info() -> &'static VersionInfo {
     &VERSION_INFO
 }
 
-/// A decimal `CARGO_PKG_VERSION_*` part as a number, at compile time (a
-/// malformed one stops the build).
+/// Parses a decimal `CARGO_PKG_VERSION_*` part as a number at compile
+/// time. A malformed part stops the build.
 const fn parse_u32(s: &str) -> u32 {
     let digits = s.as_bytes();
     assert!(!digits.is_empty(), "empty version number");

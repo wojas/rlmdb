@@ -1,34 +1,41 @@
 //! Database handles: the environment's DBI table and each transaction's view
 //! of it.
 //!
-//! C keeps three parallel per-environment arrays indexed by `MDB_dbi`:
-//! `me_dbxs` (name and comparators), `me_dbflags` (persistent flags plus
-//! `MDB_VALID`) and `me_dbiseqs` (a sequence number bumped whenever a slot is
-//! closed or reused). Each transaction has its own `mt_dbs` (the `MDB_db`
-//! records of its snapshot) and `mt_dbflags` (`DB_VALID`, `DB_STALE`, …).
-//! Slot 0 is the free-page DB, slot 1 the main DB; their records come from
-//! the meta page. Named databases live in the main DB as `F_SUBDATA` nodes.
+//! C keeps three parallel arrays per environment, indexed by `MDB_dbi`:
 //!
-//! Here the environment table is a `DbiRegistry` (`RwLock` + atomic
-//! sequence numbers, so handles may be opened from any thread), and the
-//! per-transaction view is a vector of `TxnDb` filled lazily:
+//! * `me_dbxs`: name and comparators;
+//! * `me_dbflags`: persistent flags plus `MDB_VALID`;
+//! * `me_dbiseqs`: a sequence number that is bumped whenever a slot is
+//!   closed or reused.
 //!
-//! * A handle's record is *stale* (`DB_STALE`) until the transaction first
-//!   uses it; it is then re-read from the transaction's own snapshot of the
-//!   main DB (the refresh in `mdb_page_search`, mdb.c line 5757), because
-//!   another transaction may have changed the named DB since the handle was
-//!   opened. If the DB's flags changed meanwhile (dropped and recreated), use
-//!   fails with `MDB_INCOMPATIBLE`; if the DB no longer exists in this
-//!   snapshot, with `MDB_BAD_DBI`.
+//! Each transaction has its own `mt_dbs` (the `MDB_db` records of its
+//! snapshot) and `mt_dbflags` (`DB_VALID`, `DB_STALE`, …).
+//!
+//! Slot 0 is the free-page DB and slot 1 the main DB. Their records come
+//! from the meta page. Named databases live in the main DB as `F_SUBDATA`
+//! nodes.
+//!
+//! Here the environment table is a `DbiRegistry`. It has an `RwLock` and
+//! atomic sequence numbers, so handles may be opened from any thread. The
+//! view of a transaction is a vector of `TxnDb` that is filled lazily:
+//!
+//! * The record of a handle is *stale* (`DB_STALE`) until the transaction
+//!   first uses it. It is then read again from the transaction's own
+//!   snapshot of the main DB, because another transaction may have
+//!   changed the named DB since the handle was opened. This is the
+//!   refresh in `mdb_page_search` (mdb.c line 5757). If the flags of the
+//!   DB changed meanwhile, because it was dropped and recreated, the use
+//!   fails with `MDB_INCOMPATIBLE`. If the DB no longer exists in this
+//!   snapshot, it fails with `MDB_BAD_DBI`.
 //! * A handle closed with [`Environment::close_db`](crate::core::Environment::close_db)
-//!   has its sequence number bumped; transactions that cached it then get
+//!   has its sequence number bumped. Transactions that cached it then get
 //!   `MDB_BAD_DBI` (`TXN_DBI_CHANGED`).
 //!
-//! Deviation from C, documented: a handle opened inside a read transaction
-//! is published to the environment immediately and stays valid after the
-//! transaction ends, whether it commits or aborts. (C discards handles
-//! opened by an aborted read transaction; keeping them is strictly more
-//! permissive and cannot affect other processes.)
+//! There is one documented deviation from C. A handle opened inside a
+//! read transaction is published to the environment immediately. It
+//! stays valid after the transaction ends, whether it commits or aborts.
+//! C discards handles opened by an aborted read transaction. Keeping them
+//! is strictly more permissive and cannot affect other processes.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -43,8 +50,8 @@ use crate::error::{Error, MdbError, Result};
 use crate::flags::DatabaseFlags;
 use crate::format::{Db, Layout};
 
-/// A database handle (`MDB_dbi`). `Copy`, borrows nothing; validity is
-/// checked on every use.
+/// A database handle (`MDB_dbi`). It is `Copy` and borrows nothing.
+/// Validity is checked on every use.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
 pub struct Dbi(pub(crate) u32);
 
@@ -67,13 +74,13 @@ impl Dbi {
     }
 }
 
-/// `mt_dbflags` bit: the DB was written in this transaction (`DB_DIRTY`);
-/// its record goes back into the main DB at commit.
+/// `mt_dbflags` bit: the DB was written in this transaction (`DB_DIRTY`).
+/// Its record goes back into the main DB at commit.
 pub(crate) const DB_DIRTY: u8 = 0x01;
 /// `mt_dbflags` bit: the DB record is older than the transaction.
 pub(crate) const DB_STALE: u8 = 0x02;
 /// `mt_dbflags` bit: the handle was created by this write transaction
-/// (`DB_NEW`); it becomes valid for others at commit and is closed by an
+/// (`DB_NEW`). It becomes valid for others at commit and is closed by an
 /// abort.
 pub(crate) const DB_NEW: u8 = 0x04;
 /// `mt_dbflags` bit: the handle is valid (`DB_VALID`).
@@ -187,13 +194,16 @@ impl DbiRegistry {
         }
     }
 
-    /// Closes every slot still reserved for a database a write transaction
-    /// created ([`DbiSlot::valid`] unset), as [`DbiRegistry::finish_new`]
-    /// closes one at an abort. For the end of a top-level write transaction
-    /// that does not know them all: one whose nested transaction was
-    /// leaked with `mem::forget` and took the table of the databases it
-    /// created along. (There is one write transaction per environment, so
-    /// every such slot is one of its tree's.)
+    /// Closes every slot that is still reserved for a database that a
+    /// write transaction created ([`DbiSlot::valid`] unset), as
+    /// [`DbiRegistry::finish_new`] closes one at an abort.
+    ///
+    /// This is for the end of a top-level write transaction that does not
+    /// know all of these slots. That happens when one of its nested
+    /// transactions was leaked with `mem::forget` and took the table of
+    /// the databases it created along. There is one write transaction per
+    /// environment, so every such slot belongs to its tree of
+    /// transactions.
     pub(crate) fn close_unpublished(&self) {
         let mut slots = self.write();
         for (i, slot) in slots.iter_mut().enumerate().skip(CORE_DBS as usize) {
@@ -269,10 +279,11 @@ pub(crate) struct TxnDb {
     pub(crate) key_cmp: Comparator,
     /// Data comparator (`MDB_DUPSORT` only).
     pub(crate) dup_cmp: Option<Comparator>,
-    /// [`name_id`] of the database's name (0 for the core DBs): a slot may
-    /// be closed and reused for another name, and a nested transaction may
-    /// register a name again in a new slot generation; this tells whether
-    /// a view and a registration are about the same database.
+    /// [`name_id`] of the name of the database, 0 for the core DBs. It
+    /// tells whether a view and a registration are about the same
+    /// database. That is not certain otherwise: a slot may be closed and
+    /// reused for another name, and a nested transaction may register a
+    /// name again in a new generation of the slot.
     pub(crate) name_id: u64,
 }
 
@@ -285,11 +296,13 @@ impl TxnDb {
             .then(|| self.dup_cmp.unwrap_or(Comparator::Memn))
     }
 
-    /// Whether this is a live view of the slot's registration with
-    /// sequence number `seq`: valid, taken under that registration, and
-    /// its record read from the transaction's state or written in it (not
-    /// `DB_STALE`). The transaction then holds the database: its changes
-    /// are in this record, which the commit writes back.
+    /// Whether this is a live view of the registration of the slot with
+    /// sequence number `seq`. A live view is valid, was taken under that
+    /// registration, and has a record that is not `DB_STALE`: it was read
+    /// from the state of the transaction or written in it.
+    ///
+    /// The transaction then holds the database. Its changes are in this
+    /// record, which the commit writes back.
     pub(crate) fn is_live_view(&self, seq: u32) -> bool {
         self.state & (DB_VALID | DB_STALE) == DB_VALID && self.seq == seq
     }
@@ -326,9 +339,9 @@ impl TxnDb {
     };
 }
 
-/// Fills `dbs` for a transaction starting on snapshot `core_dbs`, as
-/// `mdb_txn_renew0` does: the two core records come from the meta page,
-/// every other slot will be looked at lazily.
+/// Fills `dbs` for a transaction that starts on snapshot `core_dbs`, as
+/// `mdb_txn_renew0` does. The two core records come from the meta page.
+/// Every other slot is looked at lazily.
 pub(crate) fn init_txn_dbs(registry: &DbiRegistry, dbs: &mut Vec<TxnDb>, core_dbs: &[Db; 2]) {
     dbs.clear();
     dbs.resize(registry.capacity(), TxnDb::UNKNOWN);
@@ -360,11 +373,16 @@ pub(crate) fn check_db_name(name: &[u8]) -> Result<()> {
 }
 
 /// The key of the named database `name` in the main DB, after
-/// [`check_db_name`]: the name's bytes in LMDB 0.9; in 1.0 the name with
-/// its terminating NUL, which 1.0's `mdb_dbi_open` keeps (`strlen(name) +
-/// 1` bytes, upstream commit e4cf950; [`Layout::db_name_nul`]). The
-/// registry and the transactions use this form throughout, so a 1.0 name
-/// is looked up, created, updated at commit and dropped with its NUL.
+/// [`check_db_name`].
+///
+/// In LMDB 0.9 it is the bytes of the name. In 1.0 it is the name with
+/// its terminating NUL, which 1.0's `mdb_dbi_open` keeps
+/// (`strlen(name) + 1` bytes, upstream commit e4cf950;
+/// [`Layout::db_name_nul`]).
+///
+/// The registry and the transactions use this form throughout. So a 1.0
+/// name is looked up, created, updated at commit and dropped with its
+/// NUL.
 pub(crate) fn db_name_key<'a>(layout: &Layout, name: &'a [u8]) -> Result<Cow<'a, [u8]>> {
     check_db_name(name)?;
     if !layout.db_name_nul {
@@ -386,9 +404,10 @@ pub(crate) enum NamedDb {
 
 impl TxnCore<'_> {
     /// `TXN_DBI_EXIST(txn, dbi, validity)` plus `TXN_DBI_CHANGED`: returns
-    /// this transaction's entry for `dbi`, taking a (stale) view of the
-    /// environment slot the first time. `EINVAL` if the handle is not valid,
-    /// `MDB_BAD_DBI` if it was closed or reused since.
+    /// the entry of this transaction for `dbi`. The first time, it takes a
+    /// stale view of the slot of the environment. Returns `EINVAL` if the
+    /// handle is not valid, and `MDB_BAD_DBI` if it was closed or reused
+    /// since.
     #[inline]
     pub(crate) fn dbi_entry(&self, dbi: Dbi, validity: u8) -> Result<TxnDb> {
         let i = dbi.0 as usize;
@@ -407,10 +426,12 @@ impl TxnCore<'_> {
     }
 
     /// [`Self::dbi_entry`] without copying the entry out: the same checks,
-    /// in the same order, with the same errors. For the write operations,
-    /// which read what they need of the entry afterwards
-    /// ([`Self::fresh_order`]); a copy of the whole entry, returned through
-    /// memory, was a measurable part of every put.
+    /// in the same order, with the same errors.
+    ///
+    /// This is for the write operations, which read what they need of the
+    /// entry afterwards ([`Self::fresh_order`]). A copy of the whole
+    /// entry, returned through memory, would be a measurable part of
+    /// every put.
     #[inline]
     pub(crate) fn check_dbi(&self, dbi: Dbi, validity: u8) -> Result<()> {
         let i = dbi.0 as usize;
@@ -517,10 +538,13 @@ impl TxnCore<'_> {
         Ok(entry)
     }
 
-    /// Searches the main DB for `name` and returns its `MDB_db` record if it
-    /// is a named DB. `MDB_NOTFOUND` if the main DB is empty; `Missing` if
-    /// there is no exact match; `MDB_INCOMPATIBLE` if the key holds plain
-    /// data instead of a DB record.
+    /// Searches the main DB for `name` and returns its `MDB_db` record if
+    /// it is a named DB.
+    ///
+    /// * `MDB_NOTFOUND` if the main DB is empty.
+    /// * `Missing` if there is no exact match.
+    /// * `MDB_INCOMPATIBLE` if the key holds plain data instead of a DB
+    ///   record.
     pub(crate) fn find_named_db(&self, name: &[u8]) -> Result<NamedDb> {
         let main = self.dbs.borrow()[MAIN_DBI as usize];
         let mut mc = Cursor::new(main.db, main.key_cmp, 0, self.layout);
@@ -528,10 +552,11 @@ impl TxnCore<'_> {
     }
 
     /// [`Self::find_named_db`] with `mc`, an unpositioned cursor on the
-    /// main DB, which is left where the search ends, as `mdb_cursor_set`
-    /// with `MDB_SET` leaves the cursor of `mdb_dbi_open` (mdb.c 0.9 line
-    /// 10020, 1.0 line 12356): on the record, or where `name` would be
-    /// inserted in the leaf the descent reached.
+    /// main DB. The cursor is left where the search ends, as
+    /// `mdb_cursor_set` with `MDB_SET` leaves the cursor of `mdb_dbi_open`
+    /// (mdb.c 0.9 line 10020, 1.0 line 12356). That is on the record, or
+    /// where `name` would be inserted in the leaf that the descent
+    /// reached.
     pub(crate) fn find_named_db_at<'t>(
         &'t self,
         mc: &mut Cursor<'t>,
@@ -557,7 +582,7 @@ impl TxnCore<'_> {
     }
 
     /// `mdb_dbi_open` without `MDB_CREATE`: the handle of an existing
-    /// database (`None` = the main DB).
+    /// database. `None` names the main DB.
     pub(crate) fn open_db(&self, name: Option<&[u8]>) -> Result<Dbi> {
         let Some(name) = name else {
             return Ok(Dbi::MAIN);
@@ -631,14 +656,19 @@ impl TxnCore<'_> {
         Ok(Dbi(i as u32))
     }
 
-    /// `name` is not open in the environment, but this transaction may
-    /// still have a live view of it in a slot whose handle was closed under
-    /// it (`drop_db` in a nested transaction, or `Environment::close_db`).
-    /// Opening it again must keep that view: within a write transaction the
-    /// DB record in the main DB is only written back at commit, so reading
-    /// it would lose this transaction's changes to the database (C does,
-    /// KNOWN_C_BUGS.md row 19). Registers the view's slot again and returns
-    /// its handle.
+    /// Reopens `name` when it is not open in the environment but this
+    /// transaction still has a live view of it. The view is then in a slot
+    /// whose handle was closed under the transaction, by `drop_db` in a
+    /// nested transaction or by `Environment::close_db`.
+    ///
+    /// Opening the name again must keep that view. Within a write
+    /// transaction the DB record in the main DB is only written back at
+    /// commit. Reading the record again would lose the changes of this
+    /// transaction to the database. C does lose them (KNOWN_C_BUGS.md row
+    /// 19).
+    ///
+    /// Registers the slot of the view again and returns its handle.
+    /// `None` if the transaction has no such view.
     pub(crate) fn reopen_live_view(&self, slots: &mut Vec<DbiSlot>, name: &[u8]) -> Option<Dbi> {
         let id = name_id(name);
         let mut dbs = self.dbs.borrow_mut();
@@ -667,15 +697,20 @@ impl TxnCore<'_> {
         Some(Dbi(i as u32))
     }
 
-    /// `name` is open in the environment in slot `i`. If this transaction
-    /// has a usable view of the same database from an earlier generation
-    /// of the slot (the handle was closed by `drop_db` in a nested
-    /// transaction that aborted, or registered again by one), it carries
-    /// over to the current one; C gets the same effect from the nested
-    /// transaction updating its parent's `mt_dbiseqs`. A view of a
-    /// database this transaction dropped, or of another name, is
-    /// forgotten: the handle is looked at afresh when it is used. Returns
-    /// `false` in that case.
+    /// Brings the view of this transaction in line with the registration
+    /// of `name`, which is open in the environment in slot `i`.
+    ///
+    /// The transaction may have a usable view of the same database from
+    /// an earlier generation of the slot. That happens when the handle
+    /// was closed by `drop_db` in a nested transaction that aborted, or
+    /// was registered again by a nested transaction. The view then
+    /// carries over to the current generation. C gets the same effect
+    /// from the nested transaction, which updates the `mt_dbiseqs` of its
+    /// parent.
+    ///
+    /// A view of a database that this transaction dropped, or of another
+    /// name, is forgotten. The handle is then looked at afresh when it is
+    /// used, and the function returns `false`.
     pub(crate) fn adopt_registration(&self, i: usize, name: &[u8]) -> bool {
         let seq = self.env.dbis.seq_of(i);
         let mut dbs = self.dbs.borrow_mut();
@@ -691,9 +726,9 @@ impl TxnCore<'_> {
         false
     }
 
-    /// `mdb_set_compare` / `mdb_set_dupsort` called with a transaction:
-    /// install `cmp` for the handle (environment-wide, as C's `me_dbxs`)
-    /// and use it in this transaction from now on.
+    /// `mdb_set_compare` or `mdb_set_dupsort` called with a transaction.
+    /// Installs `cmp` for the handle, which is environment-wide as C's
+    /// `me_dbxs` is, and uses it in this transaction from now on.
     pub(crate) fn set_comparator(&self, db: Dbi, cmp: Option<CmpFn>, dup: bool) -> Result<()> {
         let entry = self.dbi_entry(db, DB_USRVALID)?;
         let i = db.0 as usize;
@@ -745,11 +780,13 @@ mod tests {
         e.to_err_code()
     }
 
-    /// Names are validated as C validates keys in `mdb_dbi_open`: the
-    /// empty name fails in `mdb_cursor_set` with `MDB_BAD_VALSIZE` (open
-    /// and create); a name longer than the maximum key size is simply not
-    /// found when opening and fails the record's put with
-    /// `MDB_BAD_VALSIZE` when creating.
+    /// Names are validated as C validates keys in `mdb_dbi_open`.
+    ///
+    /// * The empty name fails in `mdb_cursor_set` with `MDB_BAD_VALSIZE`,
+    ///   on open and on create.
+    /// * A name longer than the maximum key size is simply not found on
+    ///   open. On create, the put of the record fails with
+    ///   `MDB_BAD_VALSIZE`.
     #[test]
     fn empty_and_too_long_names() {
         let dir = tempfile::tempdir().unwrap();

@@ -15,17 +15,19 @@
 //! | `MAX_PAGESIZE` | 32 KiB | 64 KiB |
 //! | named DB key | the name | the name and its NUL |
 //!
-//! The engine reads all of these from a [`Layout`], one `static` per
-//! [`Format`], that the environment picks at open and hands to every page
-//! and node view.
+//! The engine reads all of these from a [`Layout`]. There is one `static`
+//! per [`Format`]. The environment picks it at open and hands it to every
+//! page and node view.
 //!
-//! The `const`s below are the offsets of the 0.9 layout. The node header,
-//! `MDB_db` and `MDB_meta` offsets hold for both formats; the page header
-//! constants (`PAGE_HDR_SIZE`, `PAGE_PAD`, … `PAGE_PTRS`) and
-//! [`META_OFFSET_IN_PAGE`] are 0.9 only: engine code gets those from the
-//! [`Layout`] (`page_hdr`, [`Layout::flags_offset`], [`Layout::meta_offset`],
-//! …). They stay for the 0.9-only tools and tests that decode pages
-//! directly.
+//! The `const`s below are the offsets of the 0.9 layout.
+//!
+//! * The offsets of the node header, of `MDB_db` and of `MDB_meta` hold
+//!   for both formats.
+//! * The page header constants (`PAGE_HDR_SIZE`, `PAGE_PAD`, …
+//!   `PAGE_PTRS`) and [`META_OFFSET_IN_PAGE`] are 0.9 only. Engine code
+//!   gets those from the [`Layout`] (`page_hdr`,
+//!   [`Layout::flags_offset`], [`Layout::meta_offset`], …). The constants
+//!   stay for the 0.9-only tools and tests that decode pages directly.
 
 use super::lockfile::LockLayout;
 use super::page::P_DIRTY;
@@ -155,8 +157,8 @@ impl Format {
         }
     }
 
-    /// The name of the format as users write it: `"0.9"` or `"1.0"` (the
-    /// values of `RLMDB_DEFAULT_FORMAT` and of the tools' `-F`).
+    /// The name of the format as users write it: `"0.9"` or `"1.0"`. These
+    /// are the values of `RLMDB_DEFAULT_FORMAT` and of the tools' `-F`.
     pub const fn name(self) -> &'static str {
         match self {
             Format::V09 => "0.9",
@@ -189,10 +191,12 @@ pub struct OverflowRef {
     pub pages: u64,
 }
 
-/// What differs between the data-file formats, as values the page and
-/// node accessors read. One `static` per format ([`V09`], [`V10`]); pages
-/// and nodes carry a `&'static Layout`, so the format costs one pointer
-/// and a load per field instead of a type parameter on every structure.
+/// What differs between the data-file formats, as values that the page
+/// and node accessors read.
+///
+/// There is one `static` per format ([`V09`], [`V10`]). Pages and nodes
+/// carry a `&'static Layout`. The format then costs one pointer and a
+/// load per field, instead of a type parameter on every structure.
 ///
 /// The lock file follows the data format: [`Layout::lock`].
 #[derive(Debug, PartialEq, Eq)]
@@ -206,10 +210,11 @@ pub struct Layout {
     /// bytes in both formats.
     pub page_hdr: usize,
     /// `PAGEBASE`: what `mp_ptrs[]`, `mp_lower` and `mp_upper` are relative
-    /// to (0 = the page start; 1.0: the end of the header, ITS#7713).
+    /// to. 0 means the start of the page. In 1.0 it is the end of the
+    /// header (ITS#7713).
     pub ptr_base: usize,
-    /// Whether nodes store key and data padded to even lengths (1.0's
-    /// `NODEDATA` and `LEAFSIZE` use `EVEN()`).
+    /// Whether nodes store key and data padded to even lengths. 1.0's
+    /// `NODEDATA` and `LEAFSIZE` use `EVEN()`.
     pub even_nodes: bool,
     /// Size of the overflow reference of an `F_BIGDATA` node:
     /// `sizeof(pgno_t)` or `sizeof(MDB_ovpage)`.
@@ -219,18 +224,22 @@ pub struct Layout {
     /// `MAX_PAGESIZE`: the largest page size of the format.
     pub max_pagesize: usize,
     /// The smallest page size of an environment of the format that is
-    /// opened. 1.0: that of `mdb_env_set_pagesize`, which scales the
-    /// largest key with the page. 0.9 creates environments with the OS page
-    /// size only (4 KiB or more everywhere) but opens any page size, and its
-    /// largest key is the constant `MDB_MAXKEYSIZE` (511): below 2 KiB a
-    /// node with such a key no longer fits `me_nodemax` and a `P_LEAF2`
-    /// page holds a single such item, so C writes past its pages
-    /// (`KNOWN_C_BUGS.md` row 48). Smaller 0.9 pages are refused.
+    /// opened.
+    ///
+    /// For 1.0 it is the smallest size of `mdb_env_set_pagesize`, which
+    /// scales the largest key with the page.
+    ///
+    /// 0.9 creates environments with the OS page size only, which is
+    /// 4 KiB or more everywhere, but it opens any page size. Its largest
+    /// key is the constant `MDB_MAXKEYSIZE` (511). Below 2 KiB a node with
+    /// such a key no longer fits `me_nodemax`, and a `P_LEAF2` page holds
+    /// a single such item, so C writes past its pages (`KNOWN_C_BUGS.md`
+    /// row 48). Smaller 0.9 pages are refused.
     pub min_pagesize: usize,
     /// Whether the key of a named database in the main DB includes the
-    /// name's terminating NUL (1.0's `mdb_dbi_open` stores `strlen(name) +
-    /// 1` bytes, 0.9's `strlen(name)`), so 0.9 and 1.0 see different keys
-    /// for the same name.
+    /// terminating NUL of the name. 1.0's `mdb_dbi_open` stores
+    /// `strlen(name) + 1` bytes, 0.9's stores `strlen(name)`. So 0.9 and
+    /// 1.0 see different keys for the same name.
     pub db_name_nul: bool,
 }
 
@@ -327,15 +336,15 @@ impl Layout {
         self.page_hdr
     }
 
-    /// `METADATA(p)` of a meta page: where the `MDB_meta` starts (C 1.0
-    /// spells the page type `MDB_metabuf`).
+    /// `METADATA(p)` of a meta page: where the `MDB_meta` starts. C 1.0
+    /// spells the page type `MDB_metabuf`.
     #[inline(always)]
     pub const fn meta_offset(&self) -> usize {
         self.page_hdr
     }
 
     /// The stored `mp_lower` of an empty page, `PAGEHDRSZ - PAGEBASE`
-    /// (`mdb_page_new`); also what `NUMKEYS` subtracts.
+    /// (`mdb_page_new`). `NUMKEYS` subtracts the same value.
     #[inline(always)]
     pub const fn empty_lower(&self) -> usize {
         self.page_hdr - self.ptr_base
@@ -350,22 +359,28 @@ impl Layout {
     }
 
     /// Finalises the header of a dirty page as it is written to the data
-    /// file (`mdb_page_flush`): 1.0 stamps `mp_txnid` with the id of the
-    /// writing transaction (mdb.c 1.0, line 4198), which C 1.0 writers use
-    /// to tell their own pages from shared ones; 0.9 has no such field and
-    /// nothing to do. The flags are the caller's business in both formats.
-    /// A buffer shorter than the header is left alone.
+    /// file (`mdb_page_flush`).
+    ///
+    /// 1.0 stamps `mp_txnid` with the id of the writing transaction
+    /// (mdb.c 1.0, line 4198). C 1.0 writers use it to tell their own
+    /// pages from shared ones. 0.9 has no such field, so there is nothing
+    /// to do.
+    ///
+    /// The flags are the caller's business in both formats. A buffer
+    /// shorter than the header is left alone.
     #[inline(always)]
     pub fn stamp_clean_page(&self, page: &mut [u8], txnid: u64) {
         self.set_txnid(page, txnid);
     }
 
-    /// Sets `mp_txnid` of the page (or sub-page) header in `page` in formats
-    /// that have it (1.0); does nothing for 0.9 or a buffer shorter than the
-    /// header. Besides [`Layout::stamp_clean_page`], C 1.0 writes the
-    /// current txnid into the header of every sub-page it builds
-    /// (`_mdb_cursor_put`, mdb.c 1.0 line 8781), and that header is part of
-    /// the node data on disk.
+    /// Sets `mp_txnid` of the page header or sub-page header in `page`, in
+    /// formats that have the field (1.0). Does nothing for 0.9, or for a
+    /// buffer shorter than the header.
+    ///
+    /// [`Layout::stamp_clean_page`] is one user. Sub-pages are the other:
+    /// C 1.0 writes the current txnid into the header of every sub-page
+    /// it builds (`_mdb_cursor_put`, mdb.c 1.0 line 8781), and that header
+    /// is part of the node data on disk.
     #[inline(always)]
     pub fn set_txnid(&self, page: &mut [u8], txnid: u64) {
         if let Some(off) = self.txnid_offset() {
@@ -376,21 +391,26 @@ impl Layout {
     }
 
     /// Whether `mdb_rebalance` hands an emptied or collapsed root page to
-    /// `mdb_page_loose`, so the same transaction can reuse it if it was
-    /// dirty (1.0, mdb.c 1.0 lines 10385, 10413), instead of putting it on
-    /// the transaction's free list (0.9). Which pages later allocations get
-    /// depends on it.
+    /// `mdb_page_loose`. 1.0 does (mdb.c 1.0 lines 10385, 10413), so the
+    /// same transaction can reuse the page if it was dirty. 0.9 puts the
+    /// page on the free list of the transaction instead. Which pages later
+    /// allocations get depends on this.
     #[inline(always)]
     pub const fn loosens_rebalanced_root(&self) -> bool {
         matches!(self.format, Format::V10)
     }
 
     /// Whether `mdb_drop` of the main DB first deletes the named databases
-    /// recorded in it (`mdb_drop(txn, i, 1)` for each, freeing their pages),
-    /// and refuses with `MDB_DBIS_BUSY` while a named database is open (1.0,
-    /// mdb.c 1.0 `mdb_drop`), instead of only emptying the main DB, which
-    /// leaks the named databases' pages (0.9, `KNOWN_C_BUGS.md` row 21). Which
-    /// pages are free afterwards depends on it.
+    /// recorded in it.
+    ///
+    /// 1.0 does (mdb.c 1.0 `mdb_drop`): it calls `mdb_drop(txn, i, 1)` for
+    /// each, which frees their pages. It refuses with `MDB_DBIS_BUSY`
+    /// while a named database is open.
+    ///
+    /// 0.9 only empties the main DB, which leaks the pages of the named
+    /// databases (`KNOWN_C_BUGS.md` row 21).
+    ///
+    /// Which pages are free afterwards depends on this.
     #[inline(always)]
     pub const fn drops_named_dbs_with_main(&self) -> bool {
         matches!(self.format, Format::V10)
@@ -420,10 +440,10 @@ impl Layout {
         }
     }
 
-    /// The bytes the data part of a leaf node takes: the overflow
+    /// The bytes that the data part of a leaf node takes: the overflow
     /// reference for an `F_BIGDATA` node, else [`Layout::node_data_len`].
-    /// The sum with the header and key is what `mdb_node_del` and the split
-    /// point scan of `mdb_page_split` add up.
+    /// `mdb_node_del` and the split point scan of `mdb_page_split` add
+    /// this to the header and the key.
     #[inline(always)]
     pub const fn stored_data_len(&self, dsize: usize, bigdata: bool) -> usize {
         if bigdata {
@@ -447,9 +467,10 @@ impl Layout {
         NODE_SIZE + self.node_key_len(ksize) + self.node_data_len(dsize)
     }
 
-    /// `INDXSIZE(k)`: header and key of a branch node, without its pointer:
-    /// `NODESIZE + ksize` in both formats (1.0 rounds the key when the node
-    /// is added and in `mdb_branch_size`, not in this macro).
+    /// `INDXSIZE(k)`: header and key of a branch node, without its
+    /// pointer. It is `NODESIZE + ksize` in both formats. 1.0 rounds the
+    /// key when the node is added and in `mdb_branch_size`, not in this
+    /// macro.
     #[inline(always)]
     pub const fn branch_size(&self, ksize: usize) -> usize {
         NODE_SIZE + ksize
@@ -474,9 +495,9 @@ impl Layout {
         }
     }
 
-    /// Writes `r` at the start of `data` as the data part of an
-    /// `F_BIGDATA` node ([`Layout::ovpage_size`] bytes; 0.9 stores only the
-    /// page number). `None` if `data` is too short.
+    /// Writes `r` at the start of `data`, as the data part of an
+    /// `F_BIGDATA` node. That takes [`Layout::ovpage_size`] bytes. 0.9
+    /// stores only the page number. `None` if `data` is too short.
     #[inline(always)]
     pub fn write_overflow_ref(&self, data: &mut [u8], r: OverflowRef) -> Option<()> {
         let dst = data.get_mut(..self.ovpage_size)?;
@@ -491,8 +512,8 @@ impl Layout {
     // --- per-environment sizes ----------------------------------------------
 
     /// `me_pagespace`: the bytes after the header of a page of `psize`
-    /// bytes, `psize - PAGEHDRSZ` (1.0 names it; 0.9 writes it out in
-    /// `PAGEFILL`, `me_nodemax` and `me_maxfree_1pg`).
+    /// bytes, `psize - PAGEHDRSZ`. 1.0 has a name for it. 0.9 writes it
+    /// out in `PAGEFILL`, `me_nodemax` and `me_maxfree_1pg`.
     #[inline(always)]
     pub const fn page_space(&self, psize: usize) -> usize {
         psize - self.page_hdr
@@ -507,7 +528,7 @@ impl Layout {
     }
 
     /// `mdb_env_get_maxkeysize`: the largest key (and `MDB_DUPSORT` data
-    /// item). 0.9 has the compile-time `MDB_MAXKEYSIZE` 511; 1.0 computes
+    /// item). 0.9 has the compile-time `MDB_MAXKEYSIZE`, 511. 1.0 computes
     /// `me_maxkey = me_nodemax - (NODESIZE + sizeof(MDB_db))` at open
     /// (mdb.c 1.0, lines 5669-5673).
     #[inline(always)]
@@ -526,16 +547,16 @@ impl Layout {
     }
 
     /// `OVPAGES(size, psize)`: number of overflow pages needed for `size`
-    /// bytes of data, `(PAGEHDRSZ - 1 + size) / psize + 1` (the first page
-    /// also holds the header).
+    /// bytes of data, `(PAGEHDRSZ - 1 + size) / psize + 1`. The first page
+    /// also holds the header.
     #[inline(always)]
     pub const fn overflow_pages_for(&self, size: usize, psize: usize) -> usize {
         (self.page_hdr - 1 + size) / psize + 1
     }
 
-    /// The `P_DIRTY` bit, if the format keeps it in `P_SUBP` sub-pages:
+    /// The `P_DIRTY` bit, if the format keeps it in `P_SUBP` sub-pages.
     /// 0.9 sets it whenever it builds or touches a sub-page (mdb.c lines
-    /// 6961, 7001), 1.0 has no such flag.
+    /// 6961, 7001). 1.0 has no such flag.
     #[inline(always)]
     pub const fn subpage_dirty(&self) -> u16 {
         self.subpage_flags & P_DIRTY

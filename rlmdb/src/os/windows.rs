@@ -2,162 +2,221 @@
 //! locks on the lock file, named mutexes, positional I/O and syncing.
 //!
 //! This is the Windows counterpart of `unix.rs` and `shared_lock.rs`, with
-//! the same public surface, written after the `_WIN32` paths of mdb.c
-//! (LMDB 0.9.37, `tests/lmdb-c/0.9`) and, for the version 2 lock file, of
-//! LMDB 1.0 (`tests/lmdb-c/1.0/mdb.c`, "mdb10.c" below). Both 64-bit
-//! toolchains, `x86_64-pc-windows-msvc` and `x86_64-pc-windows-gnu`
-//! (MinGW), lay out C's structures alike, so one set of decisions covers
-//! both. Every Windows-specific decision is listed here.
+//! the same public surface. It is written after the `_WIN32` paths of
+//! mdb.c (LMDB 0.9.37, `tests/lmdb-c/0.9`). For the version 2 lock file it
+//! follows LMDB 1.0 (`tests/lmdb-c/1.0/mdb.c`, called "mdb10.c" below).
+//!
+//! Both 64-bit toolchains lay out C's structures alike, so one set of
+//! decisions covers both. They are `x86_64-pc-windows-msvc` and
+//! `x86_64-pc-windows-gnu` (MinGW). Every decision that is specific to
+//! Windows is listed here.
 //!
 //! # The data file map (`mdb_env_map`)
 //!
 //! [`map_data`] maps the data file as the C release of its format does on
-//! Windows; both views are read-only (`PAGE_READONLY`).
+//! Windows. Both views are read-only (`PAGE_READONLY`).
 //!
-//! * **LMDB 0.9** (mdb.c line 4110): `CreateFileMappingW` and
-//!   `MapViewOfFile(FILE_MAP_READ)` of the whole map size; the mapping
-//!   handle is closed at once (the view keeps the section alive). Windows
-//!   maps at most the length of the file, so C 0.9 sets the data file of a
-//!   writable environment to the map size before mapping it
-//!   (`SetEndOfFile`): on Windows a 0.9 data file is as long as its map, not
-//!   as its used pages. This matters for interoperation, not only for
-//!   sizes: a C 0.9 process with a read-only environment maps the file as
-//!   it is and reads pages past its view unchecked, so the file must
-//!   already have them. The environment extends a shorter file the same
-//!   way before [`DataMap::map_readonly`] maps it ([`extend_file`]), but
-//!   never shortens a longer one, and it reads the size and extends the
-//!   file holding the writer mutex: C's `SetEndOfFile` also shortens a
-//!   longer file, by a size decided from a meta page read before, and so
-//!   cuts pages another process committed since (`KNOWN_C_BUGS.md` row 57).
-//! * **LMDB 1.0** (mdb10.c line 5076): a section created with `SEC_RESERVE`
-//!   over the file as it is (`NtCreateSection`) and a view that reserves the
-//!   map size (`NtMapViewOfSection` with `MEM_RESERVE`). The file grows with
-//!   the writes ([`DataMap::map_reserved`]). Writing past the end of the
-//!   file does not make the pages readable in such a view: all sections of
-//!   a file share one segment, which covers the first MiB of the file and
-//!   past that only what was committed or extended (measured on Windows
-//!   10; an access beyond faults). C 1.0's `mdb_page_alloc` therefore
-//!   commits every page a write transaction takes from the end of the map
-//!   in its view (`VirtualAlloc(MEM_COMMIT)`, mdb10.c line 2876), which
-//!   extends the file by those pages and the shared segment, so that the
-//!   views of all processes show them before the commit that writes them
-//!   is published. rlmdb does the same ([`DataMap::commit_pages`]): a
-//!   writer that did not would leave C 1.0 processes faulting on its
-//!   pages. As a second line of defence the map keeps its section and
-//!   extends it to the file's size (`NtExtendSection`, never past it)
-//!   before it hands out a page beyond the size it last knew. C 1.0 closes
-//!   the section after mapping. (Unit tests
-//!   `reserved_map_shows_the_file_growing`,
-//!   `reserved_map_follows_the_file_past_the_first_mib` and
-//!   `committed_pages_show_in_other_views`.)
-//! * A read-only handle maps the file as it is (C maps with size 0, "whatever
-//!   exists", for `MDB_RDONLY`); Windows refuses a reserved view of a
-//!   read-only section. Pages added later are refused by [`DataMap::slice`]
-//!   (an error, not a fault), and when a snapshot needs them the
-//!   environment maps the file again (`Environment::renew_short_map`,
-//!   which on Unix never applies: there the map is always the map size).
-//! * A 0.9 file is only ever grown (see the first item). C 0.9 also
-//!   shrinks it when the map size shrinks, which fails
-//!   (`ERROR_USER_MAPPED_FILE`) while another process, or here a read
-//!   transaction of this one holding an older map, still maps more; when
-//!   none does, it can cut pages committed past its size since it read its
-//!   meta page (`KNOWN_C_BUGS.md` row 57).
-//! * `MDB_NORDAHEAD` has no effect (C ignores it on Windows too).
+//! ## LMDB 0.9 (mdb.c line 4110)
+//!
+//! The file is mapped with `CreateFileMappingW` and
+//! `MapViewOfFile(FILE_MAP_READ)` of the whole map size. The mapping
+//! handle is closed at once, because the view keeps the section alive.
+//!
+//! Windows maps at most the length of the file. So C 0.9 sets the data
+//! file of a writable environment to the map size before it maps it
+//! (`SetEndOfFile`). On Windows a 0.9 data file is therefore as long as
+//! its map, not as its used pages.
+//!
+//! This matters for interoperation, not only for sizes. A C 0.9 process
+//! with a read-only environment maps the file as it is, and reads pages
+//! past its view unchecked. So the file must already have them.
+//!
+//! The environment extends a shorter file the same way before
+//! [`DataMap::map_readonly`] maps it ([`extend_file`]). It differs from C
+//! in two ways:
+//!
+//! * It never shortens a longer file.
+//! * It reads the size and extends the file while it holds the writer
+//!   mutex.
+//!
+//! C's `SetEndOfFile` also shortens a longer file, by a size decided from
+//! a meta page that was read before. So it cuts pages that another
+//! process committed since (`KNOWN_C_BUGS.md` row 57).
+//!
+//! ## LMDB 1.0 (mdb10.c line 5076)
+//!
+//! The file is mapped with a section created with `SEC_RESERVE` over the
+//! file as it is (`NtCreateSection`), and a view that reserves the map
+//! size (`NtMapViewOfSection` with `MEM_RESERVE`). The file grows with the
+//! writes ([`DataMap::map_reserved`]).
+//!
+//! Writing past the end of the file does not make the pages readable in
+//! such a view. All sections of a file share one segment. The segment
+//! covers the first MiB of the file, and past that only what was committed
+//! or extended. An access beyond it faults. This was measured on Windows
+//! 10.
+//!
+//! C 1.0's `mdb_page_alloc` therefore commits, in its view, every page
+//! that a write transaction takes from the end of the map
+//! (`VirtualAlloc(MEM_COMMIT)`, mdb10.c line 2876). That extends the file
+//! by those pages, and the shared segment with it. So the views of all
+//! processes show the pages before the commit that writes them is
+//! published.
+//!
+//! rlmdb does the same ([`DataMap::commit_pages`]). A writer that did not
+//! would leave C 1.0 processes faulting on its pages.
+//!
+//! As a second line of defence the map keeps its section. It extends the
+//! section to the size of the file (`NtExtendSection`, never past it)
+//! before it hands out a page beyond the size it last knew. C 1.0 closes
+//! the section after mapping.
+//!
+//! The unit tests for this are `reserved_map_shows_the_file_growing`,
+//! `reserved_map_follows_the_file_past_the_first_mib` and
+//! `committed_pages_show_in_other_views`.
+//!
+//! ## Read-only handles
+//!
+//! A read-only handle maps the file as it is. C maps with size 0,
+//! "whatever exists", for `MDB_RDONLY`. Windows refuses a reserved view of
+//! a read-only section.
+//!
+//! Pages added later are refused by [`DataMap::slice`], with an error and
+//! not a fault. When a snapshot needs them, the environment maps the file
+//! again (`Environment::renew_short_map`). On Unix that never applies,
+//! because the map is always the map size there.
+//!
+//! ## Shrinking
+//!
+//! A 0.9 file is only ever grown, see "LMDB 0.9" above. C 0.9 also shrinks
+//! it when the map size shrinks. That fails with `ERROR_USER_MAPPED_FILE`
+//! while someone still maps more: another process, or here a read
+//! transaction of this process that holds an older map. When nobody does,
+//! the shrink can cut pages that were committed past its size since C
+//! read its meta page (`KNOWN_C_BUGS.md` row 57).
+//!
+//! ## Read-ahead
+//!
+//! `MDB_NORDAHEAD` has no effect. C ignores it on Windows too.
 //!
 //! # The lock file
 //!
-//! * Mapped read/write with `CreateFileMappingW(PAGE_READWRITE)` over the
-//!   whole file and `MapViewOfFile(FILE_MAP_WRITE)` (mdb.c line 4937).
-//! * Exclusive and shared use is a lock on byte 0, as on Unix, with
-//!   `LockFileEx`. Windows locks belong to a *handle*, not to the process,
-//!   and are mandatory for `ReadFile`/`WriteFile` through other handles
-//!   (not for mapped views, which is all LMDB uses). `mdb_env_excl_lock`:
-//!   an exclusive lock without waiting (`LockFile`), else a shared one,
-//!   waiting. `mdb_env_share_locks`: a shared lock through the same handle,
-//!   which may overlap our own exclusive one, then `UnlockFile`, which
-//!   removes the exclusive lock first ([`downgrade_lock`]). Before the lock
-//!   file is closed its lock is released explicitly ([`unlock_lock_file`]):
-//!   "Windows would have unlocked it after closing anyway, but not
-//!   necessarily at once" (`mdb_env_close0`).
-//! * Readers take no pid locks (`MDB_PIDLOCK` is 0, so version 1's
-//!   `mti_format` is `0x1`). `mdb_reader_pid(Pidcheck)` asks whether the
-//!   process exists ([`pid_alive`]): a pid is dead when `OpenProcess` fails
-//!   with `ERROR_INVALID_PARAMETER` or when the process has exited. C opens
-//!   the process with `PROCESS_QUERY_LIMITED_INFORMATION` alone, so its
-//!   `WaitForSingleObject` always fails and a process that exited while
-//!   someone still holds a handle to it counts as alive; this opens it with
-//!   `SYNCHRONIZE` too (`KNOWN_C_BUGS.md` row 42).
-//! * The reader slot's `mr_tid` is a `DWORD` (`GetCurrentThreadId`) at
-//!   offset 12, `mr_pid` the `int` from `GetCurrentProcessId`
-//!   (`format::lockfile::READER_TID`).
+//! **Mapping.** The lock file is mapped read/write, with
+//! `CreateFileMappingW(PAGE_READWRITE)` over the whole file and
+//! `MapViewOfFile(FILE_MAP_WRITE)` (mdb.c line 4937).
+//!
+//! **Exclusive and shared use.** This is a lock on byte 0, as on Unix,
+//! taken with `LockFileEx`. Windows locks belong to a *handle*, not to the
+//! process. They are mandatory for `ReadFile` and `WriteFile` through
+//! other handles. They are not for mapped views, which is all that LMDB
+//! uses.
+//!
+//! * `mdb_env_excl_lock` takes an exclusive lock without waiting
+//!   (`LockFile`). If that fails it takes a shared one, waiting.
+//! * `mdb_env_share_locks` takes a shared lock through the same handle,
+//!   which may overlap our own exclusive one. Then it calls `UnlockFile`,
+//!   which removes the exclusive lock first ([`downgrade_lock`]).
+//! * Before the lock file is closed, its lock is released explicitly
+//!   ([`unlock_lock_file`]). In the words of `mdb_env_close0`: "Windows
+//!   would have unlocked it after closing anyway, but not necessarily at
+//!   once".
+//!
+//! **Reader liveness.** Readers take no pid locks. `MDB_PIDLOCK` is 0, so
+//! the `mti_format` of version 1 is `0x1`. `mdb_reader_pid(Pidcheck)` asks
+//! whether the process exists ([`pid_alive`]). A pid is dead when
+//! `OpenProcess` fails with `ERROR_INVALID_PARAMETER`, or when the process
+//! has exited.
+//!
+//! C opens the process with `PROCESS_QUERY_LIMITED_INFORMATION` alone. So
+//! its `WaitForSingleObject` always fails, and a process that exited while
+//! someone still holds a handle to it counts as alive. This module opens
+//! it with `SYNCHRONIZE` too (`KNOWN_C_BUGS.md` row 42).
+//!
+//! **Reader slots.** The `mr_tid` of a reader slot is a `DWORD`
+//! (`GetCurrentThreadId`) at offset 12. Its `mr_pid` is the `int` from
+//! `GetCurrentProcessId` (`format::lockfile::READER_TID`).
 //!
 //! # The two shared locks (`mdb_env_setup_locks`, mdb.c line 4955)
 //!
-//! * Named kernel mutexes, created by the exclusive opener with
-//!   `CreateMutexA` and a NULL DACL (C's `mdb_all_sa`: any account may open
-//!   them), opened by everyone else with `OpenMutexA(SYNCHRONIZE)`.
-//! * Their names come from the identity of the lock file,
-//!   `struct { DWORD volume; DWORD nhigh; DWORD nlow; }` from
-//!   `GetFileInformationByHandle` (12 bytes, no padding, so unlike macOS's
-//!   C 0.9 names they are reproducible). Version 1: `"Global\MDBr"` and
-//!   `"Global\MDBw"` followed by `mdb_hash_enc` of it, where `mdb_pack85`
-//!   takes an `unsigned long`, which is 32 bits on Windows, so each half of
-//!   the 64-bit hash gives five digits of its own 32 bits; the names are
-//!   stored in the lock file (`mti_rmname`, `mti_wmname`) and read by the
-//!   other openers. Version 2: the 64-bit hash is stored (`mti_mutexid`),
-//!   and every opener names the mutexes `"Global\MDB"`, `'r'` or `'w'`,
-//!   then up to ten base-85 digits of the stored hash (`MUTEXNAME`).
-//! * A mutex whose owner died is *abandoned*: the next `WaitForSingleObject`
-//!   returns `WAIT_ABANDONED` and owns it (`MDB_OWNERDEAD`). That is
-//!   [`LockStatus::OwnerDied`], so the engine repairs state as after a dead
-//!   owner of a robust pthread mutex; marking it consistent is a no-op
-//!   (`mdb_mutex_consistent` is 0 on Windows).
-//! * Windows mutexes belong to the locking *thread* and are recursive. The
-//!   engine locks each on one thread and unlocks it there (a write
-//!   transaction is `!Send`), and never twice on a thread: a second write
-//!   transaction of the process waits for the environment's in-process
-//!   writer state first.
-//! * The kernel destroys a named mutex with its last handle, so there is
-//!   nothing to unlink when an environment closes.
+//! **Kind.** They are named kernel mutexes. The exclusive opener creates
+//! them with `CreateMutexA` and a NULL DACL. That is C's `mdb_all_sa`: any
+//! account may open them. Everyone else opens them with
+//! `OpenMutexA(SYNCHRONIZE)`.
+//!
+//! **Names.** The names come from the identity of the lock file. That is
+//! `struct { DWORD volume; DWORD nhigh; DWORD nlow; }` from
+//! `GetFileInformationByHandle`. It has 12 bytes and no padding. So,
+//! unlike the names of C 0.9 on macOS, they are reproducible.
+//!
+//! * Version 1: `"Global\MDBr"` and `"Global\MDBw"`, followed by
+//!   `mdb_hash_enc` of the identity. `mdb_pack85` takes an
+//!   `unsigned long`, which is 32 bits on Windows. So each half of the
+//!   64-bit hash gives five digits of its own 32 bits. The names are
+//!   stored in the lock file (`mti_rmname`, `mti_wmname`), and the other
+//!   openers read them.
+//! * Version 2: the 64-bit hash is stored (`mti_mutexid`). Every opener
+//!   names the mutexes `"Global\MDB"`, then `'r'` or `'w'`, then up to ten
+//!   base-85 digits of the stored hash (`MUTEXNAME`).
+//!
+//! **A dead owner.** A mutex whose owner died is *abandoned*. The next
+//! `WaitForSingleObject` returns `WAIT_ABANDONED` and owns the mutex
+//! (`MDB_OWNERDEAD`). That is [`LockStatus::OwnerDied`]. So the engine
+//! repairs the state as after a dead owner of a robust pthread mutex.
+//! Marking the mutex consistent is a no-op (`mdb_mutex_consistent` is 0 on
+//! Windows).
+//!
+//! **Threads.** Windows mutexes belong to the locking *thread* and are
+//! recursive. The engine locks each on one thread and unlocks it there,
+//! because a write transaction is `!Send`. It never locks one twice on a
+//! thread: a second write transaction of the process waits for the
+//! in-process writer state of the environment first.
+//!
+//! **Removal.** The kernel destroys a named mutex with its last handle. So
+//! there is nothing to unlink when an environment closes.
 //!
 //! # Files and I/O
 //!
-//! * Environment files are opened with `FILE_SHARE_READ | FILE_SHARE_WRITE`
-//!   and no `FILE_SHARE_DELETE`, as `mdb_fopen` does: the files of an open
-//!   environment cannot be deleted or renamed. The Unix permission `mode`
-//!   is ignored, as in C.
-//! * The meta pages are written through a second handle opened with
-//!   `FILE_FLAG_WRITE_THROUGH` (C's `MDB_O_META`, where Unix uses
-//!   `O_DSYNC`).
-//! * A copy target (`mdb_env_copy2`) is created with `CREATE_NEW`, no
-//!   sharing and `FILE_FLAG_WRITE_THROUGH` (`MDB_O_COPY`), and with
-//!   `FILE_FLAG_NO_BUFFERING` when the page size is at least the OS page
-//!   size, the condition under which Unix asks for `O_DIRECT`. C 0.9 always
-//!   asks for it, which LMDB 1.0's pages below the sector size would break.
-//! * `pread`/`pwrite` are `ReadFile`/`WriteFile` with an offset in an
-//!   `OVERLAPPED` (`FileExt::seek_read`/`seek_write`; they also move the
-//!   handle's file pointer, which nothing here relies on). `pwritev` writes
-//!   its buffers one after the other: C's `mdb_page_flush` writes page by
-//!   page on Windows too. `fdatasync` and `fsync` are `FlushFileBuffers`.
-//! * A read-only file system is `ERROR_WRITE_PROTECT` (C's
-//!   `MDB_ERRCODE_ROFS`).
-//! * The file identity (the registry's "device and inode") is the volume
-//!   serial number and the 64-bit file index.
-//! * `os_page_size` is `GetSystemInfo`'s `dwPageSize` (4 KiB on x86-64), the
-//!   default page size of new environments, as `GET_PAGESIZE`.
-//! * `strerror` follows `mdb_strerror` on Windows: the C runtime's
-//!   `strerror` for the `errno` values LMDB itself returns (`ENOENT`, `EIO`,
-//!   `ENOMEM`, `EACCES`, `EBUSY`, `EINVAL`, `ENOSPC`), `FormatMessageA`'s
-//!   system text (with its trailing `"\r\n"`) for every other code, which
-//!   on Windows is a `GetLastError` value.
+//! * **Opening.** Environment files are opened with
+//!   `FILE_SHARE_READ | FILE_SHARE_WRITE` and no `FILE_SHARE_DELETE`, as
+//!   `mdb_fopen` does. So the files of an open environment cannot be
+//!   deleted or renamed. The Unix permission `mode` is ignored, as in C.
+//! * **Meta pages.** They are written through a second handle opened with
+//!   `FILE_FLAG_WRITE_THROUGH`. That is C's `MDB_O_META`, where Unix uses
+//!   `O_DSYNC`.
+//! * **Copy targets.** The target of `mdb_env_copy2` is created with
+//!   `CREATE_NEW`, no sharing and `FILE_FLAG_WRITE_THROUGH`
+//!   (`MDB_O_COPY`). It also gets `FILE_FLAG_NO_BUFFERING` when the page
+//!   size is at least the OS page size. That is the condition under which
+//!   Unix asks for `O_DIRECT`. C 0.9 always asks for it, which the pages
+//!   of LMDB 1.0 below the sector size would break.
+//! * **Positional I/O.** `pread` and `pwrite` are `ReadFile` and
+//!   `WriteFile` with an offset in an `OVERLAPPED` (`FileExt::seek_read`,
+//!   `FileExt::seek_write`). They also move the file pointer of the
+//!   handle, which nothing here relies on. `pwritev` writes its buffers
+//!   one after the other. C's `mdb_page_flush` writes page by page on
+//!   Windows too. `fdatasync` and `fsync` are `FlushFileBuffers`.
+//! * **Read-only file systems.** A read-only file system is
+//!   `ERROR_WRITE_PROTECT` (C's `MDB_ERRCODE_ROFS`).
+//! * **File identity.** What the registry calls "device and inode" is the
+//!   volume serial number and the 64-bit file index.
+//! * **Page size.** `os_page_size` is the `dwPageSize` of `GetSystemInfo`,
+//!   4 KiB on x86-64. It is the default page size of new environments, as
+//!   `GET_PAGESIZE`.
+//! * **Error texts.** `strerror` follows `mdb_strerror` on Windows. For
+//!   the `errno` values that LMDB itself returns it gives the `strerror`
+//!   of the C runtime. Those are `ENOENT`, `EIO`, `ENOMEM`, `EACCES`,
+//!   `EBUSY`, `EINVAL` and `ENOSPC`. For every other code it gives the
+//!   system text of `FormatMessageA`, with its trailing `"\r\n"`. Such a
+//!   code is a `GetLastError` value on Windows.
 //!
 //! # Not ported
 //!
-//! C's thread-local reader slots and their TLS callback (`mdb_tls_callback`)
-//! do not exist here: rlmdb always has `MDB_NOTLS` semantics.
+//! C's thread-local reader slots and their TLS callback
+//! (`mdb_tls_callback`) do not exist here. rlmdb always has `MDB_NOTLS`
+//! semantics.
 //!
 //! The atomic and volatile accessors of [`DataMap`] and [`LockMap`] repeat
-//! those of `unix.rs`; only how the maps are made and released differs.
+//! those of `unix.rs`. Only how the maps are made and released differs.
 
 use std::ffi::{CStr, CString};
 use std::fs::{File, OpenOptions};
@@ -196,8 +255,9 @@ use windows_sys::Win32::System::Memory::{
     VirtualAlloc, MEM_COMMIT, MEM_RESERVE, SECTION_EXTEND_SIZE, SECTION_MAP_READ, SEC_RESERVE,
 };
 
-// `NtExtendSection` (ntdll), which windows-sys does not declare: grows a
-// section to `new_size` (in: the size wanted; out: the size it has).
+// `NtExtendSection` (ntdll), which windows-sys does not declare. It grows a
+// section to `new_size`. On input that is the size wanted. On output it is
+// the size that the section has.
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
     fn NtExtendSection(section: HANDLE, new_size: *mut i64) -> i32;
@@ -217,7 +277,7 @@ use crate::format::lockfile::{LockLayout, LockObjects};
 /// The OS memory page size (`GetSystemInfo().dwPageSize`, 4096 on x86-64).
 pub fn os_page_size() -> usize {
     let mut si = SYSTEM_INFO::default();
-    // SAFETY: GetSystemInfo only fills the struct we pass; it cannot fail.
+    // SAFETY: GetSystemInfo only fills the struct we pass. It cannot fail.
     unsafe { GetSystemInfo(&mut si) };
     if si.dwPageSize > 0 {
         si.dwPageSize as usize
@@ -231,16 +291,17 @@ pub fn getpid() -> i32 {
     std::process::id() as i32
 }
 
-/// The calling thread's id (`GetCurrentThreadId()`), as stored in the
-/// `DWORD` `mr_tid` (only used for diagnostics such as `mdb_reader_list`).
+/// The id of the calling thread (`GetCurrentThreadId()`), as stored in the
+/// `DWORD` `mr_tid`. It is only used for diagnostics such as
+/// `mdb_reader_list`.
 pub fn thread_id() -> u64 {
     // SAFETY: GetCurrentThreadId has no preconditions and always succeeds.
     u64::from(unsafe { GetCurrentThreadId() })
 }
 
-/// `mdb_strerror` of C on Windows for a code that is not an LMDB error: the
-/// C runtime's text for the `errno` values LMDB uses, the system's message
-/// for everything else.
+/// `mdb_strerror` of C on Windows for a code that is not an LMDB error. It
+/// gives the text of the C runtime for the `errno` values that LMDB uses,
+/// and the message of the system for everything else.
 pub fn strerror(code: i32) -> String {
     match code {
         libc::ENOENT
@@ -256,9 +317,10 @@ pub fn strerror(code: i32) -> String {
 
 /// The C runtime's `strerror(code)`.
 fn crt_strerror(code: i32) -> String {
-    // SAFETY: the C runtime's strerror returns a NUL-terminated string in a
-    // buffer of the calling thread (or a static table), valid until its
-    // next call on this thread; it is copied at once.
+    // SAFETY: the strerror of the C runtime returns a NUL-terminated string.
+    // The string is in a buffer of the calling thread or in a static table.
+    // It is valid until the next call on this thread, and it is copied at
+    // once.
     let p = unsafe { libc::strerror(code) };
     if p.is_null() {
         return format!("Unknown error: {code}");
@@ -269,11 +331,11 @@ fn crt_strerror(code: i32) -> String {
 }
 
 /// `FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS)`
-/// into a 1024-byte buffer, as `mdb_strerror` does; empty if there is no
-/// message.
+/// into a 1024-byte buffer, as `mdb_strerror` does. The result is empty if
+/// there is no message.
 fn format_message(code: u32) -> String {
     let mut buf = [0u8; 1024];
-    // SAFETY: buf is writable for its stated length; with FROM_SYSTEM and
+    // SAFETY: buf is writable for its stated length. With FROM_SYSTEM and
     // IGNORE_INSERTS the function reads neither a source nor arguments.
     let n = unsafe {
         FormatMessageA(
@@ -319,13 +381,13 @@ fn overlapped_at(offset: u64) -> OVERLAPPED {
     ov
 }
 
-/// Locks the byte at `offset` with `LockFileEx`, waiting for it if `wait`
-/// (else failing with `ERROR_LOCK_VIOLATION` if another handle holds a
-/// conflicting lock).
+/// Locks the byte at `offset` with `LockFileEx`. It waits for the lock if
+/// `wait` is set. Otherwise it fails with `ERROR_LOCK_VIOLATION` if
+/// another handle holds a conflicting lock.
 ///
-/// Windows locks belong to the handle: another handle of the same file in
+/// Windows locks belong to the handle. Another handle of the same file in
 /// this process conflicts like another process would. A handle may add a
-/// shared lock to its own exclusive one, not the reverse.
+/// shared lock to its own exclusive one, but not the reverse.
 pub fn lock_byte(file: &File, offset: u64, kind: LockKind, wait: bool) -> io::Result<()> {
     let mut flags = 0;
     if kind == LockKind::Exclusive {
@@ -335,9 +397,9 @@ pub fn lock_byte(file: &File, offset: u64, kind: LockKind, wait: bool) -> io::Re
         flags |= LOCKFILE_FAIL_IMMEDIATELY;
     }
     let mut ov = overlapped_at(offset);
-    // SAFETY: the handle is valid for the lifetime of `file`; `ov` lives
-    // across the call. The handle is synchronous (not opened with
-    // FILE_FLAG_OVERLAPPED), so LockFileEx returns only once it is done.
+    // SAFETY: the handle is valid for the lifetime of `file`. `ov` lives
+    // across the call. The handle is synchronous, that is, not opened with
+    // FILE_FLAG_OVERLAPPED. So LockFileEx returns only once it is done.
     if unsafe { LockFileEx(handle(file), flags, 0, 1, 0, &mut ov) } != 0 {
         Ok(())
     } else {
@@ -346,7 +408,7 @@ pub fn lock_byte(file: &File, offset: u64, kind: LockKind, wait: bool) -> io::Re
 }
 
 /// `UnlockFile` of the byte at `offset`: removes one lock of this handle
-/// there, the exclusive one first if it holds both.
+/// there. If the handle holds both kinds, the exclusive one goes first.
 fn unlock_byte(file: &File, offset: u64) -> io::Result<()> {
     // SAFETY: the handle is valid for the lifetime of `file`.
     let ok = unsafe { UnlockFile(handle(file), offset as u32, (offset >> 32) as u32, 1, 0) };
@@ -358,18 +420,18 @@ fn unlock_byte(file: &File, offset: u64) -> io::Result<()> {
 }
 
 /// `mdb_env_share_locks`: turns our exclusive lock on byte 0 of the lock
-/// file into a shared one. First a shared lock, which may overlap our own
-/// exclusive lock; the unlock then removes the exclusive one (C ignores
-/// its result too).
+/// file into a shared one. It first takes a shared lock, which may overlap
+/// our own exclusive lock. The unlock then removes the exclusive one. C
+/// ignores the result of the unlock too.
 pub fn downgrade_lock(file: &File) -> io::Result<()> {
     lock_byte(file, 0, LockKind::Shared, true)?;
     let _ = unlock_byte(file, 0);
     Ok(())
 }
 
-/// Releases our lock on byte 0 of the lock file before it is closed, as
-/// `mdb_env_close0` does: Windows would release it with the handle, "but
-/// not necessarily at once".
+/// Releases our lock on byte 0 of the lock file before the file is closed,
+/// as `mdb_env_close0` does. Windows would release it with the handle,
+/// "but not necessarily at once".
 pub fn unlock_lock_file(file: &File) {
     let _ = unlock_byte(file, 0);
 }
@@ -379,11 +441,13 @@ pub fn set_pid_lock(_file: &File, _pid: i32) -> io::Result<()> {
     Ok(())
 }
 
-/// `mdb_reader_pid(Pidcheck)`: `false` only if process `pid` is certainly
-/// gone: `OpenProcess` says there is no such process
-/// (`ERROR_INVALID_PARAMETER`), or the process has exited. Any other
-/// failure (access denied, …) counts as alive. See the module
-/// documentation for the `SYNCHRONIZE` right C does not ask for.
+/// `mdb_reader_pid(Pidcheck)`: returns `false` only if process `pid` is
+/// certainly gone. That is the case when `OpenProcess` says that there is
+/// no such process (`ERROR_INVALID_PARAMETER`), or when the process has
+/// exited. Any other failure, such as access denied, counts as alive.
+///
+/// See the module documentation for the `SYNCHRONIZE` right that C does
+/// not ask for.
 pub fn pid_alive(_file: &File, pid: i32) -> bool {
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
     // SAFETY: OpenProcess has no memory preconditions.
@@ -392,8 +456,8 @@ pub fn pid_alive(_file: &File, pid: i32) -> bool {
         // SAFETY: GetLastError has no preconditions.
         return unsafe { GetLastError() } != ERROR_INVALID_PARAMETER;
     }
-    // SAFETY: h is a process handle we own, with SYNCHRONIZE access; it is
-    // closed exactly once.
+    // SAFETY: h is a process handle that we own, with SYNCHRONIZE access.
+    // It is closed exactly once.
     let rc = unsafe {
         let rc = WaitForSingleObject(h, 0);
         CloseHandle(h);
@@ -409,9 +473,9 @@ pub fn pid_alive(_file: &File, pid: i32) -> bool {
 /// The handle type `copy_to_fd` takes (`mdb_filehandle_t` is a `HANDLE`).
 pub type BorrowedFile<'a> = std::os::windows::io::BorrowedHandle<'a>;
 
-/// `mdb_fopen`'s sharing for the files of an environment (data file and
-/// lock file): `FILE_SHARE_READ | FILE_SHARE_WRITE`. `mode`, the Unix
-/// permissions, is ignored as in C.
+/// The sharing of `mdb_fopen` for the files of an environment, which are
+/// the data file and the lock file: `FILE_SHARE_READ | FILE_SHARE_WRITE`.
+/// `mode`, the Unix permissions, is ignored as in C.
 pub fn env_file_options(opts: &mut OpenOptions, _mode: u32) -> &mut OpenOptions {
     opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
 }
@@ -424,10 +488,12 @@ pub fn sync_write_options(opts: &mut OpenOptions) -> &mut OpenOptions {
 }
 
 /// `MDB_O_COPY`: creates the target of `mdb_env_copy2`, which must not
-/// exist, unshared and written through; `nocache` also bypasses the cache
-/// (`FILE_FLAG_NO_BUFFERING`: every write must then be a multiple of the
-/// sector size from a sector-aligned buffer, which page-aligned buffers of
-/// whole pages of at least the OS page size are).
+/// exist. The file is unshared and written through.
+///
+/// `nocache` also bypasses the cache (`FILE_FLAG_NO_BUFFERING`). Every
+/// write must then be a multiple of the sector size, from a sector-aligned
+/// buffer. Page-aligned buffers of whole pages of at least the OS page
+/// size are that.
 pub fn open_copy_target(path: &Path, nocache: bool) -> io::Result<File> {
     let mut flags = FILE_FLAG_WRITE_THROUGH;
     if nocache {
@@ -441,11 +507,13 @@ pub fn open_copy_target(path: &Path, nocache: bool) -> io::Result<File> {
         .open(path)
 }
 
-/// `true` if `e`, from opening `path`, says the file does not exist, as
-/// Unix's `ENOENT` does: `ERROR_FILE_NOT_FOUND`, or `ERROR_PATH_NOT_FOUND`
-/// for a directory that does not exist. Windows says the latter also when a
-/// file stands where a directory should be, which Unix reports as
-/// `ENOTDIR`, an error: that is not "missing".
+/// `true` if `e`, from opening `path`, says that the file does not exist,
+/// as Unix's `ENOENT` does. That is `ERROR_FILE_NOT_FOUND`, or
+/// `ERROR_PATH_NOT_FOUND` for a directory that does not exist.
+///
+/// Windows says `ERROR_PATH_NOT_FOUND` also when a file stands where a
+/// directory should be. Unix reports that as `ENOTDIR`, an error, so it is
+/// not "missing".
 pub fn is_missing(e: &io::Error, path: &Path) -> bool {
     match e.raw_os_error() {
         Some(2) => true,
@@ -461,7 +529,8 @@ pub fn is_read_only_fs(e: &io::Error) -> bool {
 
 fn file_information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: valid handle; info is a writable struct of the right type.
+    // SAFETY: the handle is valid. info is a writable struct of the right
+    // type.
     if unsafe { GetFileInformationByHandle(handle(file), &mut info) } != 0 {
         Ok(info)
     } else {
@@ -469,8 +538,8 @@ fn file_information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     }
 }
 
-/// The identity of an open file, the registry's "device and inode": the
-/// volume serial number and the 64-bit file index.
+/// The identity of an open file, which the registry calls "device and
+/// inode". It is the volume serial number and the 64-bit file index.
 pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
     let info = file_information(file)?;
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
@@ -481,8 +550,8 @@ pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
 // Positional I/O and syncing
 // ---------------------------------------------------------------------------
 
-/// `pread` the whole of `buf` at `offset`, returning how many bytes were
-/// read (fewer only at end of file).
+/// `pread` of the whole of `buf` at `offset`. Returns how many bytes were
+/// read, which is fewer only at the end of the file.
 pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     let mut done = 0;
     while done < buf.len() {
@@ -510,8 +579,8 @@ pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// `pwritev`: write `bufs` back to back starting at `offset`. Windows has
-/// gather writes only for unbuffered handles, so each buffer is one write,
+/// `pwritev`: writes `bufs` back to back starting at `offset`. Windows has
+/// gather writes only for unbuffered handles. So each buffer is one write,
 /// as in C's `mdb_page_flush` on Windows. Returns the number of bytes
 /// written.
 #[allow(dead_code)] // used by the write path (stage 2)
@@ -537,11 +606,12 @@ pub fn fsync(file: &File) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Closes `file`, reporting an error from `CloseHandle` (which `File`'s
-/// `Drop` ignores; `mdb_env_copy2` reports it).
+/// Closes `file` and reports an error from `CloseHandle`. The `Drop` of
+/// `File` ignores such an error, and `mdb_env_copy2` reports it.
 pub fn close(file: File) -> io::Result<()> {
     let h = file.into_raw_handle();
-    // SAFETY: we own the handle (taken from the File) and close it once.
+    // SAFETY: we own the handle, which was taken from the File, and close
+    // it once.
     if unsafe { CloseHandle(h) } != 0 {
         Ok(())
     } else {
@@ -567,8 +637,9 @@ pub fn file_size(file: &File) -> io::Result<u64> {
 /// view access `access`. The file must be at least `len` bytes long.
 fn map_view(file: &File, len: usize, protect: u32, access: u32) -> io::Result<*mut u8> {
     let size = len as u64;
-    // SAFETY: a valid file handle; no security attributes, no name. The
-    // section is as long as `len`, which the caller checked the file has.
+    // SAFETY: a valid file handle, no security attributes, no name. The
+    // section is as long as `len`. The caller checked that the file has
+    // that length.
     let mapping = unsafe {
         CreateFileMappingW(
             handle(file),
@@ -582,7 +653,7 @@ fn map_view(file: &File, len: usize, protect: u32, access: u32) -> io::Result<*m
     if mapping.is_null() {
         return Err(last_error());
     }
-    // SAFETY: `mapping` is the section just created; the view keeps it
+    // SAFETY: `mapping` is the section just created. The view keeps it
     // alive after we close our handle to it, as C does.
     let view = unsafe { MapViewOfFile(mapping, access, 0, 0, len) };
     let err = last_error();
@@ -595,8 +666,9 @@ fn map_view(file: &File, len: usize, protect: u32, access: u32) -> io::Result<*m
 }
 
 fn unmap_view(ptr: *mut u8) {
-    // SAFETY: ptr is the base of a view created by map_view that has not
-    // been unmapped; the caller guarantees nothing borrows it any more.
+    // SAFETY: ptr is the base of a view that map_view created and that has
+    // not been unmapped. The caller guarantees that nothing borrows it any
+    // more.
     unsafe {
         UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
             Value: ptr as *mut core::ffi::c_void,
@@ -606,43 +678,50 @@ fn unmap_view(ptr: *mut u8) {
 
 /// A read-only map of the data file (`me_map`).
 ///
-/// Why handing out `&[u8]` into this map is sound is the same as for the
-/// Unix map (see the documentation of `DataMap` in `unix.rs`): LMDB's MVCC
-/// invariant keeps the pages of a pinned snapshot unchanged, the meta
-/// pages are only read with volatile copies, and every access is checked
-/// against the map and the file size. A page past the end of the file
-/// would raise an access violation here instead of `SIGBUS`.
+/// Handing out `&[u8]` into this map is sound for the same reasons as for
+/// the Unix map, see the documentation of `DataMap` in `unix.rs`:
 ///
-/// The map is as long as the map size where the file handle is writable
-/// (for 0.9 the file is extended to it first, as C 0.9 does; for 1.0 the
-/// view reserves it and the file grows into it), else as long as the file
-/// (see the module documentation).
+/// * LMDB's MVCC invariant keeps the pages of a pinned snapshot unchanged.
+/// * The meta pages are only read with volatile copies.
+/// * Every access is checked against the map and the file size.
+///
+/// A page past the end of the file would raise an access violation here,
+/// where Unix raises `SIGBUS`.
+///
+/// How long the map is depends on the file handle, see the module
+/// documentation:
+///
+/// * With a writable handle it is as long as the map size. For 0.9 the
+///   file is extended to that size first, as C 0.9 does. For 1.0 the view
+///   reserves it and the file grows into it.
+/// * Otherwise it is as long as the file.
 pub struct DataMap {
     ptr: *mut u8,
     len: usize,
     /// End of the meta pages: `slice` refuses offsets below it.
     meta_end: usize,
     file: File,
-    /// Last known size of the data file, to avoid faults past the end; with
-    /// a `section`, also the size the view is known to show.
+    /// The last known size of the data file, to avoid faults past the end.
+    /// With a `section` it is also the size that the view is known to
+    /// show.
     known_file_size: AtomicU64,
-    /// The section of a reserved view (LMDB 1.0, writable), extended as the
-    /// file grows; null for the other maps.
+    /// The section of a reserved view (LMDB 1.0, writable), which is
+    /// extended as the file grows. It is null for the other maps.
     section: HANDLE,
 }
 
-// SAFETY: the map is read-only and its view never moves after creation
-// (extending a reserved view's section, which the kernel serialises, only
-// makes more of it readable); concurrent reads from several threads are
+// SAFETY: the map is read-only and its view never moves after creation.
+// Extending the section of a reserved view only makes more of it readable,
+// and the kernel serialises that. Concurrent reads from several threads are
 // fine, and the section handle may be used from any thread.
 unsafe impl Send for DataMap {}
-// SAFETY: see above; all methods take `&self` and only read.
+// SAFETY: see above. All methods take `&self` and only read.
 unsafe impl Sync for DataMap {}
 
 /// Maps the data file of an environment of `format` read-only, as the C
-/// release of that format does on Windows (see the module documentation):
+/// release of that format does on Windows, see the module documentation.
 /// 0.9 extends the file to the map size first
-/// ([`DataMap::map_readonly`]), 1.0 lets it grow with the writes
+/// ([`DataMap::map_readonly`]). 1.0 lets it grow with the writes
 /// ([`DataMap::map_reserved`]).
 pub fn map_data(file: File, len: usize, random: bool, format: Format) -> io::Result<DataMap> {
     match format {
@@ -652,19 +731,23 @@ pub fn map_data(file: File, len: usize, random: bool, format: Format) -> io::Res
 }
 
 /// Whether a writable map of a `format` data file needs the file to be as
-/// long as the map before it is mapped: LMDB 0.9 (`mdb_env_map` sets it
-/// with `SetEndOfFile`, as Windows maps at most the length of the file).
-/// 1.0's reserved views follow the file as it grows.
+/// long as the map before it is mapped. LMDB 0.9 does: `mdb_env_map` sets
+/// the length with `SetEndOfFile`, because Windows maps at most the length
+/// of the file. The reserved views of 1.0 follow the file as it grows.
 pub fn map_needs_file_length(format: Format) -> bool {
     format == Format::V09
 }
 
-/// Extends `file` to `len` bytes if it is shorter, never shortening it
-/// (`SetEndOfFile`, which C 0.9 uses either way, `KNOWN_C_BUGS.md` row 57).
-/// Through a read-only handle nothing changes: the map then covers the
-/// file as it is, as C's does for `MDB_RDONLY`. The size is read here, so
-/// the caller must keep other processes from committing past it until
-/// this returns (`extend_for_map` in `core/env.rs` holds the writer mutex).
+/// Extends `file` to `len` bytes if it is shorter. It never shortens the
+/// file. It uses `SetEndOfFile`, which C 0.9 uses either way
+/// (`KNOWN_C_BUGS.md` row 57).
+///
+/// Through a read-only handle nothing changes. The map then covers the
+/// file as it is, as C's does for `MDB_RDONLY`.
+///
+/// The size is read here. So the caller must keep other processes from
+/// committing past it until this returns. `extend_for_map` in
+/// `core/env.rs` holds the writer mutex for that.
 pub fn extend_file(file: &File, len: u64) -> io::Result<()> {
     if file_size(file)? >= len {
         return Ok(());
@@ -675,9 +758,9 @@ pub fn extend_file(file: &File, len: u64) -> io::Result<()> {
     }
 }
 
-/// `false`: Windows keeps a file's views and its `ReadFile`/`WriteFile`
-/// data coherent (one cache manager), so no map needs invalidating after
-/// a write (C's `MDB_Invalidate` is a no-op there).
+/// `false`: Windows keeps the views of a file and its `ReadFile` and
+/// `WriteFile` data coherent, with one cache manager. So no map needs
+/// invalidating after a write. C's `MDB_Invalidate` is a no-op there.
 pub const MAP_NEEDS_INVALIDATE: bool = false;
 
 /// The Win32 error of an `NTSTATUS` (C 1.0's `mdb_nt2win32`).
@@ -689,10 +772,12 @@ fn nt_error(status: i32) -> io::Error {
 impl DataMap {
     /// `mdb_env_map` of LMDB 1.0 (mdb10.c line 5076): a section created
     /// with `SEC_RESERVE` over the file as it is, and a view of it that
-    /// reserves `len` bytes of address space (`MEM_RESERVE`). Pages written
-    /// past the end of the file become visible in the view as the file
-    /// grows, so the file is never extended to the map size. Through a
-    /// read-only handle (C: `MDB_RDONLY`) the view covers the file as it is.
+    /// reserves `len` bytes of address space (`MEM_RESERVE`).
+    ///
+    /// Pages written past the end of the file become visible in the view
+    /// as the file grows. So the file is never extended to the map size.
+    /// Through a read-only handle (C: `MDB_RDONLY`) the view covers the
+    /// file as it is.
     pub fn map_reserved(file: File, len: usize) -> io::Result<DataMap> {
         if len == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
@@ -700,9 +785,10 @@ impl DataMap {
         let size = file_size(&file)?;
         let create = |protect: u32, access: u32| -> Result<HANDLE, i32> {
             let mut section: HANDLE = ptr::null_mut();
-            // SAFETY: `section` is a writable out-pointer; no object
-            // attributes and no maximum size (the file's size); the file
-            // handle is valid for the lifetime of `file`.
+            // SAFETY: `section` is a writable out-pointer. There are no
+            // object attributes and no maximum size, so the section has
+            // the size of the file. The file handle is valid for the
+            // lifetime of `file`.
             let st = unsafe {
                 NtCreateSection(
                     &mut section,
@@ -720,8 +806,9 @@ impl DataMap {
                 Ok(section)
             }
         };
-        // C asks for a writable section for a writable environment (the
-        // view itself is read-only), a read-only one for MDB_RDONLY.
+        // C asks for a writable section for a writable environment,
+        // although the view itself is read-only. It asks for a read-only
+        // one for MDB_RDONLY.
         let (section, writable) =
             match create(PAGE_READWRITE, SECTION_MAP_READ | SECTION_EXTEND_SIZE) {
                 Ok(s) => (s, true),
@@ -735,8 +822,9 @@ impl DataMap {
             let mut base: *mut core::ffi::c_void = ptr::null_mut();
             let mut view = if reserve { len } else { 0 };
             // SAFETY: `section` is the section just created and still
-            // open; `base` and `view` are writable out-parameters (no
-            // address asked for; the view size, 0 for all of the section).
+            // open. `base` and `view` are writable out-parameters. No
+            // address is asked for. `view` is the view size, where 0
+            // stands for all of the section.
             let st = unsafe {
                 NtMapViewOfSection(
                     section,
@@ -759,11 +847,11 @@ impl DataMap {
         };
         // A writable environment reserves the map size, as C 1.0 does. A
         // read-only one does too where Windows allows it, so that it sees
-        // the pages other processes add (C 1.0 maps what exists then, and
-        // so does this if the reservation is refused).
+        // the pages that other processes add. C 1.0 maps what exists
+        // then, and so does this code if the reservation is refused.
         let mapped = map(true).or_else(|st| if writable { Err(st) } else { map(false) });
-        // A writable map keeps its section to extend it (`refresh_size`);
-        // otherwise the view keeps the section alive, as in C.
+        // A writable map keeps its section to extend it (`refresh_size`).
+        // Otherwise the view keeps the section alive, as in C.
         let keep = writable && mapped.is_ok();
         if !keep {
             // SAFETY: we own `section` and close it once.
@@ -781,8 +869,10 @@ impl DataMap {
     }
 
     /// Maps `len` bytes of `file` read-only (`mdb_env_map`), or the whole
-    /// file if it is shorter: the data file of a writable environment is
-    /// extended first ([`extend_file`]), a read-only one is mapped as it is.
+    /// file if it is shorter. The data file of a writable environment is
+    /// extended first ([`extend_file`]). That of a read-only one is mapped
+    /// as it is.
+    ///
     /// `random` (`MDB_NORDAHEAD`) has no effect on Windows. `file` is a
     /// duplicate of the data file handle, kept to refresh the file size.
     pub fn map_readonly(file: File, len: usize, random: bool) -> io::Result<DataMap> {
@@ -793,7 +883,7 @@ impl DataMap {
         let size = file_size(&file)?;
         let map_len = usize::try_from(size).map_or(len, |s| s.min(len));
         if map_len == 0 {
-            // Windows cannot map an empty file (C fails the same way).
+            // Windows cannot map an empty file. C fails the same way.
             return Err(io::Error::from_raw_os_error(
                 windows_sys::Win32::Foundation::ERROR_FILE_INVALID as i32,
             ));
@@ -810,8 +900,8 @@ impl DataMap {
     }
 
     /// Declares the first `len` bytes of the map to be the meta pages,
-    /// which writers rewrite under readers: [`DataMap::slice`] refuses
-    /// them, only [`DataMap::read_volatile`] reads them.
+    /// which writers rewrite under readers. [`DataMap::slice`] refuses
+    /// them. Only [`DataMap::read_volatile`] reads them.
     pub fn with_meta_pages(mut self, len: usize) -> DataMap {
         self.meta_end = len;
         self
@@ -823,7 +913,8 @@ impl DataMap {
         self.len
     }
 
-    /// `true` if the mapping is empty (never: `map_readonly` rejects 0).
+    /// `true` if the mapping is empty. It never is, because `map_readonly`
+    /// rejects 0.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -832,8 +923,8 @@ impl DataMap {
     /// Returns `len` bytes at `offset`, or `None` if the range is outside the
     /// map, overlaps the meta pages or is beyond the end of the data file.
     ///
-    /// Callers must only ask for pages of a snapshot they hold pinned (see
-    /// the type documentation).
+    /// Callers must only ask for pages of a snapshot they hold pinned, see
+    /// the type documentation.
     #[inline]
     pub fn slice(&self, offset: usize, len: usize) -> Option<&[u8]> {
         let end = offset.checked_add(len)?;
@@ -843,12 +934,12 @@ impl DataMap {
         if end as u64 > self.known_file_size.load(Ordering::Relaxed) && !self.refresh_size(end) {
             return None;
         }
-        // SAFETY: [offset, end) lies inside the live view (checked above)
-        // and inside the file, past the meta pages; with a reserved view
-        // also inside its section, which `refresh_size` extended to the
-        // file size it reports. The view lives as long as `self`, and the
-        // bytes are not modified while the caller's snapshot is pinned
-        // (type-level documentation).
+        // SAFETY: [offset, end) lies inside the live view, which was
+        // checked above. It lies inside the file and past the meta pages.
+        // With a reserved view it also lies inside the section, which
+        // `refresh_size` extended to the file size it reports. The view
+        // lives as long as `self`. The bytes are not modified while the
+        // snapshot of the caller is pinned, see the type documentation.
         Some(unsafe { std::slice::from_raw_parts(self.ptr.add(offset), len) })
     }
 
@@ -879,15 +970,16 @@ impl DataMap {
         }
     }
 
-    /// Extends the section of a reserved view to `file_size` (at most to the
-    /// view's length) and returns the size the view now shows, or the size
-    /// known before if that fails. Never makes the section larger than the
-    /// file, so the file is not changed.
+    /// Extends the section of a reserved view to `file_size`, or at most
+    /// to the length of the view. Returns the size that the view now
+    /// shows, or the size known before if the call fails. It never makes
+    /// the section larger than the file, so the file is not changed.
     fn extend_section(&self, file_size: u64) -> u64 {
         let want = file_size.min(self.len as u64);
         let mut size = want as i64;
-        // SAFETY: `section` is the section of this view, open until drop
-        // and created with SECTION_EXTEND_SIZE; `size` is a writable i64.
+        // SAFETY: `section` is the section of this view. It is open until
+        // drop and was created with SECTION_EXTEND_SIZE. `size` is a
+        // writable i64.
         let st = unsafe { NtExtendSection(self.section, &mut size) };
         if st < 0 {
             return self.known_file_size.load(Ordering::Relaxed);
@@ -899,13 +991,17 @@ impl DataMap {
     /// ([`MAP_NEEDS_INVALIDATE`]).
     pub fn invalidate(&self, _offset: u64, _len: usize) {}
 
-    /// Commits `len` bytes at `offset` of a reserved view, the pages a
-    /// write transaction takes from the end of the map (C 1.0's
-    /// `mdb_page_alloc`, mdb10.c line 2876: `VirtualAlloc(MEM_COMMIT,
-    /// PAGE_READONLY)`). That extends the file by these pages and the
-    /// segment the file's sections share, so they show in every process's
-    /// view once written (see the module documentation). A no-op for the
-    /// other maps (LMDB 0.9: the file already has the map size).
+    /// Commits `len` bytes at `offset` of a reserved view. These are the
+    /// pages that a write transaction takes from the end of the map. C
+    /// 1.0's `mdb_page_alloc` does it with
+    /// `VirtualAlloc(MEM_COMMIT, PAGE_READONLY)` (mdb10.c line 2876).
+    ///
+    /// That extends the file by these pages, and with it the segment that
+    /// the sections of the file share. So the pages show in the view of
+    /// every process once they are written, see the module documentation.
+    ///
+    /// It is a no-op for the other maps. With LMDB 0.9 the file already
+    /// has the map size.
     pub fn commit_pages(&self, offset: usize, len: usize) -> io::Result<()> {
         if self.section.is_null() {
             return Ok(());
@@ -915,9 +1011,9 @@ impl DataMap {
             _ => return Err(io::Error::from_raw_os_error(libc::EINVAL)),
         }
         // SAFETY: [offset, offset + len) lies inside the view, which lives
-        // as long as `self`; committing pages of a reserved view of a
-        // file-backed section only makes them readable (it changes no
-        // bytes that a slice handed out could see).
+        // as long as `self`. Committing pages of a reserved view of a
+        // file-backed section only makes them readable. It changes no
+        // bytes that a slice handed out could see.
         let p = unsafe {
             VirtualAlloc(
                 self.ptr.add(offset) as *const core::ffi::c_void,
@@ -932,9 +1028,10 @@ impl DataMap {
         Ok(())
     }
 
-    /// Copies `out.len()` bytes at `offset` with volatile reads, for data
-    /// that other processes may be writing concurrently (the meta pages).
-    /// Returns `false` if the range is not mapped or beyond the file.
+    /// Copies `out.len()` bytes at `offset` with volatile reads. This is
+    /// for data that other processes may be writing concurrently, which
+    /// is the meta pages. Returns `false` if the range is not mapped or
+    /// beyond the file.
     pub fn read_volatile(&self, offset: usize, out: &mut [u8]) -> bool {
         let Some(end) = offset.checked_add(out.len()) else {
             return false;
@@ -947,9 +1044,9 @@ impl DataMap {
         }
         for (i, b) in out.iter_mut().enumerate() {
             // SAFETY: offset + i < end <= len, inside the view and the
-            // file (and the section, see `refresh_size`). A volatile byte
-            // read cannot be torn or elided; concurrent writes by other
-            // processes are expected.
+            // file. It is also inside the section, see `refresh_size`. A
+            // volatile byte read cannot be torn or elided. Concurrent
+            // writes by other processes are expected.
             *b = unsafe { ptr::read_volatile(self.ptr.add(offset + i)) };
         }
         true
@@ -958,10 +1055,11 @@ impl DataMap {
 
 impl Drop for DataMap {
     fn drop(&mut self) {
-        // No slices outlive `self` (they borrow it).
+        // No slices outlive `self`, because they borrow it.
         unmap_view(self.ptr);
         if !self.section.is_null() {
-            // SAFETY: the section of this map, closed once, after its view.
+            // SAFETY: this is the section of this map. It is closed once,
+            // after its view.
             unsafe { NtClose(self.section) };
         }
     }
@@ -974,17 +1072,18 @@ impl Drop for DataMap {
 /// A read/write map of the lock file (`me_txns`).
 ///
 /// All accesses to the shared reader table are atomic operations on
-/// naturally aligned words (views start on a 64 KiB boundary), as on Unix.
-/// Offsets come from `format::lockfile`; an offset outside the map or
-/// misaligned is a programming error and panics.
+/// naturally aligned words, as on Unix. Views start on a 64 KiB boundary.
+///
+/// Offsets come from `format::lockfile`. An offset outside the map or a
+/// misaligned one is a programming error and panics.
 pub struct LockMap {
     ptr: *mut u8,
     len: usize,
 }
 
 // SAFETY: the mapping is shared memory designed for concurrent access from
-// many threads and processes; every access is atomic (or happens while the
-// caller has exclusive use, see `write_bytes`).
+// many threads and processes. Every access is atomic, or happens while the
+// caller has exclusive use, see `write_bytes`.
 unsafe impl Send for LockMap {}
 // SAFETY: as above.
 unsafe impl Sync for LockMap {}
@@ -1006,7 +1105,8 @@ impl LockMap {
         self.len
     }
 
-    /// `true` if the mapping is empty (never: `map` rejects 0).
+    /// `true` if the mapping is empty. It never is, because `map` rejects
+    /// 0.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -1019,7 +1119,7 @@ impl LockMap {
             "lock file access out of bounds or misaligned: {offset}+{size} of {}",
             self.len
         );
-        // SAFETY: offset + size <= len (asserted), so the result stays
+        // SAFETY: offset + size <= len was asserted, so the result stays
         // inside the mapping.
         unsafe { self.ptr.add(offset) }
     }
@@ -1027,9 +1127,10 @@ impl LockMap {
     #[inline]
     fn atomic_u32(&self, offset: usize) -> &AtomicU32 {
         let p = self.checked_ptr(offset, 4) as *mut u32;
-        // SAFETY: p is in bounds, 4-byte aligned (the view is aligned to the
-        // allocation granularity and offset % 4 == 0), and valid for the
-        // lifetime of &self. All access to this word is atomic.
+        // SAFETY: p is in bounds and 4-byte aligned, because the view is
+        // aligned to the allocation granularity and offset % 4 == 0. It is
+        // valid for the lifetime of &self. All access to this word is
+        // atomic.
         unsafe { AtomicU32::from_ptr(p) }
     }
 
@@ -1083,8 +1184,8 @@ impl LockMap {
         self.atomic_u64(offset).store(v, Ordering::SeqCst)
     }
 
-    /// Copies `len` bytes at `offset` (volatile byte reads), e.g. a mutex
-    /// name or the header.
+    /// Copies `len` bytes at `offset` with volatile byte reads, e.g. a
+    /// mutex name or the header.
     pub fn read_bytes(&self, offset: usize, len: usize) -> Vec<u8> {
         let p = self.checked_ptr(offset, 1);
         assert!(offset + len <= self.len, "lock file read out of bounds");
@@ -1094,8 +1195,9 @@ impl LockMap {
             .collect()
     }
 
-    /// Writes bytes at `offset` (volatile byte writes). Only used while the
-    /// caller holds the exclusive file lock and initialises the table.
+    /// Writes bytes at `offset` with volatile byte writes. It is only used
+    /// while the caller holds the exclusive file lock and initialises the
+    /// table.
     pub fn write_bytes(&self, offset: usize, bytes: &[u8]) {
         let p = self.checked_ptr(offset, 1);
         assert!(
@@ -1103,8 +1205,8 @@ impl LockMap {
             "lock file write out of bounds"
         );
         for (i, b) in bytes.iter().enumerate() {
-            // SAFETY: in bounds (asserted); nobody else uses the table while
-            // we hold the exclusive lock.
+            // SAFETY: in bounds, which was asserted. Nobody else uses the
+            // table while we hold the exclusive lock.
             unsafe { ptr::write_volatile(p.add(i), *b) };
         }
     }
@@ -1145,8 +1247,9 @@ pub struct SharedMutex {
     handle: HANDLE,
 }
 
-// SAFETY: a mutex handle may be used from any thread; ownership of the
-// mutex itself is per thread, which the callers respect (module docs).
+// SAFETY: a mutex handle may be used from any thread. Ownership of the
+// mutex itself is per thread, which the callers respect, see the module
+// documentation.
 unsafe impl Send for SharedMutex {}
 // SAFETY: WaitForSingleObject and ReleaseMutex are thread-safe.
 unsafe impl Sync for SharedMutex {}
@@ -1162,8 +1265,8 @@ impl SharedMutex {
         }
     }
 
-    /// Unlocks the mutex (`ReleaseMutex`; must be called by the locking
-    /// thread).
+    /// Unlocks the mutex (`ReleaseMutex`). The locking thread must call
+    /// this.
     pub fn unlock(&self) -> io::Result<()> {
         // SAFETY: open mutex handle.
         if unsafe { ReleaseMutex(self.handle) } != 0 {
@@ -1173,19 +1276,20 @@ impl SharedMutex {
         }
     }
 
-    /// Nothing to do: the waiter owns an abandoned mutex normally
+    /// Nothing to do. The waiter owns an abandoned mutex normally
     /// (`mdb_mutex_consistent` is 0 on Windows).
     pub fn mark_consistent(&self) -> io::Result<()> {
         Ok(())
     }
 
-    /// Creates (or opens, if it exists) the mutex `name`, accessible to
-    /// every account (a NULL DACL, C's `mdb_all_sa`).
+    /// Creates the mutex `name`, or opens it if it exists. It is
+    /// accessible to every account, through a NULL DACL (C's
+    /// `mdb_all_sa`).
     fn create(name: &CStr) -> io::Result<SharedMutex> {
         let mut sd = SECURITY_DESCRIPTOR::default();
         let psd = &mut sd as *mut SECURITY_DESCRIPTOR as PSECURITY_DESCRIPTOR;
         // SAFETY: psd points at a writable SECURITY_DESCRIPTOR that lives
-        // until the end of this function; a present but NULL DACL grants
+        // until the end of this function. A present but NULL DACL grants
         // everyone access. `sa` refers to it during CreateMutexA only, and
         // `name` is NUL-terminated.
         let h = unsafe {
@@ -1207,8 +1311,8 @@ impl SharedMutex {
         Ok(SharedMutex { handle: h })
     }
 
-    /// Opens the existing mutex `name` (`OpenMutexA(SYNCHRONIZE)`, enough
-    /// to wait on and release it).
+    /// Opens the existing mutex `name` with `OpenMutexA(SYNCHRONIZE)`,
+    /// which is enough to wait on it and release it.
     fn open(name: &CStr) -> io::Result<SharedMutex> {
         // SAFETY: name is NUL-terminated.
         let h = unsafe { OpenMutexA(SYNCHRONIZE, 0, name.as_ptr().cast()) };
@@ -1233,8 +1337,8 @@ impl Drop for SharedMutex {
 const MUTEX_PREFIX: &str = "Global\\MDB";
 
 /// `mdb_hash_val` (0.9) and `mdb_hash` (1.0): 64-bit FNV-1a over `bytes`,
-/// starting from `hval`. (`shared_lock.rs` has the same function for
-/// macOS.)
+/// starting from `hval`. `shared_lock.rs` has the same function for
+/// macOS.
 fn hash_val(bytes: &[u8], mut hval: u64) -> u64 {
     for &b in bytes {
         hval ^= u64::from(b);
@@ -1250,8 +1354,8 @@ const A85: &[u8; 85] =
     b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 
 /// `mdb_pack85` of LMDB 0.9 on Windows: five base-85 digits of `l`, least
-/// significant first. Its parameter is an `unsigned long`, 32 bits on
-/// Windows.
+/// significant first. Its parameter is an `unsigned long`, which has 32
+/// bits on Windows.
 fn pack85_v09(mut l: u32, out: &mut Vec<u8>) {
     for _ in 0..5 {
         out.push(A85[(l % 85) as usize]);
@@ -1259,8 +1363,8 @@ fn pack85_v09(mut l: u32, out: &mut Vec<u8>) {
     }
 }
 
-/// `mdb_hash_enc` of LMDB 0.9 on Windows: `pack85(h)` then `pack85(h >> 32)`,
-/// each truncated to 32 bits.
+/// `mdb_hash_enc` of LMDB 0.9 on Windows: `pack85(h)` followed by
+/// `pack85(h >> 32)`, each truncated to 32 bits.
 fn hash_enc_v09(bytes: &[u8]) -> String {
     let h = hash_val(bytes, HASH_INIT);
     let mut out = Vec::with_capacity(10);
@@ -1270,9 +1374,10 @@ fn hash_enc_v09(bytes: &[u8]) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// `MUTEXNAME(env, ch)` of LMDB 1.0 on Windows: `"Global\MDB"`, `ch`, then
-/// up to ten base-85 digits of `mutex_id`, least significant first,
-/// stopping when the rest is 0 (`mdb_pack85`, mdb10.c line 5920).
+/// `MUTEXNAME(env, ch)` of LMDB 1.0 on Windows: `"Global\MDB"`, then `ch`,
+/// then up to ten base-85 digits of `mutex_id`. The digits come least
+/// significant first and stop when the rest is 0 (`mdb_pack85`, mdb10.c
+/// line 5920).
 fn mutex_name_v10(mutex_id: u64, ch: u8) -> io::Result<CString> {
     let mut name = MUTEX_PREFIX.as_bytes().to_vec();
     name.push(ch);
@@ -1309,9 +1414,10 @@ fn einval() -> io::Error {
 
 impl SharedLocks {
     /// Creates both mutexes for a lock file of layout `layout` that we hold
-    /// exclusively, and records in it what the other openers need to find
-    /// them (`mdb_env_setup_locks`, `*excl > 0`): the names (version 1) or
-    /// the hash they are derived from (version 2). `mode` is not used.
+    /// exclusively (`mdb_env_setup_locks`, `*excl > 0`). It records in the
+    /// file what the other openers need to find them: the names (version
+    /// 1), or the hash that the names are derived from (version 2). `mode`
+    /// is not used.
     pub fn create(
         map: &LockMap,
         file: &File,
@@ -1327,7 +1433,7 @@ impl SharedLocks {
                 if rname.as_bytes_with_nul().len() > layout.rlock_size {
                     return Err(einval());
                 }
-                // sprintf: the name and its NUL; the rest of the field keeps
+                // sprintf: the name and its NUL. The rest of the field keeps
                 // whatever was there, as in C.
                 map.write_bytes(layout.rlock, rname.as_bytes_with_nul());
                 map.write_bytes(wlock, wname.as_bytes_with_nul());
@@ -1348,15 +1454,17 @@ impl SharedLocks {
         Ok(SharedLocks { rmutex, wmutex })
     }
 
-    /// Opens the mutexes another process created: named in the lock file
-    /// (version 1), or named after the hash stored in it (version 2).
-    /// `None` if one does not exist (`ERROR_FILE_NOT_FOUND`): nobody
-    /// removes a named mutex, but the kernel destroys it with its last
-    /// handle, and the last user of the environment closes its handles
-    /// before it releases its lock on the lock file (as C's
-    /// `mdb_env_close0` does). An opener that waited for its shared lock
-    /// meanwhile finds them gone; `LockRegion::open` then probes again,
-    /// where C fails the open (`KNOWN_C_BUGS.md` row 47).
+    /// Opens the mutexes that another process created. They are named in
+    /// the lock file (version 1), or named after the hash stored in it
+    /// (version 2).
+    ///
+    /// Returns `None` if one does not exist (`ERROR_FILE_NOT_FOUND`).
+    /// Nobody removes a named mutex, but the kernel destroys it with its
+    /// last handle. The last user of the environment closes its handles
+    /// before it releases its lock on the lock file, as C's
+    /// `mdb_env_close0` does. An opener that waited for its shared lock
+    /// meanwhile finds the mutexes gone. `LockRegion::open` then probes
+    /// again, where C fails the open (`KNOWN_C_BUGS.md` row 47).
     pub fn attach(map: &LockMap, layout: &LockLayout) -> io::Result<Option<SharedLocks>> {
         let (rname, wname) = match (layout.objects, layout.wlock) {
             (LockObjects::MutexNames, Some(wlock)) => (
@@ -1383,13 +1491,14 @@ impl SharedLocks {
         Ok(Some(SharedLocks { rmutex, wmutex }))
     }
 
-    /// Closes both mutex handles. Nothing is unlinked: the kernel destroys
-    /// a named mutex with its last handle (`last_user` is not used).
+    /// Closes both mutex handles. Nothing is unlinked, because the kernel
+    /// destroys a named mutex with its last handle. `last_user` is not
+    /// used.
     pub fn close(self, _last_user: bool) {}
 }
 
-/// The shared-lock types under the path the engine uses on every platform
-/// (`os::shared_lock`, `shared_lock.rs` on Unix).
+/// The shared-lock types under the path that the engine uses on every
+/// platform. That is `os::shared_lock`, which is `shared_lock.rs` on Unix.
 pub mod shared_lock {
     pub use super::{LockStatus, SharedLocks, SharedMutex};
 }
@@ -1467,9 +1576,10 @@ mod tests {
         assert_eq!(m.slice(8192, 4096).unwrap()[4095], 9);
     }
 
-    /// LMDB 1.0's map: the file keeps its size, and pages written past its
-    /// end show through the reserved view (through this handle or another
-    /// one, as another process's writes would).
+    /// The map of LMDB 1.0. The file keeps its size, and pages written
+    /// past its end show through the reserved view. They may be written
+    /// through this handle or another one, as the writes of another
+    /// process would be.
     #[test]
     fn reserved_map_shows_the_file_growing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1524,8 +1634,8 @@ mod tests {
         }
     }
 
-    /// A 128 KiB file grown 64 KiB at a time under a reserved view: every
-    /// page shows, also past the first MiB, where the view faulted without
+    /// A 128 KiB file grown 64 KiB at a time under a reserved view. Every
+    /// page shows, also past the first MiB. There the view faults without
     /// the explicit extension of the section.
     #[test]
     fn reserved_map_follows_the_file_past_the_first_mib() {
@@ -1559,10 +1669,13 @@ mod tests {
         assert_eq!(m.slice(5 << 20, 1).unwrap()[0], 0, "the hole");
     }
 
-    /// Pages committed in one reserved view (as a writer allocates them)
-    /// and then written show in another view of the file, with a section
-    /// of its own, as in another process; without the explicit extension
-    /// of its section, which would hide a missing commit.
+    /// Pages that are committed in one reserved view, as a writer
+    /// allocates them, and then written show in another view of the file.
+    /// The other view has a section of its own, as in another process.
+    ///
+    /// The test reads the other view directly, without the explicit
+    /// extension of its section. That extension would hide a missing
+    /// commit.
     #[test]
     fn committed_pages_show_in_other_views() {
         let dir = tempfile::tempdir().unwrap();
@@ -1581,8 +1694,9 @@ mod tests {
             writer.commit_pages(off, 4096).unwrap();
             assert!(f.metadata().unwrap().len() >= off as u64 + 4096);
             write_all_at(&f, &[i; 4096], off as u64).unwrap();
-            // SAFETY: inside `other`'s view; the page was committed above,
-            // which is what this test checks (a fault fails it).
+            // SAFETY: the address is inside the view of `other`. The page
+            // was committed above, which is what this test checks: a fault
+            // fails it.
             let got = unsafe { ptr::read_volatile(other.ptr.add(off + 4095)) };
             assert_eq!(got, i, "page at {off}");
         }
@@ -1622,14 +1736,16 @@ mod tests {
             .write(true)
             .open(&path)
             .unwrap();
-        // The map covers what the file has; extending it is the caller's.
+        // The map covers what the file has. Extending the file is the job
+        // of the caller.
         let m = DataMap::map_readonly(f.try_clone().unwrap(), 1 << 20, false).unwrap();
         assert_eq!((m.len(), f.metadata().unwrap().len()), (8192, 8192));
         drop(m);
         extend_file(&f, 1 << 20).unwrap();
         assert_eq!(f.metadata().unwrap().len(), 1 << 20);
-        // Longer (another process's larger map, a page committed at its
-        // end): left as it is, where C's SetEndOfFile cuts it.
+        // The file is longer, through the larger map of another process
+        // and a page committed at its end. It is left as it is, where C's
+        // SetEndOfFile cuts it.
         write_all_at(&f, &[9u8; 4096], (3 << 20) - 4096).unwrap();
         extend_file(&f, 1 << 20).unwrap();
         assert_eq!(f.metadata().unwrap().len(), 3 << 20);
@@ -1657,8 +1773,8 @@ mod tests {
         assert_eq!(u64::from_ne_bytes(back), 0x1122_3344_5566_7788);
     }
 
-    /// Locks belong to handles: a second handle of the file conflicts, the
-    /// same handle may add a shared lock to its exclusive one, and the
+    /// Locks belong to handles. A second handle of the file conflicts. The
+    /// same handle may add a shared lock to its exclusive one. The
     /// downgrade leaves only the shared one.
     #[test]
     fn byte_locks_are_per_handle() {
@@ -1694,7 +1810,8 @@ mod tests {
             .unwrap();
         let pid = child.id() as i32;
         child.wait().unwrap();
-        // Exited, while we still hold a handle to it (C would say alive).
+        // The process has exited while we still hold a handle to it. C
+        // would say that it is alive.
         assert!(!pid_alive(&tempfile::tempfile().unwrap(), pid));
         drop(child);
     }
