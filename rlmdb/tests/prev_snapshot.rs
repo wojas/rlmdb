@@ -537,6 +537,11 @@ fn writer_must_be_alone_reader_need_not() {
 ///
 /// A handle that closes while it holds the lock leaves the latest snapshot
 /// to the process that waited (row 70).
+///
+/// On FreeBSD only the first part runs. In the other parts, the handle
+/// that closes is the last user of the lock file. The kernel then destroys
+/// the mutexes, and the process that waited fails its first lock with
+/// `EINVAL`. C behaves the same (`KNOWN_C_BUGS.md` row 81).
 #[test]
 fn others_wait_for_the_first_commit() {
     for format in FORMATS {
@@ -564,6 +569,14 @@ fn others_wait_for_the_first_commit() {
         drop(peer);
         drop(env);
         c_reads(dir.path(), format, "a=1 c=3 d=4 e=5");
+        if cfg!(target_os = "freebsd") {
+            eprintln!(
+                "NOTE: {format:?}: skipped the handles that close while another process \
+                 waits: the kernel destroys the mutexes with the last mapping \
+                 (KNOWN_C_BUGS.md row 81)"
+            );
+            continue;
+        }
 
         // A read-only handle that is alone keeps the lock until it is
         // closed, and so does a writer that never commits. The process

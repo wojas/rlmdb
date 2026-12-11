@@ -514,8 +514,13 @@ pub fn notls_readers(pair: Pair) -> Result<()> {
 ///    Where the shared locks are not mutexes in the lock file, they die
 ///    with their last user. The peer of the holder waits there instead of
 ///    a C peer, because the open of a C peer fails when the holder closes
-///    (row 47). On Linux and FreeBSD the locks are mutexes in the lock
-///    file and outlive their last user.
+///    (row 47). On Linux the locks are mutexes in the lock file and
+///    outlive their last user.
+///
+///    This step does not run on FreeBSD. There the locks are mutexes in
+///    the lock file too, but the kernel destroys them when the holder
+///    unmaps the lock file. The waiter's first lock then fails with
+///    `EINVAL`, in C and in rlmdb (`KNOWN_C_BUGS.md` row 81).
 ///
 /// At the end the auditors audit the file.
 pub fn prev_snapshot(pair: Pair) -> Result<()> {
@@ -582,6 +587,12 @@ pub fn prev_snapshot(pair: Pair) -> Result<()> {
              while another process waits (it would leave the previous snapshot in the lock \
              file, KNOWN_C_BUGS.md row 70)",
         );
+    } else if cfg!(target_os = "freebsd") {
+        log(
+            "prev_snapshot: no peer waits for a holder with MDB_PREVSNAPSHOT on FreeBSD \
+             (the kernel destroys the mutexes with the holder's mapping, and the waiter's \
+             first lock fails with EINVAL, KNOWN_C_BUGS.md row 81)",
+        );
     } else {
         let mut holder = reader
             .on("hold-env", &env)
@@ -599,7 +610,8 @@ pub fn prev_snapshot(pair: Pair) -> Result<()> {
         // * the named mutexes of Windows, which the kernel destroys with
         //   the last handle. A C 1.0 holder and waiter fail alike there.
         //
-        // Only mutexes in the lock file (Linux, FreeBSD) outlive it.
+        // Only mutexes in the lock file outlive it. The step does not run
+        // on FreeBSD (row 81), so that leaves Linux.
         let lock = match pair.format {
             Format::V09 => &LOCK_V09,
             Format::V10 => &LOCK_V10,
