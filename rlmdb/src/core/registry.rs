@@ -23,7 +23,8 @@
 //!   them is open. It holds:
 //!   * the writer lock that serialises their write transactions,
 //!   * the last committed txnid,
-//!   * the reader table in which their read transactions pin snapshots.
+//!   * the reader table in which their read transactions pin snapshots,
+//!   * the oldest reader that their writers last saw in that table.
 //!
 //!   So a writer of any handle keeps the pages of the readers of every
 //!   handle. C coordinates nothing there (`KNOWN_C_BUGS.md` row 35).
@@ -113,6 +114,17 @@ pub(crate) struct LocalShared {
     txnid: AtomicU64,
     /// The read transactions of every handle of the file.
     pub(crate) readers: LocalReaders,
+    /// `me_pgoldest` of the file's writers: the oldest reader's snapshot
+    /// the last time a writer of any handle looked.
+    ///
+    /// It describes the shared reader table, so it is shared too. A load
+    /// that makes an older snapshot current resets it to 0, and every
+    /// handle's next writer sees that (`Environment::incr_load`). A value
+    /// kept per handle would stay high in the other handles, and their
+    /// writers would reuse pages that readers of the loaded snapshot see.
+    ///
+    /// Read and written only under `writer`, so relaxed ordering is enough.
+    pg_oldest: AtomicU64,
 }
 
 /// The committed txnid of a [`LocalShared`] before a handle has read the
@@ -126,6 +138,7 @@ impl Default for LocalShared {
             writer: Mutex::new(()),
             txnid: AtomicU64::new(TXNID_UNKNOWN),
             readers: LocalReaders::default(),
+            pg_oldest: AtomicU64::new(0),
         }
     }
 }
@@ -173,6 +186,18 @@ impl LocalShared {
     pub(crate) fn set_txnid(&self, txnid: u64) {
         self.txnid.store(txnid, Ordering::SeqCst);
         fence(Ordering::SeqCst);
+    }
+
+    /// The oldest reader's snapshot that a writer last saw (see the field).
+    /// Called by a writer, holding the writer lock.
+    pub(crate) fn pg_oldest(&self) -> u64 {
+        self.pg_oldest.load(Ordering::Relaxed)
+    }
+
+    /// Records the oldest reader's snapshot that a writer saw (see the
+    /// field). Called by a writer, holding the writer lock.
+    pub(crate) fn set_pg_oldest(&self, oldest: u64) {
+        self.pg_oldest.store(oldest, Ordering::Relaxed);
     }
 
     /// Adopts `newest`, the txnid of the newest meta page, if it differs
