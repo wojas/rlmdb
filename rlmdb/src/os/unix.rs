@@ -521,8 +521,8 @@ impl DataMap {
         self.len
     }
 
-    /// `true` if the mapping is empty. It never is, because `map_readonly`
-    /// rejects 0.
+    /// `true` if the mapping is empty. It never is, because `map` rejects
+    /// 0.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -726,9 +726,10 @@ impl std::fmt::Debug for DataMap {
 
 impl Drop for DataMap {
     fn drop(&mut self) {
-        // SAFETY: ptr/len describe a mapping created in map_readonly that has
-        // not been unmapped. No slices outlive `self`, because they borrow
-        // it.
+        // SAFETY: ptr and len describe a mapping that `map` created and
+        // nothing has unmapped. No slices outlive `self`, because they
+        // borrow it. Neither do `MapPage`s, because each holds an `Arc` of
+        // the map.
         unsafe {
             libc::munmap(self.ptr as *mut libc::c_void, self.len);
         }

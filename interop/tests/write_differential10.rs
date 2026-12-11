@@ -138,11 +138,13 @@ impl Oracle for C10 {
 
     fn after_round(&self, c_env: &Path, rust_env: &Path, tag: &str) {
         if self.env_flags & MDB_WRITEMAP != 0 {
-            // Both extended the data file to the map size.
+            // Both data files have the same length. On Unix both sides
+            // extended it to the map size. On Windows a 1.0 file grows with
+            // the pages written instead.
             let len = |env: &Path| std::fs::metadata(env.join("data.mdb")).unwrap().len();
             assert_eq!(len(c_env), len(rust_env), "{tag}: data file lengths");
             assert!(
-                len(c_env) >= 64 << 20,
+                cfg!(windows) || len(c_env) >= 64 << 20,
                 "{tag}: data file shorter than the map"
             );
         }
