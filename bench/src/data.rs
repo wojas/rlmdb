@@ -1,20 +1,21 @@
-//! The data generator shared (by construction) with `c/cbench.c`: the same
-//! seeds and formulas produce the same keys, values, index streams and
-//! permutations on both sides, so both implementations build identical
-//! databases and do the same operations in the same order.
+//! The data generator. It is shared, by construction, with `c/cbench.c`:
+//! the same seeds and formulas produce the same keys, values, index
+//! streams and permutations on both sides. So both implementations build
+//! identical databases and do the same operations in the same order.
 //!
-//! * Keys are 16 bytes. Random keys: two big-endian `splitmix64` outputs of
-//!   the key number; sequential keys: the big-endian key number followed by
-//!   8 hash bytes (so they sort by number).
+//! * Keys are 16 bytes. A random key is two big-endian `splitmix64`
+//!   outputs of the key number. A sequential key is the big-endian key
+//!   number followed by 8 hash bytes, so sequential keys sort by number.
 //! * Values are slices of a fixed pseudo-random pool of 192 KiB, at offset
-//!   `(i * 64) & 0xffff` for item `i`: zero-copy on both sides.
-//! * Index streams and permutations are `splitmix64(salt + j)` based, one
-//!   salt per stream (`S_*`).
+//!   `(i * 64) & 0xffff` for item `i`. That makes them zero-copy on both
+//!   sides.
+//! * Index streams and permutations are based on `splitmix64(salt + j)`,
+//!   with one salt per stream (`S_*`).
 //! * The `ls` group (Lightning Stream style records) has a data set of its
 //!   own, generated record by record from the record number (`ls_key`,
-//!   `ls_value`): DNS-name-like keys of 20-40 bytes and values made of a
-//!   24-byte Lightning Stream header and a 40-100 byte payload from the
-//!   pool.
+//!   `ls_value`). It has DNS-name-like keys of 20-40 bytes, and values
+//!   made of a 24-byte Lightning Stream header and a 40-100 byte payload
+//!   from the pool.
 
 /// Length of every key.
 pub const KEYLEN: usize = 16;
@@ -125,10 +126,16 @@ pub fn dup_data(pool: &[u8], i: u64, j: u64, out: &mut [u8; VALLEN]) {
 
 /// Records of the `ls` data set per key of `--n`.
 pub const LS_SCALE: usize = 5;
-/// Length of the Lightning Stream header that starts every `ls` value:
-/// timestamp of the last change (big-endian nanoseconds since the Unix
-/// epoch), transaction id (big-endian), version (0), number of extra
-/// 8-byte blocks (0), flags (2 bytes, bit 0: deleted), 4 bytes padding.
+/// Length of the Lightning Stream header that starts every `ls` value.
+/// The header has:
+///
+/// * the timestamp of the last change, in big-endian nanoseconds since the
+///   Unix epoch,
+/// * the transaction id, big-endian,
+/// * the version (0),
+/// * the number of extra 8-byte blocks (0),
+/// * the flags, 2 bytes, where bit 0 means deleted,
+/// * 4 bytes of padding.
 pub const LS_HDRLEN: usize = 24;
 /// Offset of the transaction id in the header.
 pub const LS_TXNID: usize = 8;
@@ -136,14 +143,14 @@ pub const LS_TXNID: usize = 8;
 pub const LS_KEYMAX: usize = 40;
 /// Longest `ls` value (header and payload).
 pub const LS_VALMAX: usize = LS_HDRLEN + 100;
-/// The transaction id of the last sync: every record of a freshly built
+/// The transaction id of the last sync. Every record of a freshly built
 /// `ls` data set has a header transaction id at or below it, so a scan for
 /// changed records (`ls_scan`) finds none.
 pub const LS_SYNC_TXNID: u64 = 1_000_000;
 /// Timestamp of transaction id 0, in nanoseconds since the Unix epoch.
 const LS_TS_BASE: u64 = 1_700_000_000_000_000_000;
-/// Nanoseconds between two transaction ids: the timestamp of a header
-/// lies in its transaction id's window.
+/// Nanoseconds between two transaction ids. The timestamp of a header
+/// lies in the window of its transaction id.
 const LS_NS_PER_TXN: u64 = 2_000_000_000;
 const LS_TLDS: [&[u8]; 8] = [b"com", b"net", b"org", b"nl", b"de", b"uk", b"io", b"eu"];
 const BASE36: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -155,11 +162,13 @@ fn ls_shape(i: u64) -> u64 {
     splitmix64(SEED_LS_KEYS + 64 * i)
 }
 
-/// The key of `ls` record `i` into `out`; returns its length (20-40
-/// bytes). The key is `<host>.<zone>.<tld>`: the host label is random
-/// letters followed by `i` in 6 base-36 digits, so keys are unique for
-/// `i < 36^6` (the host label ends at the first dot) and sort in random
-/// order. Letter `j` is `splitmix64(SEED_LS_KEYS + 64 * i + 1 + j)`.
+/// The key of `ls` record `i` into `out`. Returns its length, 20-40 bytes.
+///
+/// The key is `<host>.<zone>.<tld>`. The host label is random letters
+/// followed by `i` in 6 base-36 digits. So keys are unique for
+/// `i < 36^6`, because the host label ends at the first dot, and they sort
+/// in random order. Letter `j` is
+/// `splitmix64(SEED_LS_KEYS + 64 * i + 1 + j)`.
 pub fn ls_key(i: u64, out: &mut [u8; LS_KEYMAX]) -> usize {
     let shape = ls_shape(i);
     let len = 20 + (shape % 21) as usize;
@@ -185,8 +194,8 @@ pub fn ls_key(i: u64, out: &mut [u8; LS_KEYMAX]) -> usize {
     len
 }
 
-/// Payload length of `ls` record `i` (40-100 bytes; the same for every
-/// value the record gets).
+/// Payload length of `ls` record `i`, 40-100 bytes. It is the same for
+/// every value that the record gets.
 #[inline]
 fn ls_payload_len(i: u64) -> usize {
     40 + ((ls_shape(i) >> 40) % 61) as usize
@@ -200,10 +209,12 @@ fn ls_header(out: &mut [u8], ts: u64, txnid: u64) {
     out[16..LS_HDRLEN].fill(0);
 }
 
-/// The value of `ls` record `i` as built (into `out`; returns its
-/// length): transaction id `1 + h % LS_SYNC_TXNID` (all at or below the
-/// last sync) and a timestamp in that transaction's window, where `h` is
-/// `splitmix64(SEED_LS_HDR + i)`; payload from the pool at `val_off(i)`.
+/// The value of `ls` record `i` as built, into `out`. Returns its length.
+///
+/// The transaction id is `1 + h % LS_SYNC_TXNID`, so all are at or below
+/// the last sync. The timestamp lies in the window of that transaction.
+/// `h` is `splitmix64(SEED_LS_HDR + i)`. The payload comes from the pool
+/// at `val_off(i)`.
 pub fn ls_value(pool: &[u8], i: u64, out: &mut [u8; LS_VALMAX]) -> usize {
     let h = splitmix64(SEED_LS_HDR + i);
     let txnid = 1 + h % LS_SYNC_TXNID;
@@ -215,10 +226,11 @@ pub fn ls_value(pool: &[u8], i: u64, out: &mut [u8; LS_VALMAX]) -> usize {
 }
 
 /// The new value of `ls` record `i` written by put `j` of repetition `it`
-/// of `ls_update` (into `out`; returns its length): transaction id
-/// `LS_SYNC_TXNID + 1 + it`, timestamp `j` ns into that transaction's
-/// window, the same payload length as before, payload at
-/// `val_off(i + it + 1)`.
+/// of `ls_update`, into `out`. Returns its length.
+///
+/// The transaction id is `LS_SYNC_TXNID + 1 + it`. The timestamp is `j` ns
+/// into the window of that transaction. The payload has the same length
+/// as before and comes from the pool at `val_off(i + it + 1)`.
 pub fn ls_update_value(pool: &[u8], i: u64, it: u64, j: u64, out: &mut [u8; LS_VALMAX]) -> usize {
     let txnid = LS_SYNC_TXNID + 1 + it;
     ls_header(out, LS_TS_BASE + txnid * LS_NS_PER_TXN + j, txnid);
@@ -247,9 +259,9 @@ fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
-/// A hash of everything the generator produces for `n` (the `datacheck`
-/// group of `cbench.c` computes the same; `lmdb-bench --check-data`
-/// compares the two).
+/// A hash of everything that the generator produces for `n`. The
+/// `datacheck` group of `cbench.c` computes the same, and
+/// `lmdb-bench --check-data` compares the two.
 pub fn datacheck(n: usize) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325;
     h = fnv(h, rand_keys(n).as_flattened());
@@ -293,8 +305,8 @@ mod tests {
 
     #[test]
     fn generator_is_stable() {
-        // Pinned so that a change here (which would also need one in
-        // cbench.c) does not go unnoticed.
+        // Pinned so that a change here does not go unnoticed. Such a
+        // change would also need one in cbench.c.
         assert_eq!(splitmix64(0), 0xe220_a839_7b1d_cdaf);
         assert_eq!(seq_keys(3)[2][..8], 2u64.to_be_bytes());
         let p = perm(S_DELETE, 100);

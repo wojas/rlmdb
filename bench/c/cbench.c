@@ -1,19 +1,21 @@
 /* cbench: the C side of the LMDB benchmarks.
  *
  * Every workload here has a twin in ../src/workloads.rs that does the same
- * operations in the same order on the Rust library; the data generator is
- * the one of ../src/data.rs (same seeds, same bytes). See ../README.md.
+ * operations in the same order on the Rust library. The data generator is
+ * the one of ../src/data.rs, with the same seeds and the same bytes. See
+ * ../README.md.
  *
  * Usage: cbench <group> <dir> <n> <reps> <sync_commits>
  *
  * Runs one warm-up iteration and <reps> timed ones of each workload of
- * <group> in the environment directory <dir> (created; its data.mdb and
- * lock.mdb are removed before each fresh run and at the end) and prints one
- * line per workload:
+ * <group> in the environment directory <dir>. The directory is created.
+ * Its data.mdb and lock.mdb are removed before each fresh run and at the
+ * end. Prints one line per workload:
  *
  *   RESULT <name> <ns>/<ops> <ns>/<ops> ...
  *
- * one <ns>/<ops> pair (elapsed nanoseconds, operations) per timed rep.
+ * with one <ns>/<ops> pair (elapsed nanoseconds, operations) per timed
+ * rep.
  */
 #include <errno.h>
 #include <stdint.h>
@@ -24,8 +26,9 @@
 /* pthread.h, unistd.h, sys/stat.h; their calls on Windows. */
 #include "../../tests/compat/posix_compat.h"
 #ifdef _MSC_VER
-/* MSVC has <stdatomic.h> only with /experimental:c11atomics: the few
- * operations used here, on Interlocked functions (sequentially consistent). */
+/* MSVC has <stdatomic.h> only with /experimental:c11atomics. So the few
+ * operations used here are built on Interlocked functions, which are
+ * sequentially consistent. */
 typedef volatile long atomic_int;
 #define memory_order_relaxed	0
 #define atomic_load(p)	InterlockedOr((p), 0)
@@ -167,10 +170,13 @@ static void dup_data(uint64_t i, uint64_t j, uint8_t *out)
 }
 
 /* The ls data set (Lightning Stream style records). Every value starts
- * with a 24-byte LS header: timestamp of the last change (big-endian ns
- * since the Unix epoch), transaction id (big-endian), version (0), number
- * of extra 8-byte blocks (0), flags (2 bytes, bit 0: deleted), 4 bytes
- * padding. */
+ * with a 24-byte LS header:
+ *   - timestamp of the last change (big-endian ns since the Unix epoch),
+ *   - transaction id (big-endian),
+ *   - version (0),
+ *   - number of extra 8-byte blocks (0),
+ *   - flags (2 bytes, bit 0: deleted),
+ *   - 4 bytes padding. */
 #define LS_SCALE 5
 #define LS_HDRLEN 24
 #define LS_TXNID 8
@@ -199,9 +205,10 @@ static uint64_t ls_shape(uint64_t i)
 	return splitmix64(SEED_LS_KEYS + 64 * i);
 }
 
-/* The key of ls record i into out; returns its length (20-40 bytes):
- * <host>.<zone>.<tld>, the host label being random letters followed by i
- * in 6 base-36 digits (unique for i < 36^6, random sort order). */
+/* The key of ls record i into out. Returns its length, 20-40 bytes. The
+ * key is <host>.<zone>.<tld>. The host label is random letters followed by
+ * i in 6 base-36 digits, so keys are unique for i < 36^6 and sort in
+ * random order. */
 static size_t ls_key(uint64_t i, uint8_t *out)
 {
 	static const char b36[] = "0123456789abcdefghijklmnopqrstuvwxyz";
@@ -228,8 +235,8 @@ static size_t ls_key(uint64_t i, uint8_t *out)
 	return len;
 }
 
-/* Payload length of ls record i (40-100 bytes, the same for every value
- * the record gets). */
+/* Payload length of ls record i, 40-100 bytes. It is the same for every
+ * value that the record gets. */
 static size_t ls_payload_len(uint64_t i)
 {
 	return 40 + (size_t)((ls_shape(i) >> 40) % 61);
@@ -242,9 +249,10 @@ static void ls_header(uint8_t *out, uint64_t ts, uint64_t txnid)
 	memset(out + 16, 0, LS_HDRLEN - 16);
 }
 
-/* The value of ls record i as built (into out; returns its length): txnid
- * 1 + h % LS_SYNC_TXNID, a timestamp in that txnid's window (h =
- * splitmix64(SEED_LS_HDR + i)), payload from the pool at val_off(i). */
+/* The value of ls record i as built, into out. Returns its length. The
+ * txnid is 1 + h % LS_SYNC_TXNID, with h = splitmix64(SEED_LS_HDR + i).
+ * The timestamp lies in the window of that txnid. The payload comes from
+ * the pool at val_off(i). */
 static size_t ls_value(uint64_t i, uint8_t *out)
 {
 	uint64_t h = splitmix64(SEED_LS_HDR + i);
@@ -256,9 +264,10 @@ static size_t ls_value(uint64_t i, uint8_t *out)
 	return LS_HDRLEN + plen;
 }
 
-/* The new value of ls record i written by put j of rep it of ls_update:
- * txnid LS_SYNC_TXNID + 1 + it, timestamp j ns into its window, payload
- * of the same length at val_off(i + it + 1). */
+/* The new value of ls record i written by put j of rep it of ls_update.
+ * The txnid is LS_SYNC_TXNID + 1 + it. The timestamp is j ns into its
+ * window. The payload has the same length and comes from
+ * val_off(i + it + 1). */
 static size_t ls_update_value(uint64_t i, uint64_t it, uint64_t j,
     uint8_t *out)
 {
@@ -269,7 +278,7 @@ static size_t ls_update_value(uint64_t i, uint64_t it, uint64_t j,
 	return LS_HDRLEN + plen;
 }
 
-/* The transaction id in the LS header of v; exits if v is too short to
+/* The transaction id in the LS header of v. Exits if v is too short to
  * hold a header. */
 static uint64_t ls_txnid(const MDB_val *v)
 {
@@ -292,8 +301,9 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n)
 	return h;
 }
 
-/* The "datacheck" group: a hash of everything the generator produces for
- * n (src/data.rs computes the same; lmdb-bench --check-data compares). */
+/* The "datacheck" group: a hash of everything that the generator produces
+ * for n. src/data.rs computes the same, and lmdb-bench --check-data
+ * compares the two. */
 static void datacheck(size_t n)
 {
 	uint64_t h = 0xcbf29ce484222325ULL;
@@ -421,8 +431,8 @@ static MDB_dbi open_dbi(MDB_env *env, const char *name, unsigned flags)
 	return dbi;
 }
 
-/* Puts keys[order[j]] (or keys[j]) for j < n, vlen-byte values from the
- * pool at val_off(i + vsalt), committing every batch puts. */
+/* Puts keys[order[j]], or keys[j], for j < n. The values have vlen bytes
+ * from the pool at val_off(i + vsalt). Commits every batch puts. */
 static void put_keys(MDB_env *env, MDB_dbi dbi, const uint8_t *keys,
     const uint32_t *order, size_t n, size_t vlen, uint64_t vsalt,
     unsigned flags, size_t batch)
@@ -941,8 +951,9 @@ static void mixed_group(const char *dir, size_t n, int reps)
 	free(keys);
 }
 
-/* A fresh environment holding the ls data set: records 0..nrec put in
- * record order (random key order), committing every BATCH puts. */
+/* A fresh environment holding the ls data set. Records 0..nrec are put in
+ * record order, which is random key order, with a commit every BATCH
+ * puts. */
 static MDB_env *build_ls(const char *dir, size_t nrec, MDB_dbi *dbi)
 {
 	MDB_env *env;
@@ -971,8 +982,8 @@ static MDB_env *build_ls(const char *dir, size_t nrec, MDB_dbi *dbi)
 	return env;
 }
 
-/* The Lightning Stream sync scan: a full MDB_NEXT cursor scan reading the
- * header txnid of every value. Returns the number of records; *changed
+/* The Lightning Stream sync scan: a full MDB_NEXT cursor scan that reads
+ * the header txnid of every value. Returns the number of records. *changed
  * gets the number changed since the last sync (txnid > LS_SYNC_TXNID). */
 static uint64_t ls_changed(MDB_txn *txn, MDB_dbi dbi, uint64_t *changed)
 {

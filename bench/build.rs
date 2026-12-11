@@ -1,27 +1,31 @@
-//! Builds `cbench`, the C side of the benchmarks: `c/cbench.c` linked with
-//! the C library from `../tests/lmdb-c/0.9/{mdb,midl}.c`, compiled with
-//! the flags the interop test bed uses (the upstream `Makefile`'s: `-pthread
-//! -O2 -g -W -Wall -Wno-unused-parameter`, no `MDB_DEBUG`, no `NDEBUG`).
+//! Builds `cbench`, the C side of the benchmarks. It is `c/cbench.c` linked
+//! with the C library from `../tests/lmdb-c/0.9/{mdb,midl}.c`, compiled
+//! with the flags that the interop test bed uses. Those are the flags of
+//! the upstream `Makefile`: `-pthread -O2 -g -W -Wall
+//! -Wno-unused-parameter`, no `MDB_DEBUG`, no `NDEBUG`.
 //!
-//! The executable goes to `$OUT_DIR/bin/cbench`; its path is exported to the
-//! crate as the compile-time environment variable `LMDB_BENCH_CBENCH`; the
-//! C compiler's and rustc's versions as `LMDB_BENCH_CC_VERSION` and
-//! `LMDB_BENCH_RUSTC_VERSION`, for the report.
-//! Nothing is linked into the Rust binary: the C workloads run as a separate
-//! process, like the Rust ones (the driver starts one process per workload
-//! group and implementation).
+//! The executable goes to `$OUT_DIR/bin/cbench`. These compile-time
+//! environment variables are exported to the crate:
 //!
-//! `RLMDB_SKIP_C_BUILD=1` skips the C side, as in `interop/build.rs` (for
-//! `cargo check` of a target without a C toolchain); `cbench` is then
-//! missing and the C compiler's version is `unknown`.
+//! * `LMDB_BENCH_CBENCH` is the path of the executable.
+//! * `LMDB_BENCH_CC_VERSION` and `LMDB_BENCH_RUSTC_VERSION` are the
+//!   versions of the C compiler and of rustc, for the report.
+//!
+//! Nothing is linked into the Rust binary. The C workloads run as a
+//! separate process, like the Rust ones: the driver starts one process per
+//! workload group and implementation.
+//!
+//! `RLMDB_SKIP_C_BUILD=1` skips the C side, as in `interop/build.rs`. It
+//! is for `cargo check` of a target without a C toolchain. `cbench` is
+//! then missing, and the version of the C compiler is `unknown`.
 
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `path.canonicalize()`, without Windows' verbatim prefix (`\\?\C:\...`
-/// becomes `C:\...`), which MinGW's `gcc` does not understand; `path`
-/// itself if it cannot be resolved.
+/// `path.canonicalize()`, without the verbatim prefix of Windows:
+/// `\\?\C:\...` becomes `C:\...`. MinGW's `gcc` does not understand the
+/// prefix. Returns `path` itself if it cannot be resolved.
 fn canonical(path: PathBuf) -> PathBuf {
     let Ok(c) = path.canonicalize() else {
         return path;
@@ -70,8 +74,8 @@ fn main() {
     }
     println!("cargo:rustc-env=LMDB_BENCH_CBENCH={}", exe.display());
 
-    // Compiler versions, for the report (`cl` prints its banner on stderr
-    // and has no `--version`).
+    // Compiler versions, for the report. `cl` prints its banner on stderr
+    // and has no `--version`.
     let cc_version = if skip_c {
         "unknown".to_string()
     } else {
@@ -114,13 +118,15 @@ fn first_line(cmd: &mut Command) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// `true` when building for Windows (the build script runs on the host).
+/// `true` when building for Windows. The build script itself runs on the
+/// host.
 fn target_windows() -> bool {
     env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
 }
 
-/// A `cc::Build` with the upstream Makefile's flags (as `interop/build.rs`,
-/// also for Windows: MinGW without `-pthread`, MSVC with `/W3`).
+/// A `cc::Build` with the flags of the upstream Makefile, as in
+/// `interop/build.rs`. That holds for Windows too: MinGW without
+/// `-pthread`, MSVC with `/W3`.
 fn c_build(lmdb_dir: &Path) -> cc::Build {
     let mut b = cc::Build::new();
     b.include(lmdb_dir)
@@ -140,9 +146,9 @@ fn c_build(lmdb_dir: &Path) -> cc::Build {
     if !target_windows() {
         b.flag("-pthread");
     }
-    // On Android, define `ANDROID`, as Android's build systems do: C 0.9
-    // tests it to build without robust mutexes (bionic has none; mdb.c line
-    // 297).
+    // On Android, define `ANDROID`, as the build systems of Android do.
+    // C 0.9 tests it to build without robust mutexes, which bionic does
+    // not have (mdb.c line 297).
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         b.define("ANDROID", None);
     }
@@ -153,8 +159,9 @@ fn c_build(lmdb_dir: &Path) -> cc::Build {
     b
 }
 
-/// Links `objs` into the executable `exe` with the C compiler (`exe.exe`
-/// on Windows; `cl` needs `advapi32.lib` for C LMDB's mutexes).
+/// Links `objs` into the executable `exe` with the C compiler. On Windows
+/// the executable is `exe.exe`, and `cl` needs `advapi32.lib` for the
+/// mutexes of C LMDB.
 fn link(exe: &Path, objs: &[PathBuf]) -> PathBuf {
     let compiler = cc::Build::new().cargo_metadata(false).get_compiler();
     let exe = if target_windows() {
