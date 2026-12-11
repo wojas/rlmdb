@@ -581,10 +581,24 @@ static void dbi_number_reused(void)
 /* Keys and items of the wrong size                                    */
 /* ------------------------------------------------------------------ */
 
+/* Puts a key and gets it again.
+ *
+ * Integer keys of an odd size make the comparison read one byte outside
+ * each key. That is the byte before the key on a little-endian host and
+ * the byte after it on a big-endian host. rlmdb takes that byte as zero
+ * for the caller's key and reads it from the page for a stored key.
+ *
+ * So the key is found again only if the byte next to the stored key is
+ * zero:
+ *
+ *   - Before the key is the high byte of the key size, which is zero.
+ *   - After the key comes the first byte of the data in LMDB 0.9, and a
+ *     zero padding byte in LMDB 1.0. The data starts with a zero byte, so
+ *     that this byte is zero in both formats. */
 static void put_get(MDB_txn *txn, MDB_dbi dbi, const char *what, const void *kp, size_t ks)
 {
 	char line[128];
-	MDB_val k = val(kp, ks), d = val("data", 4), out;
+	MDB_val k = val(kp, ks), d = val("\0data", 5), out;
 	snprintf(line, sizeof line, "mdb_put(%s)", what);
 	rc_line(line, mdb_put(txn, dbi, &k, &d, 0));
 	k = val(kp, ks);
