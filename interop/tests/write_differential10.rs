@@ -100,7 +100,8 @@ impl Oracle for C10 {
     // The Rust side closes its environment before the C 1.0 tools open
     // it. (comment review: the reason given here was that C 1.0 refuses
     // the version 1 lock file of rlmdb. rlmdb writes version 2 for 1.0
-    // environments now. Check whether this can return `true`.)
+    // environments now. With `true` the tests of this file pass on macOS.
+    // Check Linux, then return `true` or remove the setting.)
     fn shares_open_environments(&self) -> bool {
         false
     }

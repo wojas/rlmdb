@@ -91,7 +91,7 @@ pub trait Oracle {
     /// still holds open. If not, the Rust side closes first. The 1.0
     /// oracle says that they cannot. (comment review: the reason given
     /// was that rlmdb did not write the lock file of 1.0 yet. It does
-    /// now. Check whether the 1.0 oracle still needs this.)
+    /// now, see the note in `interop/tests/write_differential10.rs`.)
     fn shares_open_environments(&self) -> bool {
         true
     }
