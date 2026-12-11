@@ -109,7 +109,8 @@
 #   the VM. The script never changes or removes an entry.
 # * Robust mutexes. QEMU user mode has no robust futexes: a mutex whose
 #   owner died is never marked EOWNERDEAD, in C too.
-#   INTEROP_NO_ROBUST_MUTEX tells the interop tests.
+#   INTEROP_NO_ROBUST_MUTEX tells the interop tests and the capi_misuse
+#   test of rlmdb-capi.
 # * Partial writes. The write(2) of QEMU checks the whole buffer before
 #   writing. A write that runs past a mapping therefore fails with EFAULT
 #   and has written nothing, where Linux writes up to the fault.
