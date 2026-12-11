@@ -133,8 +133,8 @@
 # * Build output goes to a named volume, so that host and container builds
 #   never mix. The volume is per checkout: its name carries a checksum of
 #   the path of the checkout. Every checkout is mounted at the same /work,
-#   so cargo cannot tell their artefacts apart. A shared volume would
-#   serve stale builds of another worktree.
+#   so cargo cannot tell their artefacts apart. A shared volume once
+#   served stale builds of another worktree.
 # * The cargo registry is cached in another named volume.
 # * The C reference sources are in the checkout (tests/lmdb-c), so the
 #   container needs nothing else from the host.

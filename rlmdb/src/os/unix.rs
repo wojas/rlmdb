@@ -796,7 +796,8 @@ impl Drop for LockMap {
 // ---------------------------------------------------------------------------
 // The parts of the interface that Windows does differently (`windows.rs`):
 // how files are opened and identified, the steps of the lock-file protocol,
-// and process liveness. On Unix they are plain calls.
+// and process liveness. On Unix they are the plain calls that the engine
+// used to make itself.
 // ---------------------------------------------------------------------------
 
 /// The descriptor type `copy_to_fd` takes (`mdb_filehandle_t` is an `int`).

@@ -25,8 +25,8 @@ name: CI
 
 on:
   # Pushes to main and pull requests. A branch with a pull request does
-  # not trigger both, which would run every check twice. A branch without
-  # a pull request runs nothing. Start it by hand with workflow_dispatch.
+  # not trigger both: that once ran every check twice. A branch without a
+  # pull request runs nothing. Start it by hand with workflow_dispatch.
   push:
     branches: [main]
   pull_request:

@@ -1635,8 +1635,8 @@ mod tests {
     }
 
     /// A 128 KiB file grown 64 KiB at a time under a reserved view. Every
-    /// page shows, also past the first MiB. There the view faults without
-    /// the explicit extension of the section.
+    /// page shows, also past the first MiB. There the view once faulted,
+    /// without the explicit extension of the section.
     #[test]
     fn reserved_map_follows_the_file_past_the_first_mib() {
         let dir = tempfile::tempdir().unwrap();
