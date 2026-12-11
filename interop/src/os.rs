@@ -137,6 +137,16 @@ fn named_copy_dir(exe: &Path, name: &str) -> io::Result<std::path::PathBuf> {
 ///
 /// Empty if the listing program cannot be run or does not finish within
 /// 60 seconds. It may hang on the same cause as the process.
+///
+/// The report shows the whole command line. Some systems need more than
+/// a plain `ps` for that:
+///
+/// * OpenBSD's `ps` cuts the line at 80 columns when its output is not a
+///   terminal. `-ww` turns that off.
+/// * illumos's `ps` has other field names: `s` for the state and `args`
+///   for the command line. It keeps only the first 80 bytes of the command
+///   line. `pargs -l` adds the whole line. It reads the line from the
+///   process's memory, which works for a process of the same user.
 pub fn process_report(pid: u32) -> String {
     #[cfg(windows)]
     let cmd = {
@@ -151,14 +161,40 @@ pub fn process_report(pid: u32) -> String {
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
         cmd
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "illumos")))]
     let cmd = {
         let mut cmd = Command::new("ps");
+        if cfg!(target_os = "openbsd") {
+            cmd.arg("-ww");
+        }
         cmd.args(["-o", "pid,ppid,state,etime,command", "-p", &pid.to_string()]);
         cmd
     };
+    #[cfg(target_os = "illumos")]
+    let cmd = {
+        let mut cmd = Command::new("ps");
+        cmd.args(["-o", "pid,ppid,s,etime,args", "-p", &pid.to_string()]);
+        cmd
+    };
     let out = stdout_within(cmd, Duration::from_secs(60));
-    String::from_utf8_lossy(&out).trim_end().to_owned()
+    let report = String::from_utf8_lossy(&out).trim_end().to_owned();
+    #[cfg(target_os = "illumos")]
+    let report = report + &illumos_command_line(pid);
+    report
+}
+
+/// The whole command line of process `pid` on illumos, as a line
+/// `command line: ...` that starts with a newline. Empty if `pargs` fails.
+#[cfg(target_os = "illumos")]
+fn illumos_command_line(pid: u32) -> String {
+    let mut cmd = Command::new("pargs");
+    cmd.args(["-l", &pid.to_string()]);
+    let out = stdout_within(cmd, Duration::from_secs(60));
+    let line = String::from_utf8_lossy(&out);
+    match line.trim() {
+        "" => String::new(),
+        line => format!("\ncommand line: {line}"),
+    }
 }
 
 /// What `cmd` writes to stdout, if it finishes within `limit`. It is
