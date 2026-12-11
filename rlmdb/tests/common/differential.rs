@@ -107,6 +107,11 @@ pub trait Oracle {
     /// More checks of a round that agreed in full: `c_env` written by C,
     /// `rust_env` by Rust.
     fn after_round(&self, _c_env: &Path, _rust_env: &Path, _tag: &str) {}
+    /// Environment flags that both sides open with, besides `MDB_NOSYNC`.
+    /// An example is `MDB_WRITEMAP`.
+    fn env_flags(&self) -> u32 {
+        0
+    }
     /// A data file that both sides start from instead of a new
     /// environment. An example is a 0.9 file with a page size that C 0.9
     /// cannot create but opens. Both open it as it is, without a page size
@@ -289,15 +294,18 @@ impl CRun {
         ncur: usize,
         map_size: usize,
     ) -> CRun {
-        let mut child = Command::new(o.writeops())
-            .arg(path)
-            .args([
-                name,
-                &dbflags.to_string(),
-                &ncur.to_string(),
-                &map_size.to_string(),
-                &o.page_size().unwrap_or(0).to_string(),
-            ])
+        let mut cmd = Command::new(o.writeops());
+        cmd.arg(path).args([
+            name,
+            &dbflags.to_string(),
+            &ncur.to_string(),
+            &map_size.to_string(),
+            &o.page_size().unwrap_or(0).to_string(),
+        ]);
+        if o.env_flags() != 0 {
+            cmd.arg(o.env_flags().to_string());
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2102,7 +2110,22 @@ fn rust_end_top(
     }
 }
 
-/// Runs one round in lock step: each op goes to C, then to Rust, and the
+/// Writes what was stored through maps of the data file in `dir` to the
+/// file.
+///
+/// This matters where a file's maps and its descriptors keep their own
+/// copies of its pages, as on OpenBSD. With `MDB_WRITEMAP` and
+/// `MDB_NOSYNC`, the pages stay in the map. The checks read the file with
+/// `read` or `pread`, and they must see those pages.
+///
+/// It calls `rlmdb::flush_file_maps`, which does nothing on other systems.
+fn flush_maps(dir: &Path) {
+    if let Ok(file) = std::fs::File::open(dir.join("data.mdb")) {
+        rlmdb::flush_file_maps(&file).unwrap();
+    }
+}
+
+/// Runs one round in lock step. Each op goes to C, then to Rust, and the
 /// two outputs must be equal.
 pub fn run_round(o: &dyn Oracle, p: &Profile, ncur: usize, ops: Ops<'_>, tag: &str) -> Round {
     run_round_sized(o, p, ncur, ops, tag, 64 << 20)
@@ -2130,7 +2153,7 @@ pub fn run_round_sized(
         .format(o.format())
         .map_size(map_size)
         .max_dbs(8)
-        .flags(EnvironmentFlags::NO_SYNC);
+        .flags(EnvironmentFlags::NO_SYNC | EnvironmentFlags::from_bits_retain(o.env_flags()));
     if let Some(ps) = o.page_size() {
         builder.page_size(ps);
     }
@@ -2192,6 +2215,8 @@ pub fn run_round_sized(
                     // reads. The gap between the nodes and their pointers
                     // holds what the page held before, which `pagecmp`
                     // leaves out too.
+                    flush_maps(cdir.path());
+                    flush_maps(rdir.path());
                     let (cm, rm) = drv.metas_before.take().expect("metas before tp");
                     let step = format!("{tag}: step {} tp", drv.i);
                     check_between(rdir.path(), &rm, drv.page_size, &format!("{step}, Rust"))
@@ -2227,6 +2252,9 @@ pub fn run_round_sized(
             .open(rdir.path())
             .unwrap()
     };
+    // The checks below read the data files through descriptors.
+    flush_maps(cdir.path());
+    flush_maps(rdir.path());
     // Same committed content, valid page usage on both.
     if map_size <= 64 << 20 {
         let (cd, rd) = (o.dump(cdir.path(), "t"), o.dump(rdir.path(), "t"));

@@ -22,11 +22,10 @@ pub const MDB_NOSYNC: u32 = 0x10000;
 pub const MDB_RDONLY: u32 = 0x20000;
 /// `MDB_NOMETASYNC`: do not fsync the meta page after commit.
 pub const MDB_NOMETASYNC: u32 = 0x40000;
-/// `MDB_WRITEMAP`: use a writable memory map. rlmdb does not use one but
-/// keeps the API limits of the flag. See
+/// `MDB_WRITEMAP`: use a writable memory map. See
 /// [`crate::EnvironmentFlags::WRITE_MAP`].
 pub const MDB_WRITEMAP: u32 = 0x80000;
-/// `MDB_MAPASYNC`: asynchronous msync with `MDB_WRITEMAP` (accepted, ignored).
+/// `MDB_MAPASYNC`: asynchronous msync with `MDB_WRITEMAP`.
 pub const MDB_MAPASYNC: u32 = 0x100000;
 /// `MDB_NOTLS`: reader slots are tied to transactions, not threads.
 pub const MDB_NOTLS: u32 = 0x200000;

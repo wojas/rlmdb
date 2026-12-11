@@ -103,7 +103,7 @@ struct opts {
 	int		npos;
 
 	/* environment options, valid for every command */
-	int		nosubdir, notls, nosync, nometasync;
+	int		nosubdir, notls, nosync, nometasync, writemap;
 	int		prevsnapshot;	/* --prevsnapshot: MDB_PREVSNAPSHOT (LMDB 1.0's) */
 	size_t		mapsize;	/* 0: keep the environment's size */
 	unsigned int	maxdbs, maxreaders;

@@ -119,7 +119,7 @@ impl<'env> RwTxn<'env> {
         self.w.pghead = None;
 
         self.page_flush()?;
-        self.core.env.sync(false)?;
+        self.core.env.sync_pages(false, self.core.next_pgno)?;
         Ok(true)
     }
 
@@ -214,7 +214,30 @@ impl<'env> RwTxn<'env> {
     /// and the bytes, in ascending order. Contiguous runs are batched
     /// into one `pwritev` of up to `MDB_COMMIT_PAGES` buffers. That is
     /// C's `iov` array, which is on the stack here too.
+    ///
+    /// With `MDB_WRITEMAP` the pages are in the map already, so nothing is
+    /// written. C's `mdb_page_flush` only clears the dirty flags then.
+    /// `Environment::sync_pages` takes the pages to the disk.
     fn write_runs(&mut self, runs: &[(u64, PageSlot, usize)]) -> Result<()> {
+        if !self.core.dirty.is_mapped() {
+            self.write_batches(runs)?;
+        }
+
+        // Drop the written pages from the dirty list. Both lists are
+        // ascending.
+        let mut next = runs.iter().map(|w| w.0).peekable();
+        self.core.dirty.retain(|pgno, _| {
+            while next.peek().is_some_and(|&w| w < pgno) {
+                next.next();
+            }
+            next.peek() != Some(&pgno)
+        });
+        self.w.dirty_room += runs.len();
+        Ok(())
+    }
+
+    /// The writing part of [`RwTxn::write_runs`].
+    fn write_batches(&self, runs: &[(u64, PageSlot, usize)]) -> Result<()> {
         let ps = self.psize();
         let env = self.core.env;
         let file = env.data_file();
@@ -241,17 +264,6 @@ impl<'env> RwTxn<'env> {
         }
         write_batch(file, &batch[..n], wpos, wsize)?;
         env.invalidate_map(wpos, wsize);
-
-        // Drop the written pages from the dirty list. Both lists are
-        // ascending.
-        let mut next = runs.iter().map(|w| w.0).peekable();
-        self.core.dirty.retain(|pgno, _| {
-            while next.peek().is_some_and(|&w| w < pgno) {
-                next.next();
-            }
-            next.peek() != Some(&pgno)
-        });
-        self.w.dirty_room += runs.len();
         Ok(())
     }
 
@@ -687,6 +699,9 @@ pub(crate) fn write_meta_page(
     restore: Option<&Meta>,
     force_sync: bool,
 ) -> Result<()> {
+    if env.write_map() {
+        return write_meta_mapped(env, toggle, meta, restore, force_sync);
+    }
     let ps = env.page_size();
     let flags = env.raw_flags();
     let off = (toggle * ps + env.layout().meta_offset() + META_MAPSIZE) as u64;
@@ -727,6 +742,95 @@ pub(crate) fn write_meta_page(
     Ok(())
 }
 
+/// [`write_meta_page`] with `MDB_WRITEMAP`, as in the `MDB_WRITEMAP`
+/// branch of `mdb_env_write_meta`.
+///
+/// The tail of the meta page, from `mm_mapsize` on, is written through
+/// the map, with `mm_txnid` last. C stores the other fields, then issues a
+/// barrier, then stores the txnid. The page is then synced with
+/// [`sync_meta_mapped`], unless the flags say not to.
+///
+/// If the sync fails, these steps follow:
+///
+/// 1. `restore` is written over the page in the map, as the failed write
+///    is put back without the flag. C leaves the new page there
+///    (`KNOWN_C_BUGS.md` row 41).
+/// 2. The environment is marked unusable.
+/// 3. The error is returned.
+fn write_meta_mapped(
+    env: &Environment,
+    toggle: usize,
+    meta: &Meta,
+    restore: Option<&Meta>,
+    force_sync: bool,
+) -> Result<()> {
+    if !store_meta_mapped(env, toggle, meta) {
+        env.set_fatal_error();
+        return Err(MdbError::Corrupted.into());
+    }
+    let synced =
+        sync_meta_mapped(env, toggle, force_sync).and_then(|()| env.injected_meta_sync_error());
+    if let Err(e) = synced {
+        if let Some(old) = restore {
+            store_meta_mapped(env, toggle, old);
+        }
+        env.set_fatal_error();
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// Stores the tail of `meta`, from `mm_mapsize` on, in meta page `toggle`
+/// of the writable map. `mm_txnid` comes last, after a fence, as C does
+/// with `MDB_WRITEMAP`.
+///
+/// Returns `false` and stores nothing if the map cannot take it. That is
+/// so if the map is not writable, or if the file is shorter than the meta
+/// pages.
+fn store_meta_mapped(env: &Environment, toggle: usize, meta: &Meta) -> bool {
+    let map = env.data_map();
+    let off = toggle * env.page_size() + env.layout().meta_offset() + META_MAPSIZE;
+    let mut buf = [0u8; META_SIZE];
+    meta.write(&mut buf);
+    let tail = &buf[META_MAPSIZE..];
+    let (fields, txnid) = tail.split_at(tail.len() - 8);
+    let stored = map.write_meta(off, fields);
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    stored && map.write_meta(off + fields.len(), txnid)
+}
+
+/// Syncs meta page `toggle` of the writable map, as `mdb_env_write_meta`
+/// does with `MDB_WRITEMAP`.
+///
+/// * With `NO_SYNC` it does nothing. Without `force_sync`,
+///   `NO_META_SYNC` has the same effect.
+/// * Otherwise it calls `msync`. With `MAP_ASYNC` that is `MS_ASYNC`,
+///   which promises as little as `NO_SYNC`.
+/// * On macOS an `F_FULLFSYNC` follows. On Windows a synchronous sync is
+///   followed by `FlushFileBuffers`.
+fn sync_meta_mapped(env: &Environment, toggle: usize, force_sync: bool) -> std::io::Result<()> {
+    let flags = env.raw_flags();
+    let no_sync = if force_sync {
+        MDB_NOSYNC
+    } else {
+        MDB_NOSYNC | MDB_NOMETASYNC
+    };
+    if flags & no_sync != 0 {
+        return Ok(());
+    }
+    let ps = env.page_size();
+    let asynchronous = flags & MDB_MAPASYNC != 0;
+    env.data_map().sync(toggle * ps, ps, asynchronous)?;
+    // `msync` does not flush the drive's cache on macOS, so C adds an
+    // `F_FULLFSYNC` there. On Windows, `FlushViewOfFile` leaves the pages
+    // in the cache of the file system. C 0.9 does not flush them there
+    // (`KNOWN_C_BUGS.md` row 86).
+    if cfg!(target_vendor = "apple") || (cfg!(windows) && !asynchronous) {
+        os::fdatasync(env.data_file())?;
+    }
+    Ok(())
+}
+
 /// Writes the second meta page of a commit that split the pages it freed
 /// (feature `split-freelist`, [`RwTxn::write_meta`]). Returns whether the
 /// page holds `meta` afterwards.
@@ -735,6 +839,9 @@ pub(crate) fn write_meta_page(
 /// next txnid. It goes into meta page `meta.txnid & 1`, through the
 /// synchronous descriptor unless the environment has `NO_SYNC`. On macOS
 /// an `F_FULLFSYNC` follows.
+///
+/// With `MDB_WRITEMAP` the page is written through the map instead. It is
+/// then synced as [`sync_meta_mapped`] syncs with `force_sync`.
 ///
 /// The caller has published `meta.txnid - 1`, the newest snapshot. So no
 /// reader copies this page unchecked while it is written.
@@ -759,15 +866,25 @@ pub(crate) fn write_duplicate_meta(env: &Environment, meta: &Meta) -> bool {
         (true, Some(f)) => f,
         _ => env.data_file(),
     };
-    let written = os::write_all_at(fd, &buf[META_MAPSIZE..], off).and_then(|()| {
-        if cfg!(target_vendor = "apple") && sync_fd {
-            if let Some(f) = env.meta_file() {
-                os::fdatasync(f)?;
-            }
+    let written = if env.write_map() {
+        // Through the map, as the commit's first meta page.
+        if store_meta_mapped(env, toggle, meta) {
+            sync_meta_mapped(env, toggle, true).and_then(|()| env.injected_meta_sync_error())
+        } else {
+            Err(std::io::Error::other("meta page outside the map"))
         }
-        env.injected_meta_sync_error()
-    });
-    env.invalidate_map((toggle * ps) as u64, ps);
+    } else {
+        let written = os::write_all_at(fd, &buf[META_MAPSIZE..], off).and_then(|()| {
+            if cfg!(target_vendor = "apple") && sync_fd {
+                if let Some(f) = env.meta_file() {
+                    os::fdatasync(f)?;
+                }
+            }
+            env.injected_meta_sync_error()
+        });
+        env.invalidate_map((toggle * ps) as u64, ps);
+        written
+    };
     match written {
         Ok(()) => true,
         Err(_) => {

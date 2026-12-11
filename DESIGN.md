@@ -42,15 +42,8 @@ Out of scope for now (leave the door open, do not design it away):
 * 32-bit targets. The on-disk format depends on `sizeof(size_t)`; we hard-code
   the 64-bit layout and emit `compile_error!` on 32-bit targets.
 * `MDB_VL32`, encryption / checksums (1.0 features, not in 0.9 anyway).
-  `MDB_FIXEDMAP`, `MDB_NOMEMINIT` and `MDB_MAPASYNC` are accepted and
-  ignored (per-process choices; see `COMPATIBILITY.md`).
-* `MDB_WRITEMAP`'s writable map is deferred (not needed for compatibility: it
-  is a per-process choice). The flag is accepted with C's API limits (no
-  nested transactions) and pages are written with `pwrite`; on OpenBSD,
-  which keeps maps apart from descriptor writes, an open for writing with
-  it is refused (`os/mod.rs`). Design `RwTxn` so dirty pages are owned
-  buffers; the writable map can be added later as an alternative page
-  backing.
+  `MDB_FIXEDMAP` and `MDB_NOMEMINIT` are accepted and ignored
+  (per-process choices; see `COMPATIBILITY.md`).
 
 ## Reference material
 
@@ -612,9 +605,9 @@ DUP_FIXED, INTEGER_DUP, REVERSE_DUP, CREATE`), `WriteFlags` (`NO_OVERWRITE,
 NO_DUP_DATA, CURRENT, RESERVE, APPEND, APPEND_DUP, MULTIPLE`), all with the C
 bit values; the heed layer re-exports them under heed's names (`EnvFlags`,
 `DatabaseFlags`, `PutFlags`). Unsupported env flags (`FIXED_MAP`,
-`MAP_ASYNC`, `NO_MEM_INIT`) are accepted and ignored, `WRITE_MAP` is
-accepted with C's limits and refused for writing on OpenBSD (`flags.rs`
-documents each); `PREV_SNAPSHOT` (LMDB 1.0's) works for both formats.
+`NO_MEM_INIT`) are accepted and ignored, `WRITE_MAP` (with `MAP_ASYNC`)
+writes through a writable map with C's limits (`flags.rs` documents
+each); `PREV_SNAPSHOT` (LMDB 1.0's) works for both formats.
 
 Footgun rules: `put`/`del` take `&mut self` so no `&[u8]` borrowed from a
 write txn can be alive across a mutation; a `Dbi` is `Copy` and borrows
@@ -680,6 +673,16 @@ strings match `mdb_strerror`.
   lists, then the map. At commit they are written with `pwritev` batching
   (`mdb_page_flush`, line 3394), data is `fdatasync`ed (or `fsync`/
   `F_FULLFSYNC`), then the meta page is written.
+* With `MDB_WRITEMAP` the dirty pages are the pages of a writable map
+  instead (`core::dirty::PageBuf`, `os::MapPage`), which the write path
+  uses alike through `&mut [u8]`, as C uses `me_map + pgno * psize`. A
+  commit then writes no pages (the meta page through the map, with volatile
+  writes) and syncs with `msync`; spilling (0.9) only marks pages clean, in
+  the order C 0.9's unsorted dirty list gives, and 1.0 never spills. The
+  data file is extended to the map size. The unsafe part is the claim of a
+  page of the map for a write transaction, whose contract `os::MapPage`
+  states: the transaction owns the page (MVCC), and holds one claim per
+  page at most.
 * Spilling (`mdb_page_spill`, line 2080) exists so huge write txns do not
   exhaust memory. Implemented (`core/spill.rs`) with C's exact choice of
   pages, so the free list comes out as C's; spilled pages are read back

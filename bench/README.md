@@ -47,7 +47,9 @@ default 1000), `--dir D` (where the environments are created, default the
 temp directory; everything is deleted afterwards), `--only G1,G2`,
 `--impl both|c|rust`, `--raw` (also print every sample), `--rounds K`
 (run every group K times per side, alternating which side goes first;
-the samples are pooled).
+the samples are pooled), `--writemap` (open every environment with
+`MDB_WRITEMAP`, on both sides; `MDB_NOSYNC` stays where the workloads
+use it).
 
 ### A/B of two versions of `rlmdb`
 
@@ -60,6 +62,17 @@ interleaved:
 cargo build --release -p rlmdb-bench && cp target/release/rlmdb-bench /tmp/rlmdb-bench-old
 # ... change rlmdb ...
 cargo run --release -p rlmdb-bench -- --baseline /tmp/rlmdb-bench-old --rounds 3 --reps 3
+```
+
+`--baseline-writemap` opens the environments of the baseline side
+with `MDB_WRITEMAP` and leaves the other side as it is. With the same
+binary as the baseline, it compares `rlmdb` with and without the flag,
+interleaved ("base" is with the flag, "new" without):
+
+```sh
+cargo build --release -p rlmdb-bench
+target/release/rlmdb-bench --baseline target/release/rlmdb-bench \
+    --baseline-writemap --rounds 3 --reps 3
 ```
 
 The machine this was developed on was shared with other heavy jobs, so

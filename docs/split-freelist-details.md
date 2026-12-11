@@ -282,7 +282,7 @@ a dump since 103 includes nothing of this commit.
 | Nested transactions | their freed pages join the parent's; only the top-level commit saves the free list and writes meta pages. |
 | Spilling during the save | record pages are ordinary dirty pages; spilled ones land in free or new slots. |
 | Transaction IDs near the end of the range | A transaction splits only if the writer after it would still have an ID at least 16 below 2⁶⁴. The highest ID marks a free reader slot, and near 2⁶⁴ C 1.0's per-writer work ID wraps to zero. If a save has already split and the IDs would run out on a rerun, the commit fails with `EOVERFLOW`; falling back to one record there would list pages twice. In practice this is unreachable: it needs about 10¹⁹ commits. |
-| Unchanged | copies and `mdb_stat -ff` walk the free list record by record; `MDB_NOSYNC` syncs nothing and promises nothing, as in stock; with `MDB_WRITEMAP`, rlmdb writes all pages with `pwrite`, meta pages included, so the synced writes need nothing special. |
+| Unchanged | copies and `mdb_stat -ff` walk the free list record by record; `MDB_NOSYNC` syncs nothing and promises nothing, as in stock; with `MDB_WRITEMAP` both meta pages are written through the map and synced with `msync` (`MDB_MAPASYNC` makes that asynchronous and promises as little as `MDB_NOSYNC`), as C writes its meta page with the flag. |
 
 ## 5. What remains
 

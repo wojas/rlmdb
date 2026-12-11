@@ -97,6 +97,17 @@ pub fn cpeer10() -> &'static Path {
     Path::new(env!("INTEROP_CPEER10"))
 }
 
+/// [`cpeer10`] built against a 1.0 library with `-DNDEBUG`.
+///
+/// It runs the C 1.0 peer's commands that write with `MDB_WRITEMAP`
+/// ([`crate::PeerCmd`]). At their commits, the upstream build fails an
+/// assertion once a transaction has loose pages before any page came from
+/// the free DB. Release builds go on, correctly. See `KNOWN_C_BUGS.md`
+/// row 84.
+pub fn cpeer10_ndebug() -> &'static Path {
+    Path::new(env!("INTEROP_CPEER10_NDEBUG"))
+}
+
 /// `c/layout_dump.c` built against the LMDB 1.0 `mdb.c`.
 ///
 /// It prints the same lines as [`layout_dump`] where the structures agree,

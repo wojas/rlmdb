@@ -1422,6 +1422,118 @@ pub fn concurrent_writers_readers(pair: Pair) -> Result<()> {
     Ok(())
 }
 
+/// `MDB_WRITEMAP`: both peers write through their maps.
+///
+/// The scenario runs these steps:
+///
+/// 1. The writer fills a database with the flag. That extends the data
+///    file to the map size, except for 1.0 files on Windows.
+/// 2. A reader of the other peer pins that snapshot.
+/// 3. Writer loops of both peers run with the flag at the same time, next
+///    to reader loops of all three peers.
+///
+/// Then it checks:
+///
+/// * The pinned snapshot still holds the old data. No page it reaches was
+///   written through either map.
+/// * The loops counted every commit.
+/// * The free list accounts for every page.
+///
+/// On OpenBSD, which keeps maps apart from what descriptors write, this
+/// only works if every writer writes through its map.
+pub fn write_map_writers(pair: Pair) -> Result<()> {
+    const MAP: u64 = 1024 * MIB;
+    let small = pair
+        .page_size
+        .is_some_and(|ps| (ps as usize) < crate::scope::os_page_size());
+    if small && pair.peers().contains(&Peer::C10) {
+        skipped(format_args!(
+            "write_map_writers: C 1.0 cannot commit with MDB_WRITEMAP on pages \
+             smaller than the OS's that it was asked for (KNOWN_C_BUGS.md row 85)"
+        ));
+        return Ok(());
+    }
+    let env = new_env(&pair, MAP)?;
+    let wm = ["--writemap"];
+    let old = DataSet::new("data", pair.scaled(1500), 5);
+    old.fill(pair.writer, &env, &wm)?;
+    // The flag sets the data file to the map size on Unix, and for 0.9
+    // files on Windows. C 0.9 does that on Windows also without the flag.
+    // A 1.0 file on Windows grows with the pages written, as with the
+    // reserved section of C 1.0.
+    if !cfg!(windows) || pair.format == Format::V09 {
+        let len = std::fs::metadata(env.data_file())?.len();
+        ensure!(
+            len >= MAP,
+            "data file is {len} bytes after a write with MDB_WRITEMAP, the map {MAP}"
+        );
+    }
+    let mut holder = pair
+        .reader
+        .on("hold-reader", &env)
+        .args([hold_secs().as_str(), "--until-stdin"])
+        .args(old.args())
+        .spawn()?;
+    holder.wait_ready()?;
+    old.delete(pair.writer, &env, 1, &wm)?;
+
+    pair.writer
+        .on("writer-loop", &env)
+        .args(["loop", "0", "1", "--writemap"])
+        .run()?;
+    let secs = loop_secs();
+    let reader_secs = (secs + 0.5).to_string();
+    let mut rl = Vec::new();
+    let mut loopers = pair.peers();
+    loopers.extend(pair.others());
+    for peer in loopers {
+        let mut p = peer
+            .on("reader-loop", &env)
+            .args(["loop", reader_secs.as_str()])
+            .spawn()?;
+        p.wait_ready()?;
+        rl.push((peer, p));
+    }
+    let w1 = pair
+        .writer
+        .on("writer-loop", &env)
+        .args(["loop", &secs.to_string(), "21", "--nosync", "--writemap"])
+        .args(["--max-commits", "1000"])
+        .spawn()?;
+    let w2 = pair
+        .capable(pair.reader, "writer-loop")
+        .on("writer-loop", &env)
+        .args(["loop", &secs.to_string(), "22", "--writemap"])
+        .args(["--max-commits", "1000"])
+        .spawn()?;
+    let w1 = WriterLoopReport::parse(&w1.finish()?.ok()?.stdout)?;
+    let w2 = WriterLoopReport::parse(&w2.finish()?.ok()?.stdout)?;
+    for (peer, p) in rl {
+        finish_reader_loop(peer, p)?;
+    }
+    log(format_args!("writers with MDB_WRITEMAP: {w1:?} {w2:?}"));
+    ensure!(w1.commits > 0 && w2.commits > 0, "a writer did not commit");
+    let last = w1.last_commit.max(w2.last_commit);
+    ensure!(
+        last == 1 + w1.commits + w2.commits,
+        "#commits is {last}, but the writers committed 1 + {} + {}",
+        w1.commits,
+        w2.commits
+    );
+    holder.release()?;
+    let out = holder.finish()?.ok()?;
+    ensure!(
+        out.stdout
+            .contains(&format!("verified db=data keys={} ", old.count)),
+        "held snapshot did not verify the old data:\n{out}"
+    );
+    for peer in pair.peers() {
+        peer.on("reader-loop", &env).args(["loop", "0"]).run()?;
+    }
+    audit(&pair, &env)?;
+    Ok(())
+}
+
 /// After many commits, with nested transactions and aborts, the free list
 /// accounts for every page, and `mdb_stat -ff` agrees with the walk.
 pub fn freelist_after_writer_loop(pair: Pair) -> Result<()> {
@@ -1723,6 +1835,7 @@ pub const PLATFORM_SCENARIOS: &[&str] = &[
     "reader_loop_during_nested",
     "killed_writer",
     "concurrent_writers_readers",
+    "write_map_writers",
     "mvcc_hold_reader",
     "two_phase_commit",
     // Smoke set of the generic scenarios.
@@ -1786,6 +1899,7 @@ macro_rules! __scenario_list {
             copy_dump_equal
             mvcc_hold_reader
             concurrent_writers_readers
+            write_map_writers
             freelist_after_writer_loop
             readers_list
             nested_txns

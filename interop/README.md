@@ -126,7 +126,7 @@ INTEROP_PEER=/path/to/peer cargo test -p rlmdb-interop \
 | `tests/layout.rs` | the C struct layout against DESIGN.md, and every `layout_dump` value against `lmdb::consts`/`lmdb::format::layout` |
 | `tests/oracle10.rs` | the LMDB 1.0 build: tool versions, the `layout_dump10` numbers (page header, `MDB_ovpage`, lock-file header, the `MDB_LOCK_FORMAT` formula, maximum key size), the two dumps lining up, 0.9 and 1.0 refusing each other's environments, `cpeer10`, every 1.0 `mtest*` |
 | `tests/audit10.rs` | `cpeer10 check-freelist` and `pagecmp` on 1.0 files written by the C 1.0 programs (page sizes 256 to 65536, copies, `mtest*`): good files pass, broken copies (leaked page, page used twice, bad `mp_txnid`, `MDB_ovpage`, sub-page flags) fail; `pagecmp` refuses 0.9 against 1.0 |
-| `tests/write_differential10.rs` | the write path of the 1.0 format against C 1.0: the lock-step harness of `rlmdb/tests/common/differential.rs` with `writeops10` at 1, 4, 16 and 64 KiB pages (plain, integer, reverse, DUPSORT, DUPFIXED (items of 1 to 3 bytes also at 256 and 512 B pages; with `writeops10_ndebug`, 1-byte items whose `P_LEAF2` page's `mp_upper` wraps at 64 KiB), deep trees, overwrites, nested transactions, drops, Rust-side spills; `diff10_spill_full_size` `#[ignore]`d), every step compared, then `mdb_dump10`, `cpeer10 check-freelist` and `pagecmp` (page by page, `mp_txnid` included); two-phase commit (`diff10_two_phase_commit`, 256 B to 64 KiB pages): transactions ended by prepare and commit, prepare and abort, commit and rollback, compared page by page after every prepared commit, and the file between the phases checked against each side's committed file |
+| `tests/write_differential10.rs` | the write path of the 1.0 format against C 1.0: the lock-step harness of `rlmdb/tests/common/differential.rs` with `writeops10` at 1, 4, 16 and 64 KiB pages (plain, integer, reverse, DUPSORT, DUPFIXED (items of 1 to 3 bytes also at 256 and 512 B pages; with `writeops10_ndebug`, 1-byte items whose `P_LEAF2` page's `mp_upper` wraps at 64 KiB), deep trees, overwrites, nested transactions, drops, Rust-side spills, `MDB_WRITEMAP` on both sides (`diff10_write_map`, with `writeops10_ndebug`); `diff10_spill_full_size` and `diff10_write_map_full_size` `#[ignore]`d), every step compared, then `mdb_dump10`, `cpeer10 check-freelist` and `pagecmp` (page by page, `mp_txnid` included); two-phase commit (`diff10_two_phase_commit`, 256 B to 64 KiB pages): transactions ended by prepare and commit, prepare and abort, commit and rollback, compared page by page after every prepared commit, and the file between the phases checked against each side's committed file |
 | `tests/capi10.rs` | the C API with 1.0 environments against C 1.0: `cpeer_capi` creates one with `RLMDB_DEFAULT_FORMAT=1.0` (and a 0.9 one without), fills 1.0 files of 1 KiB and 64 KiB pages that `mdb_load10` created (opened without a format request; inline values of 20000 bytes on 64 KiB pages), and `cpeer10 verify`, the C 1.0 page audit, `mdb_dump10` and `mdb_stat10` agree; the reverse with `cpeer10` writing and `cpeer_capi verify`/`dump` reading, keys over 511 bytes from `mdb_load10` included |
 | `tests/tools10.rs` | the Rust tools (`rtools`) on 1.0 files against `mdb_load10` (`-F 1.0` and `RLMDB_DEFAULT_FORMAT=1.0`: same messages, same pages; empty keys), `mdb_stat10` and `mdb_dump10` (every option both have, on `mdb_load10` files at 1, 4, 64 KiB pages and on `mtest*10` environments), `mdb_drop10` (same files, also emptying the main DB), `mdb_copy10` (byte-identical copies), `mdb_dump10 -i` and `mdb_load10 -i` (incremental dumps byte for byte of `mdb_load10` files, on standard output and in `-f` files, the txnids `sscanf` reads or refuses, loads into copies and into a new environment, the same messages; rlmdb alone: cut dumps, 0.9 environments, `-i` always 1.0); C 1.0's process map address is normalised (`KNOWN_C_BUGS.md`, "LMDB 1.0") |
 | `tests/incr10.rs` | incremental backups across C 1.0 and rlmdb: environments the C 1.0 and the Rust peer write in turns (256 B, 1 KiB, OS and 64 KiB pages) dumped at several txnids by `mdb_dump10 -i`, rlmdb's `mdb_dump -i` and `Environment::incr_dump` (the same bytes); a chain (a `mdb_copy10` copy and two increments) loaded by each side into copies of the copy (the source's file byte for byte, `cpeer10 check-freelist` and `verify` pass); a freed and partly reused overflow run, whose stale pages C's dump holds (refused by rlmdb's load) or fails on, and a stale header over a live run that C's dump steps over: rlmdb's dump, loaded by `mdb_load10 -i`, restores the source (`KNOWN_C_BUGS.md` row 72); a `cpeer10` reader making rlmdb's load fail with `EBUSY`, a `cpeer10` writer making it wait, a `cpeer10` process that keeps the environment open reading the loaded snapshot (row 65) |
@@ -208,10 +208,13 @@ sources are vendored in `../tests/lmdb-c/1.0` (`../tests/lmdb-c/README.md`).
   (1.0 only), `mtest10`, `mtest2_10`…`mtest5_10`, `mtest_remap10`,
   `mtest_enc10`, `mtest_enc3_10` (chacha8, built from `chacha8.c`),
   `layout_dump10`, `cpeer10`, `writeops10`, and `writeops10_ndebug`:
-  `writeops` against a 1.0 library built with `-DNDEBUG`, for the one
-  differential test on which C's assertions abort although its arithmetic
+  `writeops` against a 1.0 library built with `-DNDEBUG`, for the
+  differential tests on which C's assertions abort although its arithmetic
   is right (`diff10_dupfixed_1byte_upper_wraps`: `mp_upper` of a
-  `P_LEAF2` page wraps on 64 KiB pages). Not built: `mtest6` (needs `MDB_DEBUG`),
+  `P_LEAF2` page wraps on 64 KiB pages; `diff10_write_map`: C 1.0 with
+  `MDB_WRITEMAP` asserts at a commit with loose pages, `KNOWN_C_BUGS.md`
+  row 84), and `cpeer10_ndebug`, the 1.0 C peer on that library, which
+  runs the peer's commands given `--writemap` for the same reason. Not built: `mtest6` (needs `MDB_DEBUG`),
   `mtest_enc2` and `mtest_enc4` (they load the libsodium module
   `crypto.lm`), `mplay` (a log replayer, not a test).
 * **`cpeer10`** is `c/cpeer*.c` compiled against the 1.0 `lmdb.h` and
@@ -446,6 +449,7 @@ with `cpeer: ` (or `rpeer: `).
 | `--nosubdir` | `MDB_NOSUBDIR`: `<env>` is the data file, lock file `<env>-lock` |
 | `--notls` | `MDB_NOTLS` (default: TLS mode, as C's default) |
 | `--nosync` / `--nometasync` | `MDB_NOSYNC` / `MDB_NOMETASYNC` |
+| `--writemap` | `MDB_WRITEMAP` (`cpeer10`: run by `cpeer10_ndebug`, see above) |
 | `--mapsize N` | `mdb_env_set_mapsize` (default: keep the environment's) |
 | `--maxdbs N` | `mdb_env_set_maxdbs` (default 64) |
 | `--maxreaders N` | `mdb_env_set_maxreaders` (default: LMDB's, 126) |
@@ -589,7 +593,8 @@ first commit, then
 `commits=<n> aborts=<n> nested_commits=<n> nested_aborts=<n> last_commit=<#commits>`.
 Each transaction: read the counters, 1–8 random operations, write the
 counters; one in 6 adds a nested transaction doing the same (committed or
-aborted at random); one in 10 (after the first) aborts the whole
+aborted at random; not with `--writemap`, which refuses nested
+transactions, but the random draw is made all the same); one in 10 (after the first) aborts the whole
 transaction; otherwise set `#commits` and commit. Data, in DB `<db>` and
 DUPSORT DB `<db>.dups` (`dups` for the main DB):
 
@@ -765,6 +770,7 @@ gen 3 4 --intdup --dups 3   value0=000000005e89d359 value1=010000005f89d359 valu
 | `copy_dump_equal` | plain and compacting copies by both peers and `mdb_copy [-c]`: same dumps, valid page usage, compacted copy has no free pages and txnid 1 |
 | `mvcc_hold_reader` | a reader pins a snapshot, the writer deletes and rewrites everything and commits 2000 more txns; the snapshot still verifies the old data; reader table shows the holder |
 | `concurrent_writers_readers` | two writer loops (one per peer of the pair, synced and `--nosync`) and reader loops of all three peers at once; no lost updates, consistent snapshots |
+| `write_map_writers` | `MDB_WRITEMAP`: a fill with the flag extends the data file to the map size; a reader of the other peer pins that snapshot while two writer loops with the flag (one per peer) and reader loops of all three peers run; the pinned snapshot keeps the old data, no lost updates, page audit. Skipped for C 1.0 at pages smaller than the OS's (`KNOWN_C_BUGS.md` row 85) |
 | `freelist_after_writer_loop` | many commits with nested txns and aborts; audit; `mdb_stat -ff` and `stat` agree with the walk |
 | `readers_list` | slots visible across processes both ways, also when the reader peer opened the lock file first; freed on exit |
 | `nested_txns` | `nested-test` twice, checked by both peers |

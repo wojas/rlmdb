@@ -29,6 +29,7 @@
 //! * a pair that a dying process left half written,
 //! * failed meta writes,
 //! * `NO_LOCK`, with a stale reader in the footsteps of another process,
+//! * `WRITE_MAP`,
 //! * that nothing changes with the feature off or where one record
 //!   suffices.
 //!
@@ -820,6 +821,56 @@ fn a_failed_second_meta_write_keeps_the_commit() {
     check_split(&again, t, f);
     check_pair(&again, dir.path(), t, f);
     assert_eq!(again.begin_rw_txn().unwrap().id(), f + 1);
+    check_pages(&again);
+}
+
+/// `WRITE_MAP` with syncs. Both meta pages are written through the map.
+///
+/// The split commit leaves the same records and meta pages as without
+/// the flag. A failed second meta write keeps the commit.
+#[test]
+fn with_write_map() {
+    for (format, psize) in layouts() {
+        let run = |flags: EnvironmentFlags| {
+            let dir = common::tempdir();
+            let mut b = builder(format, psize, true);
+            b.flags(flags);
+            let env = b.open(dir.path()).unwrap();
+            let count = values_for(&env, 2.5);
+            fill(&env, 0, count, 1);
+            let (t, f) = delete_prepared(&env, 0, count);
+            check_split(&env, t, f);
+            check_pair(&env, dir.path(), t, f);
+            check_pages(&env);
+            (free_records(&env), metas(&env, dir.path()))
+        };
+        let (with, without) = (
+            run(EnvironmentFlags::WRITE_MAP),
+            run(EnvironmentFlags::empty()),
+        );
+        assert_eq!(with.0, without.0, "{format:?} {psize:?}: records");
+        assert_eq!(with.1, without.1, "{format:?} {psize:?}: meta pages");
+    }
+
+    let dir = common::tempdir();
+    let mut b = builder(Format::V10, Some(1024), true);
+    b.flags(EnvironmentFlags::WRITE_MAP);
+    let env = std::sync::Arc::new(b.open(dir.path()).unwrap());
+    let count = values_for(&env, 3.5);
+    fill(&env, 0, count, 1);
+    let hooked = std::sync::Arc::clone(&env);
+    env.after_next_meta_write(move || hooked.fail_next_meta_sync(libc::EIO));
+    let (t, f) = delete_prepared(&env, 0, count);
+    assert!(matches!(
+        env.begin_rw_txn().map(drop),
+        Err(rlmdb::Error::Mdb(MdbError::Panic))
+    ));
+    drop(env);
+    let again = builder(Format::V10, Some(1024), false)
+        .open(dir.path())
+        .unwrap();
+    check_split(&again, t, f);
+    check_pair(&again, dir.path(), t, f);
     check_pages(&again);
 }
 

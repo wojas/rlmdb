@@ -1,13 +1,14 @@
 /* Test helper for differential testing of write operations and of the
  * cursor fixups they cause.
  *
- *   writeops <env> <dbname|-> <dbflags> <ncursors> [<mapsize> [<pagesize>]] < script
+ *   writeops <env> <dbname|-> <dbflags> <ncursors> [<mapsize> [<pagesize> [<envflags>]]] < script
  *
  * The script has one op per line on stdin.
  *
  * The program does this:
  *
- * 1. It creates or opens the environment with MDB_NOSYNC. The map is
+ * 1. It creates or opens the environment with MDB_NOSYNC and the flags
+ *    in <envflags>, a decimal number such as MDB_WRITEMAP. The map is
  *    64 MiB unless <mapsize> is given. A <pagesize> other than 0 is set
  *    with mdb_env_set_pagesize, which only LMDB 1.0 has. Built against
  *    0.9, a page size is an error.
@@ -282,25 +283,28 @@ int main(int argc, char **argv)
 	const char *dbname;
 	size_t mapsize = 64 << 20;
 	int pagesize = 0;
+	unsigned int envflags = 0;
 	int rc, ncur, dupsort, depth = 0;
 	/* Keys up to LMDB 1.0's largest (32,698 bytes with 64 KiB pages). */
 	static unsigned char kbuf[1 << 16], dbuf[1 << 20];
 	static char arg[(1 << 21) + 64];
 
-	if (argc < 5 || argc > 7) { fprintf(stderr, "usage\n"); return 2; }
+	if (argc < 5 || argc > 8) { fprintf(stderr, "usage\n"); return 2; }
 	dbname = strcmp(argv[2], "-") ? argv[2] : NULL;
 	dbflags = (unsigned int)strtoul(argv[3], NULL, 10);
 	ncur = atoi(argv[4]);
 	if (argc >= 6)
 		mapsize = (size_t)strtoull(argv[5], NULL, 10);
-	if (argc == 7)
+	if (argc >= 7)
 		pagesize = (int)strtol(argv[6], NULL, 10);
+	if (argc == 8)
+		envflags = (unsigned int)strtoul(argv[7], NULL, 10);
 	if (ncur < 0 || ncur > MAXC) { fprintf(stderr, "ncursors\n"); return 2; }
 	dupsort = (dbflags & MDB_DUPSORT) != 0;
 	if ((rc = mdb_env_create(&env)) || (rc = mdb_env_set_maxdbs(env, 8)) ||
 			(rc = mdb_env_set_mapsize(env, mapsize)) ||
 		(rc = set_pagesize(env, pagesize)) ||
-		(rc = mdb_env_open(env, argv[1], MDB_NOSYNC, 0664)) ||
+		(rc = mdb_env_open(env, argv[1], MDB_NOSYNC | envflags, 0664)) ||
 		(rc = mdb_txn_begin(env, NULL, 0, &txns[0])) ||
 		(rc = mdb_dbi_open(txns[0], dbname, dbflags | MDB_CREATE, &dbi))) {
 		fprintf(stderr, "setup: %s\n", mdb_strerror(rc));

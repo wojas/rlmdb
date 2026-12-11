@@ -84,7 +84,8 @@ PR nn in commit messages, docs and comments (`ITS#nnnn` is safe).
 ## 3. Safety and soundness
 
 * All `unsafe` lives in `rlmdb/src/os/` (mmap, file locks, shared
-  mutexes and semaphores, pread/pwrite, volatile meta reads) and in
+  mutexes and semaphores, pread/pwrite, volatile meta reads and writes,
+  pages of a writable map) and in
   `rlmdb-capi` (FFI). Everything else, including all page parsing and
   B-tree logic, is safe Rust over `&[u8]`. `rlmdb/src/lib.rs` enforces this
   with `deny(unsafe_code)` and per-module `forbid`. No `MaybeUninit`,
@@ -105,9 +106,12 @@ PR nn in commit messages, docs and comments (`ITS#nnnn` is safe).
   volatile reads into an owned value, validate, and re-check `mti_txnid`.
 * `RwTxn` is `!Send` (the Linux writer mutex is thread-owned). Read
   transactions are never thread-bound (`MDB_NOTLS` semantics, always).
-* Dirty pages are owned buffers; readers in a write transaction resolve a
-  page number in the dirty list, then parent lists, then the map. No
-  references into buffers the same transaction may mutate.
+* Dirty pages are owned buffers, or with `MDB_WRITEMAP` pages of the
+  writable map claimed for the transaction (`os::MapPage`: only pages the
+  transaction owns, never two claims of one page); readers in a write
+  transaction resolve a page number in the dirty list, then parent lists,
+  then the map. No references into buffers the same transaction may
+  mutate.
 * `set_map_size` must keep slices of live read transactions valid (maps
   are `Arc`'d; old maps live until their last transaction drops).
 
@@ -342,10 +346,7 @@ around them changes. A change does not have to rewrite the whole file.
 * Windows (64-bit, MSVC and MinGW) is implemented in
   `rlmdb/src/os/windows.rs`, whose module documentation lists every
   Windows decision. Keep every OS specific behind `rlmdb/src/os/`.
-* Possible later: `MDB_WRITEMAP`'s writable map (the flag is accepted
-  with C's API limits, refused for writing on OpenBSD; dirty pages are
-  owned buffers today; keep the page backing replaceable), the typed Rust
-  API, LMDB 1.0
+* Possible later: the typed Rust API, LMDB 1.0
   features beyond its data file (checksums, encryption;
   `DUAL_FORMAT.md` §7) and the format-converting
   copy (`convert-copy`, §4.3). The C API and the tools handle both formats
@@ -357,8 +358,8 @@ around them changes. A change does not have to rewrite the whole file.
   `scripts/check-all.sh` unsets them).
 * Not unless needed and feasible: 32-bit targets (`compile_error!` today;
   the format depends on `sizeof(size_t)`) and `MDB_VL32`.
-* `MDB_FIXEDMAP`, `MDB_MAPASYNC` and `MDB_NOMEMINIT` are accepted and
-  ignored because they are per-process choices.
+* `MDB_FIXEDMAP` and `MDB_NOMEMINIT` are accepted and ignored because
+  they are per-process choices.
 
 Do not design any of these away; do not implement them as a side effect
 of another task either.

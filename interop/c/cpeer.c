@@ -198,6 +198,8 @@ open_env(const struct opts *o, unsigned int extra_flags)
 		flags |= MDB_NOSYNC;
 	if (o->nometasync)
 		flags |= MDB_NOMETASYNC;
+	if (o->writemap)
+		flags |= MDB_WRITEMAP;
 	if (o->prevsnapshot)
 		flags |= CPEER_PREVSNAPSHOT;
 
@@ -365,7 +367,7 @@ usage(void)
 	for (c = commands; c->name; c++)
 		fprintf(stderr, "  %s\n", c->usage);
 	fprintf(stderr,
-		"env options: --nosubdir --notls --nosync --nometasync --mapsize N"
+		"env options: --nosubdir --notls --nosync --nometasync --writemap --mapsize N"
 		" --maxdbs N --maxreaders N --format 0.9|1.0 --pagesize N --prevsnapshot\n"
 		"data options: --dupsort --dupfixed --intkey --intdup --revkey --revdup"
 		" --valsize N --big N --dups N --deleted-every N --per-txn N --append --reserve\n");
@@ -406,6 +408,7 @@ parse_args(int argc, char **argv, struct opts *o)
 		else if (!strcmp(a, "--notls")) o->notls = 1;
 		else if (!strcmp(a, "--nosync")) o->nosync = 1;
 		else if (!strcmp(a, "--nometasync")) o->nometasync = 1;
+		else if (!strcmp(a, "--writemap")) o->writemap = 1;
 		else if (!strcmp(a, "--mapsize")) o->mapsize = parse_u64(optval(argc, argv, &k), a);
 		else if (!strcmp(a, "--maxdbs")) o->maxdbs = parse_u32(optval(argc, argv, &k), a);
 		else if (!strcmp(a, "--maxreaders")) o->maxreaders = parse_u32(optval(argc, argv, &k), a);

@@ -322,7 +322,6 @@ Most programs will not notice any. The ones you might:
   C LMDB allows it, but it is unsafe there.
 - Mistakes that crash C LMDB, such as passing a NULL handle, return
   `EINVAL`.
-- `MDB_WRITEMAP` is accepted, but rlmdb does not write through the map.
 
 [What happens when a program misuses the C API](../c-api/mistakes.md)
 shows, mistake by mistake, what C LMDB and rlmdb do. The

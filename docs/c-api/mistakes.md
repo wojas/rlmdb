@@ -296,7 +296,8 @@ Avoid them with both libraries:
   after the next change.
 - A write into the memory of a value that a get returned. The map is
   read-only, so the program crashes with `SIGSEGV` or `SIGBUS`. With
-  rlmdb's C API this holds with `MDB_WRITEMAP` too.
+  [`MDB_WRITEMAP`](../write-map.md) the map is writable, so the write
+  changes the database instead, as in C LMDB.
 - A value larger than 16 KiB, read earlier in the same write
   transaction, passed to `mdb_put` or `mdb_cursor_put`. In a 1.0
   environment with 64 KiB pages, the limit is 32 KiB.

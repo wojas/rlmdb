@@ -36,6 +36,10 @@ program that opened an environment with a map size of 1 GiB and stored
     with the disk in mind. Environments in format 1.0 grow with their
     data on Windows too.
 
+With [`MDB_WRITEMAP`](../write-map.md), the data file is as long as the
+map on Linux, BSD and macOS too. On most file systems the unused part
+still takes no disk space.
+
 ## Choose a size
 
 The map size is a hard limit. A write that would make the file larger

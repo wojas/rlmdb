@@ -26,6 +26,8 @@
 //!   `10` (`mdb_stat10`, `mtest2_10`, see [`name10`]). `writeops` is also
 //!   built against a 1.0 library built with `-DNDEBUG`
 //!   (`writeops10_ndebug`).
+//!   The 1.0 C peer is also built against that library, as
+//!   `cpeer10_ndebug`. It does the writes with `MDB_WRITEMAP`.
 //!
 //! # Outputs
 //!
@@ -341,9 +343,9 @@ fn build_lmdb10(
     }
 
     // The C peer against the 1.0 API (a superset of 0.9's).
-    let objs = compile(out_dir, "lmdb10_cpeer", lmdb10_dir, peer_srcs);
+    let peer_objs = compile(out_dir, "lmdb10_cpeer", lmdb10_dir, peer_srcs);
     let name = name10("cpeer");
-    let exe = link_with(bin_dir, &name, &objs, &lib_objs, dl_libs());
+    let exe = link_with(bin_dir, &name, &peer_objs, &lib_objs, dl_libs());
     exported.push((name, exe));
 
     // writeops against 1.0. It sets the page size with 1.0's
@@ -379,6 +381,12 @@ fn build_lmdb10(
         .collect();
     let name = "writeops10_ndebug".to_string();
     let exe = link_with(bin_dir, &name, &objs, &ndebug_lib_objs, dl_libs());
+    exported.push((name, exe));
+    // The C peer on that library, for writes with MDB_WRITEMAP. The
+    // upstream build fails an assertion when a commit has loose pages
+    // before any page came from the free DB. See KNOWN_C_BUGS.md row 84.
+    let name = "cpeer10_ndebug".to_string();
+    let exe = link_with(bin_dir, &name, &peer_objs, &ndebug_lib_objs, dl_libs());
     exported.push((name, exe));
 
     // layout_dump includes 1.0's mdb.c, so it only needs midl.o.

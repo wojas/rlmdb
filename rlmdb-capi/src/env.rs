@@ -105,11 +105,11 @@ pub unsafe fn env_create(profile: Profile, env: *mut *mut MDB_env) -> c_int {
 ///   process has the environment open. The differences from C are listed
 ///   at [`rlmdb::EnvironmentFlags::PREV_SNAPSHOT`]: the bugs of C 1.0 are
 ///   not ported (`KNOWN_C_BUGS.md` rows 67 to 71).
-/// * `MDB_FIXEDMAP`, `MDB_MAPASYNC` and `MDB_NOMEMINIT` are accepted and
-///   ignored.
-/// * `MDB_WRITEMAP` is accepted. There is no writable map, but C's limits
-///   apply: no nested transactions. On OpenBSD the flag is refused with
-///   `ENOTSUP`, unless `MDB_RDONLY` drops it.
+/// * `MDB_FIXEDMAP` and `MDB_NOMEMINIT` are accepted and ignored.
+/// * `MDB_WRITEMAP` writes through a writable map. C's limits apply: no
+///   nested transactions.
+/// * `MDB_MAPASYNC` makes the syncs of an `MDB_WRITEMAP` environment
+///   asynchronous.
 /// * `MDB_NOTLS` is accepted. This implementation always behaves that
 ///   way.
 ///

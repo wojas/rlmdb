@@ -338,7 +338,13 @@ pub fn file_size(file: &File) -> io::Result<u64> {
 // The data file map
 // ---------------------------------------------------------------------------
 
-/// A read-only, `MAP_SHARED` memory map of the data file (`me_map`).
+/// A `MAP_SHARED` memory map of the data file (`me_map`).
+///
+/// The map is read-only, unless the environment was opened for writing
+/// with `MDB_WRITEMAP`. Then it is readable and writable. Write
+/// transactions put their dirty pages straight into it, as
+/// [`MapPage`](super::MapPage)s. They write the meta page through it with
+/// [`DataMap::write_meta`].
 ///
 /// The map may be longer than the file, because `map_size` is the maximum
 /// database size. Touching a page beyond the end of the file would raise
@@ -407,9 +413,24 @@ pub fn file_size(file: &File) -> io::Result<u64> {
 /// data or gets `MDB_CORRUPTED`. Formally it is undefined behaviour in
 /// Rust. That is why it is listed with the residual risks
 /// (`rlmdb-capi/DETAILS.md`, "Undefined behaviour that remains").
+///
+/// # A writable map
+///
+/// With `MDB_WRITEMAP`, the writer of this process writes through the map
+/// too. It writes two kinds of pages:
+///
+/// * The pages it allocated, through [`MapPage`](super::MapPage)s. They
+///   are free pages, which no snapshot reaches. There is at most one
+///   `MapPage` for a page, see there.
+/// * The meta pages, with volatile writes.
+///
+/// Readers in this process see those pages only after a commit made them
+/// part of a snapshot. The same holds for pages written with `pwrite`.
 pub struct DataMap {
     ptr: *mut u8,
     len: usize,
+    /// Whether the map is `PROT_READ | PROT_WRITE`, for `MDB_WRITEMAP`.
+    writable: bool,
     /// End of the meta pages: `slice` refuses offsets below it.
     meta_end: usize,
     file: File,
@@ -417,17 +438,31 @@ pub struct DataMap {
     known_file_size: AtomicU64,
 }
 
-// SAFETY: the map is read-only, and the mapping itself is never changed
-// after creation. Concurrent reads from several threads are fine.
+// SAFETY: The mapping itself is never changed after creation. Concurrent
+// reads from several threads are fine. Writes go only to two kinds of
+// pages, which "A writable map" above describes. No other thread reads
+// the pages of a write transaction. The documentation of `MapPage` says
+// why. The meta pages are written and read with volatile accesses.
 unsafe impl Send for DataMap {}
-// SAFETY: see above. All methods take `&self` and only read.
+// SAFETY: see above.
 unsafe impl Sync for DataMap {}
 
 impl DataMap {
     /// Maps `len` bytes of `file` read-only and shared. `random` applies
     /// `madvise(MADV_RANDOM)` (`MDB_NORDAHEAD`). `file` is a duplicate of the
     /// data file handle, kept to refresh the file size.
+    #[cfg(test)]
     pub fn map_readonly(file: File, len: usize, random: bool) -> io::Result<DataMap> {
+        DataMap::map(file, len, random, false)
+    }
+
+    /// Maps `len` bytes of `file`, shared.
+    ///
+    /// The map is read-only, or readable and writable if `writable` is set
+    /// for `MDB_WRITEMAP`. `file` must then be open for writing. `random`
+    /// applies `madvise(MADV_RANDOM)` (`MDB_NORDAHEAD`). `file` is a
+    /// duplicate of the data file handle, kept to refresh the file size.
+    pub fn map(file: File, len: usize, random: bool, writable: bool) -> io::Result<DataMap> {
         if len == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
@@ -442,7 +477,11 @@ impl DataMap {
             libc::mmap(
                 ptr::null_mut(),
                 len,
-                libc::PROT_READ,
+                if writable {
+                    libc::PROT_READ | libc::PROT_WRITE
+                } else {
+                    libc::PROT_READ
+                },
                 libc::MAP_SHARED,
                 file.as_raw_fd(),
                 0,
@@ -461,6 +500,7 @@ impl DataMap {
         Ok(DataMap {
             ptr: ptr as *mut u8,
             len,
+            writable,
             meta_end: 0,
             file,
             known_file_size: AtomicU64::new(size),
@@ -481,8 +521,8 @@ impl DataMap {
         self.len
     }
 
-    /// `true` if the mapping is empty. It never is, because `map_readonly`
-    /// rejects 0.
+    /// `true` if the mapping is empty. It never is, because `map` rejects
+    /// 0.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -508,6 +548,91 @@ impl DataMap {
         // The bytes are not modified while the snapshot of the caller is
         // pinned, see the type documentation.
         Some(unsafe { std::slice::from_raw_parts(self.ptr.add(offset), len) })
+    }
+
+    /// The address of `len` bytes at `offset` of a writable map, for
+    /// [`MapPage::claim`](super::MapPage::claim).
+    ///
+    /// It returns `None` in these cases:
+    ///
+    /// * The map is not writable.
+    /// * The range is empty.
+    /// * The range reaches past the map or the file.
+    /// * The range starts inside the meta pages.
+    pub(super) fn writable_ptr(&self, offset: usize, len: usize) -> Option<*mut u8> {
+        let end = offset.checked_add(len)?;
+        if !self.writable || len == 0 || end > self.len || offset < self.meta_end {
+            return None;
+        }
+        if end as u64 > self.known_file_size.load(Ordering::Relaxed) && !self.refresh_size(end) {
+            return None;
+        }
+        // SAFETY: offset < end <= len, inside the mapping.
+        Some(unsafe { self.ptr.add(offset) })
+    }
+
+    /// Writes `bytes` at `offset` of the meta pages of a writable map, with
+    /// volatile writes.
+    ///
+    /// This is how `mdb_env_write_meta` writes with `MDB_WRITEMAP`. Other
+    /// processes read the meta pages at the same time, with volatile reads.
+    /// They check what they read against the txnid in the lock file.
+    ///
+    /// It returns `false` and writes nothing if the map is not writable, or
+    /// if the range is not inside the meta pages and the file.
+    pub fn write_meta(&self, offset: usize, bytes: &[u8]) -> bool {
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return false;
+        };
+        if !self.writable
+            || end > self.meta_end.min(self.len)
+            || (end as u64 > self.known_file_size.load(Ordering::Relaxed)
+                && !self.refresh_size(end))
+        {
+            return false;
+        }
+        for (i, b) in bytes.iter().enumerate() {
+            // SAFETY: offset + i < end <= len, so the byte is inside the
+            // mapping. The check above made sure that the map is writable
+            // and that the byte is inside the file. The meta pages are
+            // never handed out as slices, because `slice` refuses them.
+            // Everyone reads them with volatile reads. Only the writer
+            // writes them, and it holds the writer lock.
+            unsafe { ptr::write_volatile(self.ptr.add(offset + i), *b) };
+        }
+        true
+    }
+
+    /// Calls `msync` on `len` bytes at `offset` of the map.
+    ///
+    /// The range is widened to whole OS pages and cut at the end of the
+    /// map. The call uses `MS_SYNC`, or `MS_ASYNC` if `asynchronous` is set
+    /// for `MDB_MAPASYNC`.
+    ///
+    /// With `MDB_WRITEMAP` this is how the pages written through the map
+    /// reach the disk. C does the same in `mdb_env_sync` and
+    /// `mdb_env_write_meta`.
+    pub fn sync(&self, offset: usize, len: usize, asynchronous: bool) -> io::Result<()> {
+        let os_page = os_page_size();
+        let start = offset - offset % os_page;
+        let end = offset.saturating_add(len).min(self.len);
+        if start >= end {
+            return Ok(());
+        }
+        let flags = if asynchronous {
+            libc::MS_ASYNC
+        } else {
+            libc::MS_SYNC
+        };
+        // SAFETY: [start, end) lies inside our mapping, because `end` was
+        // cut at the length of the map above. The range starts on an OS
+        // page. msync only writes the mapped pages back to the file.
+        let rc =
+            unsafe { libc::msync(self.ptr.add(start) as *mut libc::c_void, end - start, flags) };
+        if rc != 0 {
+            return Err(last_error());
+        }
+        Ok(())
     }
 
     /// Whether the data file is at least `end` bytes long. Used to check
@@ -589,11 +714,22 @@ impl DataMap {
     }
 }
 
+impl std::fmt::Debug for DataMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataMap")
+            .field("ptr", &self.ptr)
+            .field("len", &self.len)
+            .field("writable", &self.writable)
+            .finish()
+    }
+}
+
 impl Drop for DataMap {
     fn drop(&mut self) {
-        // SAFETY: ptr/len describe a mapping created in map_readonly that has
-        // not been unmapped. No slices outlive `self`, because they borrow
-        // it.
+        // SAFETY: ptr and len describe a mapping that `map` created and
+        // nothing has unmapped. No slices outlive `self`, because they
+        // borrow it. Neither do `MapPage`s, because each holds an `Arc` of
+        // the map.
         unsafe {
             libc::munmap(self.ptr as *mut libc::c_void, self.len);
         }
@@ -852,28 +988,39 @@ pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
     Ok((meta.dev(), meta.ino()))
 }
 
-/// Maps the data file of an environment, of any format, read-only
-/// ([`DataMap::map_readonly`]). Windows maps 0.9 and 1.0 files the way
+/// Maps the data file of an environment, of any format, with
+/// [`DataMap::map`]. The map is read-only, or also writable if `writable`
+/// is set for `MDB_WRITEMAP`. Windows maps 0.9 and 1.0 files the way
 /// their C releases do there.
+///
+/// A writable map needs the file to be as long as the map, see
+/// [`map_needs_file_length`].
 pub fn map_data(
     file: File,
     len: usize,
     random: bool,
     _format: crate::format::layout::Format,
+    writable: bool,
 ) -> io::Result<DataMap> {
-    DataMap::map_readonly(file, len, random)
+    DataMap::map(file, len, random, writable)
 }
 
-/// `false`: a map may reach past the end of the file here. C 0.9 does not
-/// extend the data file on Unix without `MDB_WRITEMAP`.
-pub fn map_needs_file_length(_format: crate::format::layout::Format) -> bool {
-    false
+/// Whether a map of a `format` data file needs the file to be as long as
+/// the map before it is mapped.
+///
+/// Only a writable map (`MDB_WRITEMAP`) needs that. Its pages are written
+/// through the map, and a write past the end of the file would raise
+/// `SIGBUS`. C's `mdb_env_map` sets the length with `ftruncate`. A
+/// read-only map may reach past the end of the file.
+pub fn map_needs_file_length(_format: crate::format::layout::Format, writable: bool) -> bool {
+    writable
 }
 
 /// Extends `file` to `len` bytes if it is shorter. It never shortens the
-/// file. Only Windows needs it before mapping
-/// ([`map_needs_file_length`]). It is the same everywhere, so that the
-/// ordering of the caller can be tested on any system.
+/// file. C's `ftruncate` may shorten it (`KNOWN_C_BUGS.md` row 57).
+///
+/// A writable map needs this before mapping, see
+/// [`map_needs_file_length`].
 pub fn extend_file(file: &File, len: u64) -> io::Result<()> {
     if file_size(file)? >= len {
         return Ok(());

@@ -429,7 +429,14 @@ impl PeerCmd {
     }
 
     fn command(&self) -> Result<Command> {
-        let mut cmd = Command::new(self.peer.bin()?);
+        // When C 1.0 writes with MDB_WRITEMAP, the peer is its NDEBUG
+        // build. See `bins::cpeer10_ndebug` for why.
+        let writemap = self.args.iter().any(|a| a == "--writemap");
+        let bin = match self.peer {
+            Peer::C10 if writemap => bins::cpeer10_ndebug().to_path_buf(),
+            peer => peer.bin()?,
+        };
+        let mut cmd = Command::new(bin);
         cmd.args(&self.args).args(&self.env_args);
         if self.peer == Peer::External {
             cmd.args(external_args());

@@ -1,7 +1,7 @@
 //! `tests/c/capi_writemap.c`: `MDB_WRITEMAP` through the C API.
 //!
-//! rlmdb does not use a writable map. But it keeps what the flag changes
-//! through the API, as C does:
+//! rlmdb writes through a writable map with the flag, as C does. It also
+//! keeps what the flag changes through the API, as C does:
 //!
 //! * `mdb_env_get_flags` reports it.
 //! * `mdb_env_set_flags` cannot change it.
@@ -20,23 +20,18 @@
 //! `MDB_WRITEMAP` and into one opened without, and copies both
 //! (`mdb_env_copy2` with `MDB_CP_COMPACT`).
 //!
-//! * The Rust builds must leave the same files with and without the flag,
-//!   byte for byte.
-//! * C must read them all (`mdb_stat`, the page audit of the C peer) and
-//!   dump the contents of the oracle from them.
+//! * The data file that the Rust builds write with the flag is as long as
+//!   that of C. Both extend it to the map size, except for 1.0 files on
+//!   Windows, which grow with the pages written.
+//! * The data file without the flag is as long as that of C too.
+//! * The two compacting copies are the same byte for byte.
+//! * C reads them all (`mdb_stat`, the page audit of the C peer) and
+//!   dumps the contents of the oracle from them.
 //!
-//! The files are not compared with those of C. C with the flag extends the
-//! data file to the map size, and rlmdb does not, see `COMPATIBILITY.md`.
-//! And the bytes that C leaves uninitialised differ between C and rlmdb,
-//! as they do without the flag.
-//!
-//! # OpenBSD
-//!
-//! On OpenBSD the Rust builds refuse an open for writing with the flag
-//! (`ENOTSUP`, `rlmdb/src/os/mod.rs`). Their trace has the line
-//! `T writemap: open refused` where that of the oracle has the lines of
-//! the environment with the flag. They leave only the environment without
-//! it.
+//! The differential tests compare the pages written with the flag with
+//! those of C, in lock step: `diff_write_map` in
+//! `rlmdb/tests/write_differential.rs` and `diff10_write_map` in
+//! `interop/tests/write_differential10.rs`.
 
 mod common;
 
@@ -47,32 +42,6 @@ use common::*;
 
 /// The environments the program leaves in its scratch directory.
 const ENVS: [&str; 4] = ["writemap", "plain", "writemap-copy", "plain-copy"];
-
-/// Whether the Rust libraries refuse `MDB_WRITEMAP` for an open for
-/// writing. That is so on OpenBSD, which keeps the maps of a file apart
-/// from its descriptors.
-const WRITEMAP_REFUSED: bool = cfg!(target_os = "openbsd");
-
-/// The environments a Rust build leaves.
-fn rust_envs() -> impl Iterator<Item = &'static str> {
-    ENVS.into_iter()
-        .filter(|env| !(WRITEMAP_REFUSED && env.starts_with("writemap")))
-}
-
-/// The trace that a Rust build must print, made from that of the oracle.
-/// It is the same, but where the flag is refused it has one line for those
-/// of the environment with the flag.
-fn rust_trace(oracle: &[&str]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in oracle {
-        if !(WRITEMAP_REFUSED && line.starts_with("T writemap: ")) {
-            out.push(line.to_string());
-        } else if !out.iter().any(|l| l.starts_with("T writemap: ")) {
-            out.push("T writemap: open refused".to_owned());
-        }
-    }
-    out
-}
 
 fn run_capi_writemap(lib: Lib, format: &str) -> (String, PathBuf) {
     let b = builder();
@@ -136,7 +105,7 @@ fn c_reads_environments(scratch: &Path, oracle: &Path, lib: Lib) {
         }
         text
     };
-    for env in rust_envs() {
+    for env in ENVS {
         let path = scratch.join(env);
         run_ok(command_as(&mdb_stat, "mdb_stat").arg("-a").arg(&path));
         run_ok(Command::new(&cpeer).arg("check-freelist").arg(&path));
@@ -173,13 +142,33 @@ fn writemap_limits_match_c() {
         (Lib::Rust10, "1.0"),
     ] {
         let (rust, scratch) = run_capi_writemap(lib, format);
-        assert_eq!(rust_trace(&t09), trace(&rust), "{lib:?} {format}");
-        let pairs = [("writemap", "plain"), ("writemap-copy", "plain-copy")];
-        for (a, b) in pairs.into_iter().filter(|_| !WRITEMAP_REFUSED) {
-            assert!(
-                data_file(&scratch, a) == data_file(&scratch, b),
-                "{lib:?} {format}: {a} and {b} differ"
+        assert_eq!(t09, trace(&rust), "{lib:?} {format}");
+        assert!(
+            data_file(&scratch, "writemap-copy") == data_file(&scratch, "plain-copy"),
+            "{lib:?} {format}: the compacting copies differ"
+        );
+        let oracle = if format == "1.0" {
+            &c10_scratch
+        } else {
+            &c09_scratch
+        };
+        let len = |dir: &Path, env: &str| {
+            std::fs::metadata(dir.join(env).join("data.mdb"))
+                .unwrap()
+                .len()
+        };
+        for env in ["writemap", "plain"] {
+            assert_eq!(
+                len(&scratch, env),
+                len(oracle, env),
+                "{lib:?} {format}: length of {env}'s data file"
             );
+        }
+        // Not on Windows. There C 0.9 sets the file to the map size also
+        // without the flag. A 1.0 file grows with the pages written, with
+        // the flag or without.
+        if !cfg!(windows) {
+            assert!(len(&scratch, "writemap") > len(&scratch, "plain"));
         }
         if format == "1.0" {
             c_reads_environments(&scratch, &c10_scratch, Lib::C10);

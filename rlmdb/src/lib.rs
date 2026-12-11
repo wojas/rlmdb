@@ -227,10 +227,9 @@
 //! * **Untested:** NetBSD, DragonFly and Android. They use the locks, sync
 //!   calls and layouts of C's build there (`COMPATIBILITY.md`).
 //!
-//! `MDB_FIXEDMAP`, `MDB_MAPASYNC` and `MDB_NOMEMINIT` are accepted and
-//! ignored. `MDB_WRITEMAP` is accepted without a writable map and with
-//! C's limits (no nested transactions). On OpenBSD it is refused for
-//! writing. See [`EnvironmentFlags`].
+//! `MDB_FIXEDMAP` and `MDB_NOMEMINIT` are accepted and ignored.
+//! `MDB_WRITEMAP` writes through a writable map, with C's limits: no
+//! nested transactions. See [`EnvironmentFlags`].
 
 // No unsafe code outside `os`, which opts back in with
 // `#![allow(unsafe_code)]`. Every other module additionally forbids it.

@@ -19,6 +19,31 @@
 //! that C leaves uninitialised. This only changes bytes that no reader
 //! ever looks at.
 //!
+//! # Pages of the writable map
+//!
+//! With `MDB_WRITEMAP` a dirty page is not a buffer. It is the page itself
+//! in the writable map, an [`os::MapPage`]. C does the same. Its
+//! `mdb_page_alloc` takes `me_map + pgno * psize`.
+//!
+//! The list claims a page of the map for the transaction when the page
+//! becomes dirty, in [`DirtyPages::add`]. It lets the page go when the page
+//! leaves the list. So committing has nothing to write. A page spilled in
+//! 0.9 is just no longer dirty.
+//!
+//! The list is where the transaction keeps its promise to the map, which
+//! [`os::MapPage`] describes:
+//!
+//! * It claims a page only for a page number that the transaction owns.
+//! * It never claims two pages that overlap.
+//!
+//! Pages of the map are not recycled. They go back to the map.
+//!
+//! C 0.9 keeps the dirty list of such a transaction in the order the pages
+//! became dirty (`mdb_mid2l_append`). `mdb_page_spill` takes pages from the
+//! end of that order, not from the highest page numbers. The list
+//! remembers the order for it, see [`DirtyPages::pgnos_by_age`]. C 1.0
+//! keeps no dirty list with the flag and never spills.
+//!
 //! # Slots
 //!
 //! The buffers live in a slab. A slab is a vector of slots with a free
@@ -123,8 +148,10 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::idl::Id2List;
+use crate::os::{self, DataMap};
 
 /// `mt_spill_pgs`: the numbers of the pages that this transaction wrote to
 /// the data file before commit. See "Nested transactions and spilled
@@ -331,11 +358,65 @@ impl Default for PageSlot {
     }
 }
 
-/// One slot of the slab: a dirty page's number and buffer, or nothing.
+/// The bytes of a dirty page or overflow run.
+///
+/// They are an owned buffer, or with `MDB_WRITEMAP` the page in the
+/// writable map. See "Pages of the writable map" in the module
+/// documentation.
+#[derive(Debug)]
+pub(crate) enum PageBuf {
+    /// A buffer of the transaction's own.
+    Owned(Box<[u8]>),
+    /// The page in the writable map.
+    Mapped(os::MapPage),
+}
+
+impl std::ops::Deref for PageBuf {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        match self {
+            PageBuf::Owned(buf) => buf,
+            PageBuf::Mapped(page) => page,
+        }
+    }
+}
+
+impl std::ops::DerefMut for PageBuf {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            PageBuf::Owned(buf) => buf,
+            PageBuf::Mapped(page) => page,
+        }
+    }
+}
+
+/// How a page that becomes dirty starts ([`DirtyPages::add`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NewPage<'a> {
+    /// Zero-filled.
+    Zeroed,
+    /// A copy of `src`, as long as the page or run.
+    Copy(&'a [u8]),
+    /// `data` at offset `at`, and zeros everywhere else. Each byte is
+    /// written once.
+    Data { at: usize, data: &'a [u8] },
+    /// As it is in the writable map. This is for a spilled page that
+    /// becomes dirty again, and only with `MDB_WRITEMAP`.
+    InPlace,
+}
+
+/// One slot of the slab. It is empty, or it holds a dirty page.
+///
+/// For a dirty page it holds the page number, the bytes and the age. The
+/// age says when the page became dirty, see [`DirtyPages::pgnos_by_age`].
 #[derive(Debug, Default)]
 struct Entry {
     pgno: u64,
-    buf: Option<Box<[u8]>>,
+    age: u64,
+    buf: Option<PageBuf>,
 }
 
 /// The dirty-page list of a write transaction.
@@ -357,6 +438,11 @@ pub(crate) struct DirtyPages {
     /// Where buffers come from and go to. See "Recycled buffers" in the
     /// module documentation.
     pool: PagePool,
+    /// The writable map that holds the dirty pages, and the page size.
+    /// It is set only with `MDB_WRITEMAP`.
+    map: Option<(Arc<DataMap>, usize)>,
+    /// The age the next page to become dirty gets.
+    next_age: u64,
 }
 
 impl DirtyPages {
@@ -383,6 +469,7 @@ impl DirtyPages {
             Some(Entry {
                 pgno: p,
                 buf: Some(buf),
+                ..
             }) if *p == pgno => Some(buf),
             _ => None,
         }
@@ -436,6 +523,7 @@ impl DirtyPages {
             Some(Entry {
                 pgno: p,
                 buf: Some(buf),
+                ..
             }) if *p == pgno => Some(buf),
             _ => None,
         }
@@ -513,13 +601,15 @@ impl DirtyPages {
         })
     }
 
-    /// Puts `buf` into an empty slot for page `pgno`. The page is not yet
-    /// in the index.
-    fn occupy(&mut self, pgno: u64, buf: Box<[u8]>) -> PageSlot {
+    /// Puts `buf` into an empty slot for page `pgno`, as the youngest
+    /// dirty page. The page is not yet in the index.
+    fn occupy(&mut self, pgno: u64, buf: PageBuf) -> PageSlot {
         let entry = Entry {
             pgno,
+            age: self.next_age,
             buf: Some(buf),
         };
+        self.next_age += 1;
         match self.vacant.pop() {
             Some(slot) => {
                 self.slots[slot.0 as usize] = entry;
@@ -539,6 +629,11 @@ impl DirtyPages {
     /// `None` if the page is already dirty, which would be a bug. The
     /// buffer is recycled then.
     pub(crate) fn insert(&mut self, pgno: u64, buf: Box<[u8]>) -> Option<PageSlot> {
+        self.insert_buf(pgno, PageBuf::Owned(buf))
+    }
+
+    /// [`DirtyPages::insert`] of any kind of buffer.
+    fn insert_buf(&mut self, pgno: u64, buf: PageBuf) -> Option<PageSlot> {
         let slot = self.occupy(pgno, buf);
         if self.index.insert(pgno, slot).is_err() {
             vacate(&mut self.slots, &mut self.vacant, &mut self.pool, slot);
@@ -546,6 +641,110 @@ impl DirtyPages {
         }
         self.hint[pgno as usize % HINTS].set(slot);
         Some(slot)
+    }
+
+    /// Makes the list keep its pages in a writable map, or in buffers of
+    /// its own.
+    ///
+    /// `map` is the writable map and its page size, for `MDB_WRITEMAP`.
+    /// `None` means buffers. It is set when a write transaction begins,
+    /// while the list is empty.
+    pub(crate) fn use_map(&mut self, map: Option<(Arc<DataMap>, usize)>) {
+        debug_assert!(self.is_empty());
+        self.map = map;
+    }
+
+    /// Whether the dirty pages are pages of the writable map
+    /// (`MDB_WRITEMAP`).
+    #[inline]
+    pub(crate) fn is_mapped(&self) -> bool {
+        self.map.is_some()
+    }
+
+    /// `mdb_page_dirty`: adds page `pgno`, or a run of pages, of `len`
+    /// bytes. Returns the slot of the page.
+    ///
+    /// `init` says what the page starts with. The page is a buffer of the
+    /// list's own, or with a writable map a page of the map (see
+    /// [`DirtyPages::use_map`]).
+    ///
+    /// It returns `None` and adds nothing in these cases:
+    ///
+    /// * The page is already dirty, or it overlaps a dirty run.
+    /// * With a map, the page is not inside the map and the file, or it is
+    ///   the source of `init` itself.
+    /// * `init` does not fit, or is [`NewPage::InPlace`] without a map.
+    ///
+    /// Each of these would be a bug or a damaged free list.
+    pub(crate) fn add(&mut self, pgno: u64, len: usize, init: NewPage<'_>) -> Option<PageSlot> {
+        let Some((map, ps)) = &self.map else {
+            let buf = match init {
+                NewPage::Zeroed => self.alloc_zeroed(len),
+                NewPage::Copy(src) if src.len() == len => self.alloc_copy(src),
+                NewPage::Data { at, data } => self.alloc_data(len, at, data)?,
+                NewPage::Copy(_) | NewPage::InPlace => return None,
+            };
+            return self.insert(pgno, buf);
+        };
+        if self.overlaps(pgno, len, *ps) {
+            return None;
+        }
+        let offset = usize::try_from(pgno).ok()?.checked_mul(*ps)?;
+        let apart = match init {
+            NewPage::Copy(src) => Some(src),
+            _ => None,
+        };
+        let mut page = os::MapPage::claim(map, offset, len, apart)?;
+        match init {
+            NewPage::Zeroed => page.fill(0),
+            NewPage::Copy(src) if src.len() == len => page.copy_from_slice(src),
+            NewPage::Data { at, data } => {
+                let end = at.checked_add(data.len()).filter(|&end| end <= len)?;
+                page[..at].fill(0);
+                page[at..end].copy_from_slice(data);
+                page[end..].fill(0);
+            }
+            NewPage::InPlace => {}
+            NewPage::Copy(_) => return None,
+        }
+        self.insert_buf(pgno, PageBuf::Mapped(page))
+    }
+
+    /// Whether a run of `len` bytes at `pgno` would overlap a page or run in
+    /// the list. Pages have `ps` bytes.
+    ///
+    /// It overlaps if the nearest dirty page below it reaches into it, or
+    /// if the nearest one from it on starts inside it.
+    fn overlaps(&self, pgno: u64, len: usize, ps: usize) -> bool {
+        let items = self.index.as_slice();
+        let i = self.index.search(pgno);
+        let pages = len.div_ceil(ps.max(1)) as u64;
+        if items.get(i).is_some_and(|&(p, _)| p - pgno < pages) {
+            return true;
+        }
+        let Some(&(below, slot)) = i.checked_sub(1).and_then(|j| items.get(j)) else {
+            return false;
+        };
+        let below_len = self.slots[slot.0 as usize]
+            .buf
+            .as_ref()
+            .map_or(0, |b| b.len());
+        below + (below_len.div_ceil(ps.max(1)) as u64) > pgno
+    }
+
+    /// The page numbers in the order the pages became dirty, oldest first.
+    ///
+    /// This is C 0.9's dirty list with `MDB_WRITEMAP`, see the module
+    /// documentation.
+    pub(crate) fn pgnos_by_age(&self) -> Vec<u64> {
+        let mut aged: Vec<(u64, u64)> = self
+            .index
+            .as_slice()
+            .iter()
+            .map(|&(pgno, slot)| (self.slots[slot.0 as usize].age, pgno))
+            .collect();
+        aged.sort_unstable();
+        aged.into_iter().map(|(_, pgno)| pgno).collect()
     }
 
     /// Removes a page from the list and recycles its buffer. Returns
@@ -568,7 +767,7 @@ impl DirtyPages {
     /// `mdb_dlist_free`: removes all pages and recycles their buffers.
     pub(crate) fn clear(&mut self) {
         for (_, slot) in self.index.as_slice() {
-            if let Some(buf) = self.slots[slot.0 as usize].buf.take() {
+            if let Some(PageBuf::Owned(buf)) = self.slots[slot.0 as usize].buf.take() {
                 self.pool.put(buf);
             }
         }
@@ -598,6 +797,8 @@ impl DirtyPages {
     ///   pages.
     pub(crate) fn recycle(&mut self, max: usize) {
         self.clear();
+        self.map = None;
+        self.next_age = 0;
         self.pool.trim();
         self.index.shrink_to(max);
         self.slots.shrink_to(max);
@@ -656,7 +857,7 @@ impl DirtyPages {
             let slot = match a.next_if(|&(p, _)| p == pgno) {
                 Some((_, s)) => {
                     let old = self.slots[s.0 as usize].buf.replace(buf);
-                    if let Some(old) = old {
+                    if let Some(PageBuf::Owned(old)) = old {
                         self.pool.put(old);
                     }
                     s
@@ -687,7 +888,9 @@ impl DirtyPages {
 /// Empties `slot` of a slab, recycling its buffer.
 fn vacate(slots: &mut [Entry], vacant: &mut Vec<PageSlot>, pool: &mut PagePool, slot: PageSlot) {
     if let Some(buf) = slots[slot.0 as usize].buf.take() {
-        pool.put(buf);
+        if let PageBuf::Owned(buf) = buf {
+            pool.put(buf);
+        }
         vacant.push(slot);
     }
 }
