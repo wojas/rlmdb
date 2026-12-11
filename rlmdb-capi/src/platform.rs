@@ -1,6 +1,9 @@
-//! What differs between Unix and Windows at the C boundary: how a path
-//! argument is read, what an `mdb_filehandle_t` is, the OS page size, and
-//! the text of system error codes.
+//! What differs between Unix and Windows at the C boundary:
+//!
+//! * how a path argument is read,
+//! * what an `mdb_filehandle_t` is,
+//! * the OS page size,
+//! * the text of system error codes.
 //!
 //! On Windows the library follows C LMDB's `_WIN32` paths:
 //!
@@ -30,15 +33,16 @@ use std::path::Path;
 
 use crate::types::mdb_filehandle_t;
 
-/// The path a C string names: its bytes as they are (Unix).
+/// Returns the path that a C string names. On Unix the path is the bytes
+/// of the string as they are.
 #[cfg(unix)]
 pub(crate) fn path_from_c(s: &CStr) -> Cow<'_, Path> {
     use std::os::unix::ffi::OsStrExt;
     Cow::Borrowed(Path::new(std::ffi::OsStr::from_bytes(s.to_bytes())))
 }
 
-/// The path a C string names: UTF-8 (Windows; see the module
-/// documentation).
+/// Returns the path that a C string names. On Windows the string is
+/// UTF-8, see the module documentation.
 #[cfg(windows)]
 pub(crate) fn path_from_c(s: &CStr) -> Cow<'_, Path> {
     match s.to_string_lossy() {
@@ -47,20 +51,23 @@ pub(crate) fn path_from_c(s: &CStr) -> Cow<'_, Path> {
     }
 }
 
-/// The OS page size (`sysconf(_SC_PAGESIZE)`), C's `me_os_psize`.
+/// Returns the OS page size, C's `me_os_psize`. On Unix it comes from
+/// `sysconf(_SC_PAGESIZE)`.
 #[cfg(unix)]
 pub(crate) fn os_page_size() -> usize {
-    // SAFETY: sysconf has no preconditions; _SC_PAGESIZE is always valid.
+    // SAFETY: sysconf has no preconditions. _SC_PAGESIZE is always valid.
     let os = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     usize::try_from(os).unwrap_or(4096)
 }
 
-/// The OS page size (`GetSystemInfo().dwPageSize`), C's `me_os_psize`.
+/// Returns the OS page size, C's `me_os_psize`. On Windows it is the
+/// `dwPageSize` that `GetSystemInfo` reports.
 #[cfg(windows)]
 pub(crate) fn os_page_size() -> usize {
     use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
     let mut si = SYSTEM_INFO::default();
-    // SAFETY: GetSystemInfo only fills the struct we pass; it cannot fail.
+    // SAFETY: GetSystemInfo only fills the struct it is given. It cannot
+    // fail.
     unsafe { GetSystemInfo(&mut si) };
     match si.dwPageSize {
         0 => 4096,
@@ -68,48 +75,50 @@ pub(crate) fn os_page_size() -> usize {
     }
 }
 
-/// `env->me_fd` of an environment that is not open: `-1` on Unix,
-/// `INVALID_HANDLE_VALUE` on Windows.
+/// The `env->me_fd` of an environment that is not open. It is `-1` on
+/// Unix and `INVALID_HANDLE_VALUE` on Windows.
 #[cfg(unix)]
 pub(crate) const NO_HANDLE: mdb_filehandle_t = -1;
 
-/// `env->me_fd` of an environment that is not open: `-1` on Unix,
-/// `INVALID_HANDLE_VALUE` on Windows.
+/// The `env->me_fd` of an environment that is not open. It is `-1` on
+/// Unix and `INVALID_HANDLE_VALUE` on Windows.
 #[cfg(windows)]
 pub(crate) const NO_HANDLE: mdb_filehandle_t = -1isize as mdb_filehandle_t;
 
-/// What C's `mdb_env_copyfd` returns for a descriptor that cannot be one
-/// (negative): the error of its first `write`, `EBADF`.
+/// What C's `mdb_env_copyfd` returns for a negative number, which cannot
+/// be a descriptor. It is `EBADF`, the error of C's first `write`.
 #[cfg(unix)]
 pub(crate) const BAD_HANDLE: std::os::raw::c_int = libc::EBADF;
 
-/// What C's `mdb_env_copyfd` returns for a handle that cannot name a file
-/// (NULL, `INVALID_HANDLE_VALUE`): the error of its first `WriteFile`,
-/// `ERROR_INVALID_HANDLE`.
+/// What C's `mdb_env_copyfd` returns for a handle that cannot name a
+/// file, that is, NULL or `INVALID_HANDLE_VALUE`. It is
+/// `ERROR_INVALID_HANDLE`, the error of C's first `WriteFile`.
 #[cfg(windows)]
 pub(crate) const BAD_HANDLE: std::os::raw::c_int = 6;
 
-/// The `mdb_filehandle_t` of an open file (borrowed: the file keeps it).
+/// Returns the `mdb_filehandle_t` of an open file. It is only borrowed,
+/// and the file keeps it.
 #[cfg(unix)]
 pub(crate) fn raw_handle(file: &File) -> mdb_filehandle_t {
     use std::os::fd::AsRawFd;
     file.as_raw_fd()
 }
 
-/// The `mdb_filehandle_t` of an open file (borrowed: the file keeps it).
+/// Returns the `mdb_filehandle_t` of an open file. It is only borrowed,
+/// and the file keeps it.
 #[cfg(windows)]
 pub(crate) fn raw_handle(file: &File) -> mdb_filehandle_t {
     use std::os::windows::io::AsRawHandle;
     file.as_raw_handle()
 }
 
-/// The descriptor a C caller passed, borrowed for the call, or `None` for
-/// a value that cannot be one (negative).
+/// Borrows the descriptor that a C caller passed, for the call. Returns
+/// `None` for a negative number, which cannot be a descriptor.
 ///
 /// # Safety
 ///
-/// A non-negative `fd` must be an open descriptor that stays open for the
-/// lifetime `'a` (the duration of the call).
+/// A non-negative `fd` must be an open descriptor. It must stay open for
+/// the lifetime `'a`, which is the duration of the call.
 #[cfg(unix)]
 pub(crate) unsafe fn borrow_handle<'a>(
     fd: mdb_filehandle_t,
@@ -118,13 +127,14 @@ pub(crate) unsafe fn borrow_handle<'a>(
     (fd >= 0).then(|| unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) })
 }
 
-/// The handle a C caller passed, borrowed for the call, or `None` for a
-/// value that cannot name a file (NULL, `INVALID_HANDLE_VALUE`).
+/// Borrows the handle that a C caller passed, for the call. Returns
+/// `None` for a value that cannot name a file, that is, NULL or
+/// `INVALID_HANDLE_VALUE`.
 ///
 /// # Safety
 ///
-/// Any other `fd` must be an open handle that stays open for the lifetime
-/// `'a` (the duration of the call).
+/// Any other `fd` must be an open handle. It must stay open for the
+/// lifetime `'a`, which is the duration of the call.
 #[cfg(windows)]
 pub(crate) unsafe fn borrow_handle<'a>(
     fd: mdb_filehandle_t,
@@ -136,8 +146,9 @@ pub(crate) unsafe fn borrow_handle<'a>(
     Some(unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(fd) })
 }
 
-/// `mdb_strerror` of a positive code that is not LMDB's: the C library's
-/// `strerror` (Unix), a string owned by the C library.
+/// Returns the text of `mdb_strerror` for a positive code that is not
+/// LMDB's. On Unix it is the `strerror` of the C library, and the C
+/// library owns the string.
 #[cfg(unix)]
 pub(crate) fn system_strerror(err: i32) -> *mut std::os::raw::c_char {
     // SAFETY: strerror accepts any int and returns a NUL-terminated string
@@ -145,11 +156,16 @@ pub(crate) fn system_strerror(err: i32) -> *mut std::os::raw::c_char {
     unsafe { libc::strerror(err) }
 }
 
-/// `mdb_strerror` of a positive code that is not LMDB's, as C on Windows:
-/// the C runtime's text for `ENOENT`, `EIO`, `ENOMEM`, `EACCES`, `EBUSY`,
-/// `EINVAL` and `ENOSPC`, else the system's message ([`rlmdb::strerror`]).
-/// C formats the message into a buffer on its stack; here each code's text
-/// is made once and kept for the life of the process.
+/// Returns the text of `mdb_strerror` for a positive code that is not
+/// LMDB's. On Windows it is what C gives there:
+///
+/// * the text of the C runtime for `ENOENT`, `EIO`, `ENOMEM`, `EACCES`,
+///   `EBUSY`, `EINVAL` and `ENOSPC`,
+/// * the message of the system for every other code.
+///
+/// [`rlmdb::strerror`] makes both. C formats the message into a buffer on
+/// its stack. Here the text of each code is made once and kept for the
+/// life of the process.
 ///
 /// Three codes get a fixed text (see the module documentation):
 /// `ENOTSUP` is "Operation not supported", where the C runtimes say "not

@@ -1,28 +1,42 @@
 //! `tests/c/capi_writemap.c`: `MDB_WRITEMAP` through the C API.
 //!
-//! rlmdb does not use a writable map, but keeps what the flag changes
-//! through the API as C does: `mdb_env_get_flags` reports it,
-//! `mdb_env_set_flags` cannot change it, a read-only open drops it, and
-//! nested transactions are refused (`MDB_BAD_TXN`, C 0.9's code, also in
-//! the LMDB 1.0 stub, where C 1.0 says `EINVAL`).
+//! rlmdb does not use a writable map. But it keeps what the flag changes
+//! through the API, as C does:
+//!
+//! * `mdb_env_get_flags` reports it.
+//! * `mdb_env_set_flags` cannot change it.
+//! * A read-only open drops it.
+//! * Nested transactions are refused with `MDB_BAD_TXN`. That is the code
+//!   of C 0.9. The LMDB 1.0 stub gives it too, where C 1.0 says `EINVAL`.
+//!
+//! # What the test compares
 //!
 //! The program runs against C LMDB 0.9 and 1.0 (the oracles) and against
-//! the Rust libraries (`librlmdb` with 0.9's and with its own headers, on
-//! both formats, and the 1.0 stub); every run must report no failures and
-//! print the oracle's trace (`T ...` lines). It writes the same into an
-//! environment opened with `MDB_WRITEMAP` and into one opened without,
-//! and copies both (`mdb_env_copy2` with `MDB_CP_COMPACT`): the Rust
-//! builds must leave the same files with and without the flag, byte for
-//! byte, and C must read them all (`mdb_stat`, the C peer's page audit)
-//! and dump the oracle's contents from them. (C with the flag extends the
-//! data file to the map size; rlmdb does not, see `COMPATIBILITY.md`. The
-//! bytes C leaves uninitialised differ between C and rlmdb as they do
-//! without the flag, so the files are not compared with C's.)
+//! the Rust libraries. Those are `librlmdb` with the headers of 0.9 and
+//! with its own, on both formats, and the 1.0 stub. Every run must report
+//! no failures and print the trace of the oracle (`T ...` lines).
+//!
+//! The program writes the same into an environment opened with
+//! `MDB_WRITEMAP` and into one opened without, and copies both
+//! (`mdb_env_copy2` with `MDB_CP_COMPACT`).
+//!
+//! * The Rust builds must leave the same files with and without the flag,
+//!   byte for byte.
+//! * C must read them all (`mdb_stat`, the page audit of the C peer) and
+//!   dump the contents of the oracle from them.
+//!
+//! The files are not compared with those of C. C with the flag extends the
+//! data file to the map size, and rlmdb does not, see `COMPATIBILITY.md`.
+//! And the bytes that C leaves uninitialised differ between C and rlmdb,
+//! as they do without the flag.
+//!
+//! # OpenBSD
 //!
 //! On OpenBSD the Rust builds refuse an open for writing with the flag
-//! (`ENOTSUP`, `rlmdb/src/os/mod.rs`): their trace has the line
-//! `T writemap: open refused` where the oracle's has those of the
-//! environment with the flag, and they leave only the one without it.
+//! (`ENOTSUP`, `rlmdb/src/os/mod.rs`). Their trace has the line
+//! `T writemap: open refused` where that of the oracle has the lines of
+//! the environment with the flag. They leave only the environment without
+//! it.
 
 mod common;
 
@@ -35,8 +49,8 @@ use common::*;
 const ENVS: [&str; 4] = ["writemap", "plain", "writemap-copy", "plain-copy"];
 
 /// Whether the Rust libraries refuse `MDB_WRITEMAP` for an open for
-/// writing (OpenBSD, which keeps a file's maps apart from its
-/// descriptors).
+/// writing. That is so on OpenBSD, which keeps the maps of a file apart
+/// from its descriptors.
 const WRITEMAP_REFUSED: bool = cfg!(target_os = "openbsd");
 
 /// The environments a Rust build leaves.
@@ -45,9 +59,9 @@ fn rust_envs() -> impl Iterator<Item = &'static str> {
         .filter(|env| !(WRITEMAP_REFUSED && env.starts_with("writemap")))
 }
 
-/// The trace a Rust build must print, from the oracle's: the same, but
-/// where the flag is refused, one line for those of the environment with
-/// it.
+/// The trace that a Rust build must print, made from that of the oracle.
+/// It is the same, but where the flag is refused it has one line for those
+/// of the environment with the flag.
 fn rust_trace(oracle: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in oracle {
@@ -63,8 +77,8 @@ fn rust_trace(oracle: &[&str]) -> Vec<String> {
 fn run_capi_writemap(lib: Lib, format: &str) -> (String, PathBuf) {
     let b = builder();
     let exe = b.test_program("capi_writemap", lib);
-    // The program writes copies into it (`mdb_env_copy`): on the disk, see
-    // `Builder::disk_scratch`.
+    // The program writes copies into it (`mdb_env_copy`), so it is on the
+    // disk, see `Builder::disk_scratch`.
     let scratch = b.disk_scratch(&format!("writemap-{}-{format}", lib.name()));
     let out = Command::new(&exe)
         .arg(&scratch)
@@ -95,18 +109,20 @@ fn data_file(scratch: &Path, env: &str) -> Vec<u8> {
     std::fs::read(scratch.join(env).join("data.mdb")).unwrap()
 }
 
-/// `lib`'s C tools and peer read every environment a Rust build left in
-/// `scratch`:
-/// `mdb_stat -a` and the page audit (`cpeer check-freelist`) succeed, and
-/// `mdb_dump` prints what it prints for the oracle's environment (or
-/// copy) without the flag (in `oracle`, written by `lib` itself).
+/// Checks that the C tools and peer of `lib` read every environment that a
+/// Rust build left in `scratch`.
+///
+/// * `mdb_stat -a` and the page audit (`cpeer check-freelist`) succeed.
+/// * `mdb_dump` prints what it prints for the environment (or copy) of the
+///   oracle without the flag. That one is in `oracle`, written by `lib`
+///   itself.
 fn c_reads_environments(scratch: &Path, oracle: &Path, lib: Lib) {
     let b = builder();
     let mdb_stat = b.tool("mdb_stat", lib);
     let mdb_dump = b.tool("mdb_dump", lib);
     let cpeer = b.cpeer(lib);
     // The main DB (`mdb_dump` alone) and the named ones (`-a`), without
-    // the `mapaddr` line (C 1.0 reports the address of its map).
+    // the `mapaddr` line. C 1.0 reports the address of its map.
     let dump = |path: &Path| {
         let mut text = String::new();
         for args in [&[][..], &["-a"][..]] {
@@ -124,8 +140,8 @@ fn c_reads_environments(scratch: &Path, oracle: &Path, lib: Lib) {
         let path = scratch.join(env);
         run_ok(command_as(&mdb_stat, "mdb_stat").arg("-a").arg(&path));
         run_ok(Command::new(&cpeer).arg("check-freelist").arg(&path));
-        // (The main DB's dump holds the named DB's record, whose root page
-        // a compacting copy moves.)
+        // The dump of the main DB holds the record of the named DB, whose
+        // root page a compacting copy moves.
         let want = if env.ends_with("-copy") {
             "plain-copy"
         } else {
@@ -146,8 +162,8 @@ fn writemap_limits_match_c() {
     assert!(c10.starts_with("library: LMDB 1.0."), "{c10}");
     let t09 = trace(&c09);
     assert!(t09.len() > 30, "{c09}");
-    // Both C releases print the same trace (the return codes that differ
-    // are checked, not traced).
+    // Both C releases print the same trace. The return codes that differ
+    // are checked, not traced.
     assert_eq!(t09, trace(&c10));
 
     for (lib, format) in [

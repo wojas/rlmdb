@@ -3,11 +3,13 @@
  *   capi_whoami <dir>
  *
  * Prints what mdb_version() returns and creates an environment in <dir>
- * with no settings, so that the caller can tell which library ran and
- * which format it gave a new environment. Uses lmdb.h's functions only
- * (C 0.9's or C 1.0's header): the install test links it against a shared
- * C LMDB and runs it with rlmdb's stand-ins for C in front, or links it
- * against an installed librlmdb.
+ * with no settings. So the caller can tell which library ran and which
+ * format it gave a new environment.
+ *
+ * It uses the functions of lmdb.h only, with the header of C 0.9 or of
+ * C 1.0. The install test links it against a shared C LMDB and runs it
+ * with the stand-ins of rlmdb for C in front, or links it against an
+ * installed librlmdb.
  */
 #include <stdio.h>
 #include <stdlib.h>

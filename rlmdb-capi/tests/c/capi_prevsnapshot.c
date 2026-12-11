@@ -3,25 +3,38 @@
  *   capi_prevsnapshot <scratch-dir> <format: 0.9|1.0>
  *   capi_prevsnapshot <scratch-dir> <format> shared <env>
  *
- * A program written for LMDB 1.0's API. Built against C LMDB 1.0 (the
- * oracle), against rlmdb's LMDB 1.0 stub (-DLMDB_RUST; a program built for
- * C 1.0) and against librlmdb with rlmdb's headers (-DLMDB_RUST
- * -DLMDB_LIBRLMDB), which runs it on environments of the format asked for
- * (rlmdb_env_set_format; rlmdb takes the flag in both formats); the C
- * library and the stub make 1.0 environments. Every build must pass the
- * same checks and print the same trace ("T ..." lines), except where C 1.0
- * has a bug rlmdb does not port (KNOWN_C_BUGS.md rows 67, 69 and 71) or
- * where rlmdb refuses what C does not coordinate (two MDB_NOLOCK handles):
- * there BY_LIB() checks each build's own result, and the trace says
- * nothing.
+ * A program written for the API of LMDB 1.0. It is built three times:
+ *
+ * - against C LMDB 1.0, the oracle,
+ * - against the LMDB 1.0 stub of rlmdb (-DLMDB_RUST), as a program built
+ *   for C 1.0,
+ * - against librlmdb with the headers of rlmdb (-DLMDB_RUST
+ *   -DLMDB_LIBRLMDB). That build runs on environments of the format
+ *   asked for (rlmdb_env_set_format). rlmdb takes the flag in both
+ *   formats.
+ *
+ * The C library and the stub make 1.0 environments.
+ *
+ * Every build must pass the same checks and print the same trace
+ * ("T ..." lines). There are two exceptions:
+ *
+ * - where C 1.0 has a bug that rlmdb does not port (KNOWN_C_BUGS.md rows
+ *   67, 69 and 71),
+ * - where rlmdb refuses what C does not coordinate (two MDB_NOLOCK
+ *   handles).
+ *
+ * There BY_LIB() checks the result of each build on its own, and the
+ * trace says nothing.
  *
  * The first form runs alone. The test (tests/capi_prevsnapshot.rs)
  * compares its environments "prev-commit", "copy-compact",
  * "prepared-commit", "prepared-rollback", "rollback-prev" and
- * "rollback-prev-commit" byte for byte with C 1.0's,
- * and audits them. The second form runs while the test has <env> open
- * (after two commits: a=1, then b=2): a writer gets MDB_ENV_BUSY, a
- * read-only handle reads the previous snapshot.
+ * "rollback-prev-commit" byte for byte with those of C 1.0, and audits
+ * them.
+ *
+ * The second form runs while the test has <env> open, after two commits:
+ * a=1, then b=2. A writer gets MDB_ENV_BUSY, and a read-only handle
+ * reads the previous snapshot.
  *
  * Prints "capi_prevsnapshot: N checks, F failures" and exits 1 on
  * failures.
@@ -82,8 +95,8 @@ static void env_path(char *path, size_t size, const char *name)
 	mkdir(path, 0775);
 }
 
-/* A new environment handle of the format asked for: the 1.0 libraries
- * make 1.0 environments, librlmdb is asked for the format. */
+/* A new environment handle of the format asked for. The 1.0 libraries
+ * make 1.0 environments, and librlmdb is asked for the format. */
 static MDB_env *create_env(void)
 {
 	MDB_env *env;
@@ -95,8 +108,8 @@ static MDB_env *create_env(void)
 	return env;
 }
 
-/* Opens <scratch>/<name> with `flags`; returns mdb_env_open's result and
- * the handle in *envp (closed on failure). */
+/* Opens <scratch>/<name> with `flags`. Returns the result of
+ * mdb_env_open, and the handle in *envp (closed on failure). */
 static int open_env(const char *name, unsigned flags, MDB_env **envp)
 {
 	char path[1200];
@@ -188,9 +201,9 @@ static void test_flag(void)
 	RC(mdb_env_set_flags(env, MDB_PREVSNAPSHOT, 0), EINVAL);
 	put(env, "a", "1");
 	T("new: after a commit: flag %#x, last txnid %zu", prev_flag(env), last_txnid(env));
-	/* C 1.0 published the previous snapshot's txnid at the commit
-	 * (row 67): its readers do not see it, its next writer overwrites
-	 * it. */
+	/* C 1.0 published the txnid of the previous snapshot at the commit
+	 * (row 67). Its readers do not see the commit, and its next writer
+	 * overwrites it. */
 	SAME(contents(env), BY_LIB("@0", "a=1 @1"));
 	put(env, "b", "2");
 	SAME(contents(env), BY_LIB("b=2 @1", "a=1 b=2 @2"));
@@ -254,8 +267,8 @@ static void test_previous_snapshot(void)
 	T("prev: %s", contents(env));
 	mdb_env_close(env);
 
-	/* The second commit after the open: C 1.0 published the previous
-	 * snapshot's txnid at the first one, so the second one began from
+	/* The second commit after the open. C 1.0 published the txnid of the
+	 * previous snapshot at the first one. So the second one began from
 	 * that snapshot and overwrote the first (row 67). */
 	two_commits("prev-two");
 	OK(open_env("prev-two", MDB_PREVSNAPSHOT, &env));
@@ -284,10 +297,10 @@ static void test_copy(void)
 	OK(open_env("copy-compact", MDB_RDONLY, &copy));
 	T("copy: compacting: %s", contents(copy));
 	mdb_env_close(copy);
-	/* C 1.0's plain copy holds both meta pages as they are, and the
-	 * pages up to the previous snapshot's last one: its newer meta page
-	 * names pages it lacks (row 69). rlmdb's is a copy of the previous
-	 * snapshot. */
+	/* The plain copy of C 1.0 holds both meta pages as they are, and the
+	 * pages up to the last one of the previous snapshot. So its newer
+	 * meta page names pages that it lacks (row 69). That of rlmdb is a
+	 * copy of the previous snapshot. */
 	RC(open_env("copy-plain", MDB_RDONLY, &copy), BY_LIB(MDB_PAGE_NOTFOUND, 0));
 	if (copy) {
 		SAME(contents(copy), "a=1 @1");
@@ -305,8 +318,8 @@ static void test_nolock(void)
 	two_commits("nolock");
 	OK(open_env("nolock", MDB_PREVSNAPSHOT | MDB_NOLOCK, &env));
 	T("nolock: flag %#x, %s", prev_flag(env), contents(env));
-	/* rlmdb's MDB_NOLOCK handles of one file share their readers and
-	 * writer lock; a handle on the previous snapshot has the file to
+	/* The MDB_NOLOCK handles of rlmdb of one file share their readers
+	 * and writer lock. A handle on the previous snapshot has the file to
 	 * itself until its first commit. C coordinates nothing. */
 	RC(open_env("nolock", MDB_NOLOCK, &other), BY_LIB(0, EBUSY));
 	if (other)
@@ -321,9 +334,9 @@ static void test_nolock(void)
 	mdb_env_close(env);
 }
 
-/* Two-phase commit: the commit of a prepared transaction is the first
- * commit (C reaches the same code from it); a rollback while the flag is
- * set. */
+/* Two-phase commit. The commit of a prepared transaction is the first
+ * commit, and C reaches the same code from it. Also a rollback while the
+ * flag is set. */
 static void test_two_phase(void)
 {
 	MDB_env *env;
@@ -364,13 +377,15 @@ static void test_two_phase(void)
 	mdb_env_close(env);
 
 	/* A rollback while the flag is set. The environment reports the
-	 * previous snapshot's txnid; the newest commit, one more, is the one
-	 * to roll back, and the reported one cannot be. Both write C's page
-	 * and publish the previous txnid. C keeps the flag, whose rule then
-	 * picks the page just written: mdb_env_info and mdb_env_stat report
-	 * txnid 0 and an empty main DB (its read transactions follow the lock
-	 * file and still read the previous snapshot); rlmdb ends the flag, as
-	 * the first commit does (row 71). A second rollback fails in both. */
+	 * txnid of the previous snapshot. The newest commit, one more, is the
+	 * one to roll back, and the reported one cannot be. Both builds write
+	 * the page of C and publish the previous txnid.
+	 *
+	 * C keeps the flag, whose rule then picks the page just written. So
+	 * mdb_env_info and mdb_env_stat report txnid 0 and an empty main DB.
+	 * Its read transactions follow the lock file and still read the
+	 * previous snapshot. rlmdb ends the flag, as the first commit does
+	 * (row 71). A second rollback fails in both. */
 	for (i = 0; i < 2; i++) {
 		const char *name = i ? "rollback-prev-commit" : "rollback-prev";
 		MDB_stat st;
@@ -399,7 +414,7 @@ static void test_two_phase(void)
 }
 
 /* While another process has <env> open: no writer on the previous
- * snapshot; a read-only handle reads it. */
+ * snapshot. A read-only handle reads it. */
 static void test_shared(const char *path)
 {
 	MDB_env *env;

@@ -1,14 +1,23 @@
 //! `EnvironmentFlags::PREV_SNAPSHOT` (LMDB 1.0's `MDB_PREVSNAPSHOT`), in
-//! environments of both formats: the previous snapshot until the first
-//! commit, the exclusive lock until then, `MDB_ENV_BUSY` for a writer that
-//! is not alone, read-only handles alone and next to other processes,
-//! `NO_LOCK` handles, and copies. The other process is this test binary
-//! run again ([`Peer`]). C 0.9 reads and audits the 0.9 files the tests
-//! leave (C 1.0 does the same for 1.0 files in `rlmdb-capi/tests` and
-//! `interop`); C 1.0 behaves differently in five places, which the tests
-//! name (`KNOWN_C_BUGS.md` rows 67 to 71). Two-phase commit: a prepared
-//! transaction's commit ends the flag as a plain commit does, and so does a
-//! rollback.
+//! environments of both formats.
+//!
+//! The tests cover:
+//!
+//! * the previous snapshot until the first commit,
+//! * the exclusive lock until then,
+//! * `MDB_ENV_BUSY` for a writer that is not alone,
+//! * read-only handles, alone and next to other processes,
+//! * `NO_LOCK` handles,
+//! * copies,
+//! * two-phase commit. The commit of a prepared transaction ends the flag
+//!   as a plain commit does, and so does a rollback.
+//!
+//! The other process is this test binary run again ([`Peer`]).
+//!
+//! C 0.9 reads and audits the 0.9 files that the tests leave. C 1.0 does
+//! the same for 1.0 files in `rlmdb-capi/tests` and `interop`. C 1.0
+//! behaves differently in five places, which the tests name
+//! (`KNOWN_C_BUGS.md` rows 67 to 71).
 
 mod common;
 
@@ -58,8 +67,8 @@ fn contents(env: &Environment) -> (String, u64) {
     (items.join(" "), txn.id())
 }
 
-/// A new environment of `format` in `dir` after two commits: `a=1` (txn
-/// 1), `b=2` (txn 2).
+/// Makes a new environment of `format` in `dir` and commits twice: `a=1`
+/// in transaction 1, `b=2` in transaction 2.
 fn two_commits(dir: &Path, format: Format) {
     let env = open(dir, format, EnvironmentFlags::empty()).unwrap();
     put(&env, "a", "1");
@@ -70,8 +79,10 @@ fn has_prev(env: &Environment) -> bool {
     env.flags().contains(EnvironmentFlags::PREV_SNAPSHOT)
 }
 
-/// C 0.9 reads a 0.9 environment and its page audit passes (1.0
-/// environments: `interop`, `rlmdb-capi/tests/capi_prevsnapshot.rs`).
+/// C 0.9 reads a 0.9 environment, and its page audit passes.
+///
+/// For a 1.0 environment this does nothing. Those are checked in `interop`
+/// and `rlmdb-capi/tests/capi_prevsnapshot.rs`.
 fn c_reads(dir: &Path, format: Format, want: &str) {
     if format != Format::V09 {
         return;
@@ -115,8 +126,8 @@ fn previous_snapshot_until_the_first_commit() {
         assert!(has_prev(&env));
         assert_eq!(contents(&env), ("a=1".into(), 1));
 
-        // The write transaction begins from the previous snapshot (txnid
-        // 2 again), and its commit discards the latest one.
+        // The write transaction begins from the previous snapshot, so it
+        // has txnid 2 again. Its commit discards the latest snapshot.
         let txn = env.begin_rw_txn().unwrap();
         assert_eq!(txn.id(), 2);
         drop(txn);
@@ -124,7 +135,7 @@ fn previous_snapshot_until_the_first_commit() {
         assert!(!has_prev(&env));
         assert_eq!(contents(&env), ("a=1 c=3".into(), 2));
         assert_eq!(env.info().unwrap().last_txnid, 2);
-        // The next commit keeps it (C 1.0 overwrites it: row 67).
+        // The next commit keeps it. C 1.0 overwrites it (row 67).
         put(&env, "d", "4");
         assert_eq!(contents(&env), ("a=1 c=3 d=4".into(), 3));
         drop(env);
@@ -134,7 +145,8 @@ fn previous_snapshot_until_the_first_commit() {
         drop(env);
         c_reads(dir.path(), format, "a=1 c=3 d=4");
 
-        // Read-only, alone: the previous snapshot, until it is closed.
+        // A read-only handle that is alone has the previous snapshot until
+        // it is closed.
         let ro = EnvironmentFlags::READ_ONLY | EnvironmentFlags::PREV_SNAPSHOT;
         let env = open(dir.path(), format, ro).unwrap();
         assert!(has_prev(&env));
@@ -164,8 +176,9 @@ fn new_environment() {
 }
 
 /// The previous snapshot is the older of the two meta pages, also after a
-/// commit that grew the data file: the write transaction allocates from
-/// its end of the file, and its commit leaves a file the C peers audit.
+/// commit that grew the data file. The write transaction allocates from
+/// the end of the file as that snapshot has it. Its commit leaves a file
+/// that the C peers audit.
 #[test]
 fn commit_on_a_previous_snapshot_with_more_pages() {
     for format in FORMATS {
@@ -212,8 +225,8 @@ fn commit_on_a_previous_snapshot_with_more_pages() {
 }
 
 /// A plain copy of an environment opened with the flag is a copy of the
-/// previous snapshot, as a compacting copy is: both meta pages name it
-/// (C 1.0's plain copy names the latest commit: row 69).
+/// previous snapshot, as a compacting copy is. Both meta pages of the copy
+/// name it. The plain copy of C 1.0 names the latest commit (row 69).
 #[test]
 fn copies_hold_the_previous_snapshot() {
     for format in FORMATS {
@@ -241,8 +254,8 @@ fn copies_hold_the_previous_snapshot() {
                 assert_eq!(contents(&c).0, "a=1", "{format:?} {flags:?} {compact}");
                 if !compact {
                     assert_eq!(c.info().unwrap().last_txnid, 1);
-                    // Both meta pages: the previous snapshot of the copy
-                    // is the same one.
+                    // Both meta pages name it. So the previous snapshot of
+                    // the copy is the same one.
                     drop(c);
                     let c = open(copy.path(), format, EnvironmentFlags::PREV_SNAPSHOT).unwrap();
                     assert_eq!(contents(&c), ("a=1".into(), 1));
@@ -276,19 +289,20 @@ fn no_lock_handle_holds_the_file_until_its_first_commit() {
         );
         put(&env, "c", "3");
         assert!(!has_prev(&env));
-        // Now an ordinary NO_LOCK handle: others share the file.
+        // Now it is an ordinary NO_LOCK handle, and others share the file.
         let other = open(dir.path(), format, nolock).unwrap();
         assert_eq!(contents(&other), ("a=1 c=3".into(), 2));
         put(&other, "d", "4");
         assert_eq!(contents(&env), ("a=1 c=3 d=4".into(), 3));
         put(&env, "e", "5");
         assert_eq!(contents(&other), ("a=1 c=3 d=4 e=5".into(), 4));
-        // While another NO_LOCK handle has it, no PREV_SNAPSHOT handle.
+        // While another NO_LOCK handle has the file, a PREV_SNAPSHOT handle
+        // cannot open it.
         let e = open(dir.path(), format, prev).unwrap_err();
         assert_eq!(e.to_err_code(), ebusy);
         drop((env, other));
 
-        // Read-only: until it is closed.
+        // A read-only handle has the file to itself until it is closed.
         let ro = prev | EnvironmentFlags::READ_ONLY;
         let env = open(dir.path(), format, ro).unwrap();
         assert_eq!(contents(&env), ("a=1 c=3 d=4".into(), 3));
@@ -319,14 +333,17 @@ fn flag_cannot_be_set_on_an_open_environment() {
 /// The variable that makes [`peer_process`] act: `<format> <dir>`.
 const PEER_VAR: &str = "RLMDB_PREV_SNAPSHOT_PEER";
 
-/// Not a test: the body of the other process of the tests below (this
-/// binary run again with [`PEER_VAR`] set). It reads commands from stdin
-/// and answers each with one line `PEER <answer>`:
+/// Not a test: the body of the other process of the tests below, which is
+/// this binary run again with [`PEER_VAR`] set.
 ///
-/// * `open <flags>`: open the environment with these flag bits (`ok` or
-///   `err <code>`); `close`;
-/// * `get`: `<contents> @<txnid>` of a read transaction;
-/// * `put <key> <value>`: commit it (`ok`).
+/// It reads commands from stdin and answers each with one line
+/// `PEER <answer>`:
+///
+/// * `open <flags>` opens the environment with these flag bits. The answer
+///   is `ok` or `err <code>`.
+/// * `close` closes it.
+/// * `get` answers `<contents> @<txnid>` of a read transaction.
+/// * `put <key> <value>` commits the item. The answer is `ok`.
 #[test]
 #[ignore = "helper process of the tests in this file"]
 fn peer_process() {
@@ -430,7 +447,8 @@ impl Peer {
         self.wait()
     }
 
-    /// No answer within a while: the peer waits (for a lock).
+    /// `true` if no answer comes within a while. The peer then waits for a
+    /// lock.
     fn waits(&self) -> bool {
         matches!(
             self.answers.recv_timeout(Duration::from_millis(500)),
@@ -450,12 +468,15 @@ impl Drop for Peer {
     }
 }
 
-/// A writer on the previous snapshot must be alone: `MDB_ENV_BUSY` while
-/// another process has the environment open. A read-only handle may share
-/// it: it reads the previous snapshot, and leaves the lock file as it is,
-/// so the other process's next commit builds on the latest one (C 1.0
-/// publishes the previous one in the lock file instead, and that commit
-/// overwrites the latest one: row 68).
+/// A writer on the previous snapshot must be alone. It gets `MDB_ENV_BUSY`
+/// while another process has the environment open.
+///
+/// A read-only handle may share the environment. It reads the previous
+/// snapshot and leaves the lock file as it is. So the next commit of the
+/// other process builds on the latest snapshot.
+///
+/// C 1.0 publishes the previous snapshot in the lock file instead, and
+/// that commit overwrites the latest one (row 68).
 #[test]
 fn writer_must_be_alone_reader_need_not() {
     for format in FORMATS {
@@ -507,12 +528,15 @@ fn writer_must_be_alone_reader_need_not() {
 }
 
 /// A writer on the previous snapshot keeps the exclusive lock until its
-/// first commit: another process that opens the environment waits until
-/// then, and then sees that commit (C 1.0 publishes the previous
-/// snapshot's txnid at that point, so it sees the snapshot before it, and
-/// its next commit overwrites it: row 67). A handle that closes holding
-/// the lock leaves the latest snapshot to the process that waited (row
-/// 70).
+/// first commit. Another process that opens the environment waits until
+/// then, and then sees that commit.
+///
+/// C 1.0 publishes the txnid of the previous snapshot at that point. So
+/// the other process sees the snapshot before the commit, and its next
+/// commit overwrites the commit (row 67).
+///
+/// A handle that closes while it holds the lock leaves the latest snapshot
+/// to the process that waited (row 70).
 #[test]
 fn others_wait_for_the_first_commit() {
     for format in FORMATS {
@@ -541,13 +565,15 @@ fn others_wait_for_the_first_commit() {
         drop(env);
         c_reads(dir.path(), format, "a=1 c=3 d=4 e=5");
 
-        // A read-only handle that is alone keeps it until it is closed,
-        // and so does a writer that never commits. The process that waited
-        // for it then reads, and builds on, the latest snapshot: the handle
-        // published it when it closed (C 1.0 leaves the previous one in the
-        // lock file, which the waiting process attaches to where the
-        // closing one does not remove the shared locks, as on Linux; its
-        // next commit then overwrites the latest one: row 70).
+        // A read-only handle that is alone keeps the lock until it is
+        // closed, and so does a writer that never commits. The process
+        // that waited for it then reads the latest snapshot and builds on
+        // it. The handle published that snapshot when it closed.
+        //
+        // C 1.0 leaves the previous one in the lock file. The waiting
+        // process attaches to that lock file where the closing process
+        // does not remove the shared locks, as on Linux. Its next commit
+        // then overwrites the latest snapshot (row 70).
         let ro = EnvironmentFlags::READ_ONLY | EnvironmentFlags::PREV_SNAPSHOT;
         let env = open(dir.path(), format, ro).unwrap();
         let mut peer = Peer::start(dir.path(), format);
@@ -576,13 +602,15 @@ fn others_wait_for_the_first_commit() {
     }
 }
 
-/// Two-phase commit (`RwTxn::prepare`, `PreparedTxn::commit`): the
-/// prepared commit is the first commit, which ends the flag and shares the
-/// lock as a plain commit does (C reaches the same code from
-/// `mdb_txn_commit` of a prepared transaction); the prepare alone ends
-/// nothing, and a prepared transaction that is aborted keeps the flag.
-/// The prepared commit can then be rolled back, back to the snapshot the
-/// flag stepped back to.
+/// Two-phase commit (`RwTxn::prepare`, `PreparedTxn::commit`).
+///
+/// * The prepared commit is the first commit. It ends the flag and shares
+///   the lock as a plain commit does. C reaches the same code from
+///   `mdb_txn_commit` of a prepared transaction.
+/// * The prepare alone ends nothing.
+/// * A prepared transaction that is aborted keeps the flag.
+/// * The prepared commit can then be rolled back, to the snapshot that the
+///   flag stepped back to.
 #[test]
 fn prepared_commit_ends_the_flag() {
     for format in FORMATS {
@@ -625,18 +653,30 @@ fn prepared_commit_ends_the_flag() {
     }
 }
 
-/// A rollback while the environment has the flag (before its first
-/// commit): C's checks and C's page, then the flag ends as after the first
-/// commit. The environment reports the previous snapshot's txnid, so the
-/// txnid to roll back is that plus one; the reported one is not the newest
-/// commit and cannot be rolled back. The data file is what a rollback
-/// without the flag leaves (C 1.0's bytes: `rlmdb-capi/tests/capi_2pc.rs`
-/// and `capi_prevsnapshot.rs`). Afterwards the handle reads and reports the
-/// snapshot that is now the newest, the lock is shared (another process
-/// opens at once), a second rollback fails as in C, and a commit works and
-/// is published. C keeps the flag, which then picks the page the rollback
-/// wrote (row 71). A read-only handle cannot roll back (`EACCES`; C:
-/// `EBADF`, and the environment is unusable) and keeps the flag.
+/// A rollback while the environment has the flag, which is before its
+/// first commit. The rollback makes C's checks and writes C's page. Then
+/// the flag ends as after the first commit.
+///
+/// The environment reports the txnid of the previous snapshot. So the
+/// txnid to roll back is that plus one. The reported one is not the newest
+/// commit and cannot be rolled back.
+///
+/// The data file is what a rollback without the flag leaves. That these
+/// are the bytes of C 1.0 is checked in `rlmdb-capi/tests/capi_2pc.rs` and
+/// `capi_prevsnapshot.rs`.
+///
+/// Afterwards:
+///
+/// * the handle reads and reports the snapshot that is now the newest,
+/// * the lock is shared, so another process opens at once,
+/// * a second rollback fails as in C,
+/// * a commit works and is published.
+///
+/// C keeps the flag, which then picks the page that the rollback wrote
+/// (row 71).
+///
+/// A read-only handle cannot roll back and keeps the flag. It gets
+/// `EACCES`. In C it gets `EBADF`, and the environment is unusable.
 #[test]
 fn rollback_with_the_flag_ends_it() {
     let cant = rlmdb::consts::MDB_CANT_ROLLBACK;
@@ -676,8 +716,8 @@ fn rollback_with_the_flag_ends_it() {
                 rolled_back == std::fs::read(plain.path().join("data.mdb")).unwrap(),
                 "{format:?}: not the file a rollback without the flag leaves"
             );
-            // A second rollback fails, as in C (the previous page holds no
-            // snapshot), and so does one of the old newest.
+            // A second rollback fails, as in C: the previous page holds no
+            // snapshot. A rollback of the old newest txnid fails too.
             for txnid in [1, 2] {
                 let e = env.rollback(txnid).unwrap_err();
                 assert_eq!(e.to_err_code(), cant, "{format:?} {txnid}");
@@ -685,7 +725,8 @@ fn rollback_with_the_flag_ends_it() {
 
             let mut peer = (!nolock).then(|| Peer::start(dir.path(), format));
             let other = if nolock {
-                // The file is shared with the process's other handles now.
+                // The file is shared with the other handles of the process
+                // now.
                 Some(open(dir.path(), format, flags - EnvironmentFlags::PREV_SNAPSHOT).unwrap())
             } else {
                 let p = peer.as_mut().unwrap();

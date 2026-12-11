@@ -15,8 +15,8 @@ path = "src/lib.rs"
 libc.workspace = true
 bitflags = "2"
 
-# The Windows system calls of `os/windows.rs` (file mappings, LockFileEx,
-# named mutexes); not used anywhere else.
+# The Windows system calls of `os/windows.rs`: file mappings, LockFileEx
+# and named mutexes. They are not used anywhere else.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -37,6 +37,6 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 tempfile = "3"
-# The tests build the C library and tools; with the MSVC toolchain they
-# find `cl.exe` and `lib.exe` through it (`tests/common`).
+# The tests build the C library and tools. With the MSVC toolchain they
+# find `cl.exe` and `lib.exe` through this crate (`tests/common`).
 cc = "1"

@@ -18,11 +18,16 @@
 //! DATA=END
 //! ```
 //!
-//! Two encodings: **bytevalue** writes every byte as two lower-case hex
-//! digits (`byte()` in `mdb_dump.c`); **print** writes printable bytes
-//! (`isprint` in the "C" locale) as themselves, a backslash as `\\` and
-//! every other byte as `\` and two hex digits (`text()`). `mdb_load`
-//! accepts upper-case hex digits too (`unhex()` in `mdb_load.c`).
+//! There are two encodings:
+//!
+//! * **bytevalue** writes every byte as two lower-case hex digits
+//!   (`byte()` in `mdb_dump.c`).
+//! * **print** writes printable bytes (`isprint` in the "C" locale) as
+//!   themselves, a backslash as `\\` and every other byte as `\` and two
+//!   hex digits (`text()`).
+//!
+//! `mdb_load` accepts upper-case hex digits too (`unhex()` in
+//! `mdb_load.c`).
 
 use crate::cfmt::{is_print, is_xdigit};
 
@@ -61,17 +66,21 @@ fn unhex(hi: u8, lo: u8) -> u8 {
     (digit(hi) << 4) | digit(lo)
 }
 
-/// Decodes the content of a data line (without the leading space and the
-/// newline) in `mdb_load`'s way. `None` if the line is malformed: a
-/// backslash not followed by a backslash or two hex digits (print), or an
-/// odd number of characters or a non-hex character (bytevalue).
+/// Decodes the content of a data line, without the leading space and the
+/// newline, in the way of `mdb_load`. Returns `None` if the line is
+/// malformed:
+///
+/// * in print mode, a backslash that is not followed by a backslash or two
+///   hex digits,
+/// * in bytevalue mode, an odd number of characters or a non-hex
+///   character.
 pub fn decode_line(line: &[u8], print: bool) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     decode_line_into(line, print, &mut out).then_some(out)
 }
 
-/// [`decode_line`] into a reused buffer: `out` is replaced by the decoded
-/// bytes; `false` if the line is malformed.
+/// [`decode_line`] into a reused buffer. `out` is replaced by the decoded
+/// bytes. Returns `false` if the line is malformed.
 pub fn decode_line_into(line: &[u8], print: bool, out: &mut Vec<u8>) -> bool {
     out.clear();
     if print {

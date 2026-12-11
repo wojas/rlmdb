@@ -107,9 +107,10 @@ cmd_stat(struct opts *o)
 
 /* ---- readers ------------------------------------------------------------ */
 
-/* mdb_reader_list() callback: lines are "%10d %zx %zu\n" (pid, thread,
- * txnid) or "%10d %zx -\n" for a slot not in a transaction, after a header
- * line; "(no active readers)\n" if there are none. */
+/* mdb_reader_list() callback. After a header line, the lines are
+ * "%10d %zx %zu\n" (pid, thread, txnid), or "%10d %zx -\n" for a slot not
+ * in a transaction. If there are no readers, the only line is
+ * "(no active readers)\n". */
 static int
 reader_line(const char *msg, void *ctx)
 {
@@ -165,7 +166,7 @@ cmd_copy(struct opts *o)
 	const char *dest = o->pos[1];
 	MDB_env *env;
 
-	/* The destination directory must exist (as for mdb_copy); with
+	/* The destination directory must exist, as for mdb_copy. With
 	 * --nosubdir `dest` is the new data file. The data file itself must not
 	 * exist: mdb_env_copy2 opens it with O_EXCL. */
 	if (!o->nosubdir && mkdir(dest, 0775) && errno != EEXIST)
@@ -179,8 +180,8 @@ cmd_copy(struct opts *o)
 
 /* ---- gen ---------------------------------------------------------------- */
 
-/* Print the generated key and values of item i: test vectors for the Rust
- * implementation of the data set. */
+/* Print the generated key and values of item i. These are test vectors for
+ * the Rust implementation of the data set. */
 int
 cmd_gen(struct opts *o)
 {
@@ -215,14 +216,15 @@ cmd_gen(struct opts *o)
 
 /* ---- nested-test -------------------------------------------------------- */
 
-/* Nested write transactions: child commits fold into the parent, child
- * aborts leave the parent untouched, at any depth, including overflow pages,
- * page splits, DB creation and mdb_drop. The final content of the DB
- * "nested" (checked by --check, in any peer) is:
+/* Nested write transactions. Child commits fold into the parent, and child
+ * aborts leave the parent untouched. This holds at any depth, and includes
+ * overflow pages, page splits, DB creation and mdb_drop.
+ *
+ * The final content of the DB "nested" is:
  *   k1="v1" k2="v2" k3="v3" k5=<40000-byte pattern, seed 5>
  *   n%05u="val%05u" for odd u < 2000
- * and the DBs "nested2" and "nested3" do not exist. Running the write mode
- * again reaches the same state. */
+ * The DBs "nested2" and "nested3" do not exist. --check checks this state,
+ * in any peer. Running the write mode again reaches the same state. */
 
 #define NESTED_N	2000
 #define BIG_LEN		40000
@@ -321,7 +323,7 @@ expect_no_db(MDB_env *env, const char *name)
 		die(EXIT_MISMATCH, "nested-test: DB %s should not exist (rc=%d)", name, rc);
 }
 
-/* The final state, as listed above; walks the whole DB. */
+/* The final state, as listed above. Walks the whole DB. */
 static void
 nested_check(MDB_env *env)
 {
@@ -436,7 +438,7 @@ nested_write(MDB_env *env)
 	abort_write(t);
 	expect_no_db(env, "nested2");
 
-	/* 5. Page splits: an aborted child with many keys leaves no trace; a
+	/* 5. Page splits. An aborted child with many keys leaves no trace. A
 	 *    committed child whose committed grandchild deletes half of them
 	 *    leaves the other half. */
 	t = begin_write(env);

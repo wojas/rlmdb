@@ -10,20 +10,23 @@
 //! | 6 | `mn_ksize` | key size |
 //! | 8 | `mn_data` | key bytes, then data bytes (`NODEDATA = mn_data + mn_ksize`) |
 //!
-//! `mn_lo`/`mn_hi` swap places on big-endian hosts so that the pair can be
-//! read as one native 32-bit word; the offsets live in [`super::layout`].
-//! The header is the same in both formats; where the data starts is not:
+//! `mn_lo` and `mn_hi` swap places on big-endian hosts, so that the pair
+//! can be read as one native 32-bit word. The offsets live in
+//! [`super::layout`].
+//!
+//! The header is the same in both formats. Where the data starts is not:
 //! LMDB 1.0 pads the key to an even length (`NODEDATA = mn_data +
-//! EVEN(mn_ksize)`), so a [`NodeRef`] carries the [`Layout`] of its page.
+//! EVEN(mn_ksize)`). So a [`NodeRef`] carries the [`Layout`] of its page.
 //!
-//! A leaf node's data is one of:
+//! The data of a leaf node is one of:
 //!
-//! * plain bytes (`NODEDSZ` of them), or
-//! * `F_BIGDATA`: a reference to the first overflow page (0.9: its 8-byte
-//!   page number; 1.0: `MDB_ovpage`, see [`OverflowRef`]); the data (still
-//!   `NODEDSZ` bytes) starts right after the header of that page,
-//! * `F_SUBDATA`: a 48-byte `MDB_db` (a named database, or with `F_DUPDATA`
-//!   a sub-DB of duplicates),
+//! * Plain bytes, `NODEDSZ` of them.
+//! * `F_BIGDATA`: a reference to the first overflow page. In 0.9 that is
+//!   its 8-byte page number, in 1.0 an `MDB_ovpage` (see
+//!   [`OverflowRef`]). The data is still `NODEDSZ` bytes long and starts
+//!   right after the header of that page.
+//! * `F_SUBDATA`: a 48-byte `MDB_db`. It describes a named database, or
+//!   with `F_DUPDATA` a sub-DB of duplicates.
 //! * `F_DUPDATA` without `F_SUBDATA`: a `P_SUBP` sub-page of duplicates.
 
 use super::get_u16;
@@ -55,9 +58,9 @@ impl<'a> NodeRef<'a> {
         NodeRef::with_layout(buf, &V09)
     }
 
-    /// Wraps the bytes from a node header to the end of its page, a page of
-    /// the format `layout` describes. Returns `None` if there is no room
-    /// for the header.
+    /// Wraps the bytes from a node header to the end of its page. The
+    /// page is in the format that `layout` describes. Returns `None` if
+    /// there is no room for the header.
     #[inline(always)]
     pub fn with_layout(buf: &'a [u8], layout: &'static Layout) -> Option<NodeRef<'a>> {
         if buf.len() < NODE_SIZE {
@@ -79,8 +82,8 @@ impl<'a> NodeRef<'a> {
         self.buf
     }
 
-    /// The layout as the accessors read it, re-derived from its format so
-    /// that its numbers fold into constants (see `PageRef::l`).
+    /// The layout as the accessors read it. It is derived again from its
+    /// format, so that its numbers fold into constants (see `PageRef::l`).
     #[inline(always)]
     fn l(&self) -> &'static Layout {
         self.layout.format.layout()
@@ -147,8 +150,8 @@ impl<'a> NodeRef<'a> {
         self.flags() & F_DUPDATA != 0
     }
 
-    /// The key bytes (`NODEKEY`: `mn_data`, right after the header in both
-    /// formats).
+    /// The key bytes (`NODEKEY`). They are `mn_data`, right after the
+    /// header in both formats.
     #[inline(always)]
     pub fn key(&self) -> Option<&'a [u8]> {
         self.buf.get(NODE_SIZE..NODE_SIZE + self.key_size())
@@ -181,11 +184,13 @@ impl<'a> NodeRef<'a> {
         self.buf.get(off..off.checked_add(self.data_size())?)
     }
 
-    /// The key and the inline data of a leaf node without `F_BIGDATA`:
-    /// `Some((self.key()?, self.inline_data()?))`, with one bounds check
-    /// instead of two. The key ends where the data starts (1.0: at most one
-    /// padding byte before), so data within the page means a key within it
-    /// too, and the result is `None` exactly when `inline_data` is.
+    /// The key and the inline data of a leaf node without `F_BIGDATA`.
+    ///
+    /// The result is `Some((self.key()?, self.inline_data()?))`, found
+    /// with one bounds check instead of two. The key ends where the data
+    /// starts, with at most one padding byte in between in 1.0. So data
+    /// within the page means a key within the page too, and the result is
+    /// `None` exactly when `inline_data` is `None`.
     #[inline(always)]
     pub(crate) fn key_and_data(&self) -> Option<(&'a [u8], &'a [u8])> {
         let ksize = self.key_size();
@@ -201,19 +206,21 @@ impl<'a> NodeRef<'a> {
         self.overflow_ref().map(|r| r.pgno)
     }
 
-    /// The overflow reference stored as the data of an `F_BIGDATA` node
-    /// (in 0.9 only its page number is stored).
+    /// The overflow reference stored as the data of an `F_BIGDATA` node.
+    /// In 0.9 only its page number is stored.
     #[inline(always)]
     pub fn overflow_ref(&self) -> Option<OverflowRef> {
         self.l()
             .read_overflow_ref(self.buf.get(self.data_offset()..)?)
     }
 
-    /// The whole node (header, key, data) as stored in the page, for a leaf
-    /// node; branch nodes have no data part. The data part of an
-    /// `F_BIGDATA` node is its overflow reference. Padding after the data
-    /// (1.0, or the `EVEN` rounding of the node) is not included. Mostly
-    /// useful for tests and copying nodes between pages.
+    /// The whole node as stored in the page: header, key and data. This is
+    /// for a leaf node, because branch nodes have no data part.
+    ///
+    /// The data part of an `F_BIGDATA` node is its overflow reference.
+    /// Padding after the data is not included. Such padding comes from
+    /// 1.0, or from the `EVEN` rounding of the node. Mostly useful for
+    /// tests and for copying nodes between pages.
     pub fn raw(&self, is_leaf: bool) -> Option<&'a [u8]> {
         let mut len = self.data_offset();
         if is_leaf {
@@ -339,9 +346,10 @@ mod tests {
     #[test]
     fn key_and_data_is_key_then_inline_data() {
         use crate::format::layout::V10;
-        // Every key and data size up to 5 bytes, stored and claimed (the
-        // size fields may lie), in buffers cut at every length: the fused
-        // accessor agrees with the two separate ones in both layouts.
+        // Every key size and data size up to 5 bytes, as stored and as
+        // claimed, because the size fields may lie. The buffers are cut
+        // at every length. The fused accessor must agree with the two
+        // separate ones in both layouts.
         for layout in [&V09, &V10] {
             for klen in 0..6 {
                 for dlen in 0..6u16 {

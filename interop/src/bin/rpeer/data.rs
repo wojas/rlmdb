@@ -1,15 +1,16 @@
 //! `fill`, `verify`, `delete` and `dump` of the deterministic data set (the
 //! counterpart of `c/cpeer_data.c`).
 //!
-//! `fill` and `delete` write, with the same LMDB calls and the same
+//! `fill` and `delete` write with the same LMDB calls and the same
 //! transaction boundaries as the C peer, so both peers produce the same
 //! sequence of commits.
 //!
-//! `verify` proves that a DB holds exactly the data set (as modified by a
-//! prior `delete`), using every read path a peer must get right: point
-//! lookups, full cursor walks in both directions, duplicate navigation,
-//! `MDB_GET_MULTIPLE` for DUPFIXED, and the DB statistics. It follows the C
-//! peer step by step, so that both peers exercise the same LMDB calls.
+//! `verify` proves that a DB holds exactly the data set, as modified by a
+//! prior `delete`. It uses every read path that a peer must get right:
+//! point lookups, full cursor walks in both directions, duplicate
+//! navigation, `MDB_GET_MULTIPLE` for DUPFIXED, and the DB statistics. It
+//! follows the C peer step by step, so that both peers exercise the same
+//! LMDB calls.
 
 use std::io::{self, BufWriter, Write};
 
@@ -65,8 +66,8 @@ fn put_item(
     Ok(())
 }
 
-/// `fill_in_txn`: put the data set into `dbi` in `txn`, in index order
-/// (fill without its options; the C peer's `prepare` uses it).
+/// `fill_in_txn`: puts the data set into `dbi` in `txn`, in index order.
+/// This is fill without its options. The `prepare` of the C peer uses it.
 pub fn fill_in_txn(txn: &mut RwTxn<'_>, dbi: Dbi, o: &Opts, ds: &DataSet) -> CmdResult {
     for i in 0..ds.count {
         let key = ds.key(i);
@@ -80,11 +81,16 @@ pub fn fill_in_txn(txn: &mut RwTxn<'_>, dbi: Dbi, o: &Opts, ds: &DataSet) -> Cmd
 }
 
 /// `fill <env> <db|-> <count> <seed> [data options] [--per-txn N] [--append]
-/// [--reserve]`: write the data set into `<db>`, creating it with the data
-/// flags. Items in index order with `mdb_put` (random order for the
-/// comparator); with `--append` in comparator order with `MDB_APPEND` /
-/// `MDB_APPENDDUP` through a cursor. Commits every `N` keys with
-/// `--per-txn`, exactly where the C peer does.
+/// [--reserve]`: writes the data set into `<db>`, creating it with the data
+/// flags.
+///
+/// * Without `--append` the items are put in index order with `mdb_put`.
+///   That is random order for the comparator.
+/// * With `--append` they are put in comparator order with `MDB_APPEND` /
+///   `MDB_APPENDDUP` through a cursor.
+///
+/// With `--per-txn` it commits every `N` keys, exactly where the C peer
+/// does.
 pub fn cmd_fill(o: &mut Opts) -> CmdResult {
     let ds = o.dataset(1)?;
     if o.reserve && ds.is_dupsort() {
@@ -153,14 +159,18 @@ fn bump(n: &mut u32) -> u32 {
 // ---- delete ----------------------------------------------------------------------------
 
 /// `delete <env> <db|-> <count> <seed> [--every N] [--per-txn N] [data
-/// options]`: delete a deterministic subset (README.md): key `i` entirely
-/// if `i % N == 0` (alternating `mdb_del(key, NULL)` and `MDB_SET` +
-/// `mdb_cursor_del`), for DUPSORT the values `d % 2 == 0` of keys with
-/// `i % N == 1` one by one (alternating `mdb_del(key, value)` and
-/// `MDB_GET_BOTH` + `mdb_cursor_del`). Items gone per `--deleted-every` are
-/// skipped; a missing item is a mismatch.
+/// options]`: deletes a deterministic subset (README.md).
 ///
-/// One cursor stays open for the whole transaction, as in C, so the
+/// * Key `i` is deleted entirely if `i % N == 0`. The calls alternate
+///   between `mdb_del(key, NULL)` and `MDB_SET` + `mdb_cursor_del`.
+/// * For DUPSORT, the values `d % 2 == 0` of keys with `i % N == 1` are
+///   deleted one by one. The calls alternate between
+///   `mdb_del(key, value)` and `MDB_GET_BOTH` + `mdb_cursor_del`.
+///
+/// Items that are gone per `--deleted-every` are skipped. A missing item
+/// is a mismatch.
+///
+/// One cursor stays open for the whole transaction, as in C. So the
 /// `mdb_del` calls next to it exercise the fixups of tracked cursors.
 pub fn cmd_delete(o: &mut Opts) -> CmdResult {
     let ds = o.dataset(1)?;
@@ -266,10 +276,10 @@ pub fn cmd_delete(o: &mut Opts) -> CmdResult {
 
 // ---- drop ------------------------------------------------------------------------------
 
-/// `drop <env> <db|-> [--delete]`: `mdb_drop`: empty the DB, or with
-/// `--delete` delete it from the environment (the main DB can only be
-/// emptied). Prints `dropped db=.. delete=0|1 entries=.. pages=..` (what
-/// it held).
+/// `drop <env> <db|-> [--delete]`: `mdb_drop`. It empties the DB, or with
+/// `--delete` deletes it from the environment. The main DB can only be
+/// emptied. Prints `dropped db=.. delete=0|1 entries=.. pages=..`, which
+/// is what the DB held.
 pub fn cmd_drop(o: &mut Opts) -> CmdResult {
     let db = Some(o.pos[1].as_str()).filter(|d| *d != "-");
     let label = db.unwrap_or("-");
@@ -325,9 +335,9 @@ enum Direction {
     Backward,
 }
 
-/// `check_walk`: walk the whole DB (`MDB_FIRST`/`MDB_NEXT` or
-/// `MDB_LAST`/`MDB_PREV`) and compare it with the flattened model: entry
-/// `(k, j)` is value `j` of model item `k`.
+/// `check_walk`: walks the whole DB and compares it with the flattened
+/// model. The walk is `MDB_FIRST`/`MDB_NEXT` or `MDB_LAST`/`MDB_PREV`.
+/// Entry `(k, j)` is value `j` of model item `k`.
 fn check_walk(cur: &mut RoCursor<'_>, ds: &DataSet, m: &Model, dir: Direction) -> CmdResult {
     let (first, step, name) = match dir {
         Direction::Forward => (CursorOp::First, CursorOp::Next, "forward"),
@@ -377,9 +387,9 @@ fn check_walk(cur: &mut RoCursor<'_>, ds: &DataSet, m: &Model, dir: Direction) -
     Ok(())
 }
 
-/// The DUPFIXED part of `check_dups`: `MDB_GET_MULTIPLE` returns up to a
-/// page of packed values of the current key, `MDB_NEXT_MULTIPLE` the
-/// following pages.
+/// The DUPFIXED part of `check_dups`. `MDB_GET_MULTIPLE` returns up to a
+/// page of packed values of the current key, and `MDB_NEXT_MULTIPLE`
+/// returns the following pages.
 fn check_multiple(cur: &mut RoCursor<'_>, ds: &DataSet, it: &ModelItem) -> CmdResult {
     let valsize = ds.valsize as usize;
     let (_, mut data) = found(cur.set(&it.key), "mdb_cursor_get(MDB_SET)")?;
@@ -390,9 +400,10 @@ fn check_multiple(cur: &mut RoCursor<'_>, ds: &DataSet, it: &ModelItem) -> CmdRe
         .check("mdb_cursor_get(MDB_NEXT_MULTIPLE)")?
     {
         // C's MDB_GET_MULTIPLE on a key whose only value is stored without
-        // a sub-page succeeds and leaves `data` untouched, i.e. still the
-        // value MDB_SET returned. The Rust API reports that as empty data
-        // (KNOWN_C_BUGS.md row 8); map it back to C's behaviour.
+        // a sub-page succeeds and leaves `data` untouched. `data` is then
+        // still the value that MDB_SET returned. The Rust API reports that
+        // as empty data (KNOWN_C_BUGS.md row 8). Map it back to C's
+        // behaviour.
         if !(op == CursorOp::GetMultiple && multiple.is_empty()) {
             data = multiple;
         }
@@ -429,9 +440,10 @@ fn check_multiple(cur: &mut RoCursor<'_>, ds: &DataSet, it: &ModelItem) -> CmdRe
     Ok(())
 }
 
-/// `check_dups`: duplicate navigation: count, `MDB_LAST_DUP`,
-/// `MDB_FIRST_DUP`, `MDB_GET_BOTH` of every value, for DUPFIXED
-/// `MDB_GET_MULTIPLE`/`MDB_NEXT_MULTIPLE`, and an `MDB_NEXT_NODUP` walk.
+/// `check_dups`: duplicate navigation. It checks the count,
+/// `MDB_LAST_DUP`, `MDB_FIRST_DUP`, `MDB_GET_BOTH` of every value, for
+/// DUPFIXED `MDB_GET_MULTIPLE`/`MDB_NEXT_MULTIPLE`, and an
+/// `MDB_NEXT_NODUP` walk.
 fn check_dups(cur: &mut RoCursor<'_>, ds: &DataSet, m: &Model) -> CmdResult {
     for it in &m.items {
         found(cur.set(&it.key), "mdb_cursor_get(MDB_SET)")?;
@@ -503,8 +515,8 @@ fn check_dups(cur: &mut RoCursor<'_>, ds: &DataSet, m: &Model) -> CmdResult {
     Ok(())
 }
 
-/// `verify_in_txn`: check that `ds` is exactly what `txn` sees (shared by
-/// `verify` and `hold-reader`). Prints the `verified` line unless `quiet`.
+/// `verify_in_txn`: checks that `ds` is exactly what `txn` sees. `verify`
+/// and `hold-reader` share it. Prints the `verified` line unless `quiet`.
 pub fn verify_in_txn(txn: &RoTxn<'_>, ds: &DataSet, quiet: bool) -> CmdResult<Verified> {
     let dbi = match txn.open_db(ds.db.as_deref()) {
         Err(e) if e.not_found() => return Err(mismatch(ds, "database not found")),
@@ -597,10 +609,11 @@ pub fn cmd_verify(o: &mut Opts) -> CmdResult {
 
 // ---- dump ----------------------------------------------------------------------------
 
-/// `subdb_name`: the name of the named DB whose record in the main DB of
-/// an environment of `format` has key `key`, if it can be one: names have
-/// no NUL byte, and in LMDB 1.0 the key is the name with its terminating
-/// NUL (0.9: without).
+/// `subdb_name`: the name of the named DB whose record in the main DB has
+/// key `key`, if it can be one. The environment has format `format`.
+///
+/// Names have no NUL byte. In LMDB 1.0 the key is the name with its
+/// terminating NUL, in 0.9 without.
 pub fn subdb_name(format: Format, key: &[u8]) -> Option<&[u8]> {
     let name = match format {
         Format::V09 => key,
@@ -609,19 +622,22 @@ pub fn subdb_name(format: Format, key: &[u8]) -> Option<&[u8]> {
     (!name.contains(&0)).then_some(name)
 }
 
-/// `is_subdb`: is `key` of the main DB the name of a named DB? Decided as
-/// `mdb_stat -a` does: a name ([`subdb_name`]), and opening it as a DB
-/// succeeds (names are bytes, as in C, not necessarily UTF-8). Returns the
-/// name and the handle.
+/// `is_subdb`: is `key` of the main DB the name of a named DB?
+///
+/// This is decided as `mdb_stat -a` does: the key is a name
+/// ([`subdb_name`]), and opening it as a DB succeeds. Names are bytes, as
+/// in C, not necessarily UTF-8. Returns the name and the handle.
 pub fn subdb<'k>(txn: &RoTxn<'_>, format: Format, key: &'k [u8]) -> Option<(&'k [u8], Dbi)> {
     let name = subdb_name(format, key)?;
     Some((name, txn.open_db_bytes(Some(name)).ok()?))
 }
 
-/// `dump_db`: print `db=<label>`, then `<hex key>=<hex value>` per item in
-/// cursor order. Named-DB records of the main DB print as `<hex key>=@db`
-/// (their value, an `MDB_db` with page numbers, differs between copies);
-/// their names are returned for `--all`.
+/// `dump_db`: prints `db=<label>`, then `<hex key>=<hex value>` per item in
+/// cursor order.
+///
+/// Named-DB records of the main DB print as `<hex key>=@db`. Their value
+/// is an `MDB_db` with page numbers, which differs between copies. Their
+/// names are returned for `--all`.
 fn dump_db(
     out: &mut impl Write,
     txn: &RoTxn<'_>,
@@ -668,8 +684,8 @@ fn write_hex(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
     out.write_all(&buf)
 }
 
-/// `dump <env> <db|->` or `dump <env> --all` (main DB, then every named DB
-/// in main-DB order).
+/// `dump <env> <db|->` or `dump <env> --all`. With `--all` it dumps the
+/// main DB, then every named DB in main-DB order.
 pub fn cmd_dump(o: &mut Opts) -> CmdResult {
     if o.all == (o.pos.len() == 2) {
         return Err(Fail::usage(

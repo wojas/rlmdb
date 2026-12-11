@@ -13,8 +13,8 @@ use crate::dataset::splitmix_fill;
 
 // ---- create ----------------------------------------------------------------------------
 
-/// `create <env> <mapsize> <maxdbs>`: create (or open) the environment with
-/// that map size and DB limit and print `created psize=.. mapsize=..
+/// `create <env> <mapsize> <maxdbs>`: creates or opens the environment with
+/// that map size and DB limit. Prints `created psize=.. mapsize=..
 /// maxkeysize=.. last_txnid=..`.
 pub fn cmd_create(o: &mut Opts) -> CmdResult {
     o.mapsize = parse_u64(&o.pos[1], "mapsize")?;
@@ -35,11 +35,11 @@ pub fn cmd_create(o: &mut Opts) -> CmdResult {
 // ---- copy ------------------------------------------------------------------------------
 
 /// `copy <env> <dest> [--compact]`: `mdb_env_copy2`, with `MDB_CP_COMPACT`
-/// for `--compact`. `<dest>` is a directory, created if missing (with
-/// `--nosubdir` the new data file); the data file must not exist.
+/// for `--compact`. `<dest>` is a directory, created if missing. With
+/// `--nosubdir` it is the new data file. The data file must not exist.
 pub fn cmd_copy(o: &mut Opts) -> CmdResult {
     let dest = o.pos[1].clone();
-    // The destination directory must exist (as for mdb_copy); with
+    // The destination directory must exist, as for mdb_copy. With
     // --nosubdir `dest` is the new data file.
     if !o.nosubdir {
         #[cfg_attr(not(unix), allow(unused_mut))]
@@ -134,8 +134,8 @@ pub fn cmd_stat(o: &mut Opts) -> CmdResult {
 // ---- readers -------------------------------------------------------------------------
 
 /// `readers <env>`: the reader table (`mdb_reader_list`), from a process
-/// that takes no slot itself: `reader pid=.. tid=0x.. txnid=<n|->` per used
-/// slot, then `readers=.. numreaders=.. maxreaders=..`.
+/// that takes no slot itself. Prints `reader pid=.. tid=0x.. txnid=<n|->`
+/// per used slot, then `readers=.. numreaders=.. maxreaders=..`.
 pub fn cmd_readers(o: &mut Opts) -> CmdResult {
     let env = o.open_env(true)?;
     let info = env.info().check("mdb_env_info")?;
@@ -153,8 +153,8 @@ pub fn cmd_readers(o: &mut Opts) -> CmdResult {
     Ok(())
 }
 
-/// `reader-check <env>`: `mdb_reader_check`, clearing the slots of dead
-/// processes: `reader-check cleared=<n>`.
+/// `reader-check <env>`: `mdb_reader_check`, which clears the slots of
+/// dead processes. Prints `reader-check cleared=<n>`.
 pub fn cmd_reader_check(o: &mut Opts) -> CmdResult {
     let env = o.open_env(true)?;
     let dead = env.reader_check().check("mdb_reader_check")?;
@@ -164,8 +164,8 @@ pub fn cmd_reader_check(o: &mut Opts) -> CmdResult {
 
 // ---- gen -----------------------------------------------------------------------------
 
-/// `gen <seed> <i> [data options]`: print item `i` of the data set: test
-/// vectors for both implementations of the generator.
+/// `gen <seed> <i> [data options]`: prints item `i` of the data set. These
+/// are test vectors for both implementations of the generator.
 pub fn cmd_gen(o: &mut Opts) -> CmdResult {
     let seed = parse_u32_opt(o.pos.first().map(String::as_str), "seed")?;
     let i = parse_u32_opt(o.pos.get(1).map(String::as_str), "i")?;
@@ -191,13 +191,13 @@ pub fn cmd_gen(o: &mut Opts) -> CmdResult {
 
 // ---- nested-test ---------------------------------------------------------------------
 
-/// Keys `n%05u` written by nested-test (the odd ones survive).
+/// Keys `n%05u` written by nested-test. The odd ones survive.
 const NESTED_N: u32 = 2000;
 /// Size of the overflow value `k5`.
 const BIG_LEN: usize = 40000;
 
-/// `make_big`: the 40000-byte value of `k5`, SplitMix64 words
-/// (little-endian) from state 5.
+/// `make_big`: the 40000-byte value of `k5`. It is SplitMix64 words,
+/// little-endian, from state 5.
 fn make_big() -> Vec<u8> {
     let mut big = vec![0u8; BIG_LEN];
     splitmix_fill(&mut 5, &mut big);
@@ -230,7 +230,8 @@ fn expect(where_: &str, txn: &impl Transaction, dbi: Dbi, k: &str, v: Option<&[u
     }
 }
 
-/// `expect_no_db`: DB `name` does not exist (checked in a fresh read txn).
+/// `expect_no_db`: DB `name` does not exist. This is checked in a fresh
+/// read txn.
 fn expect_no_db(env: &Environment, name: &str) -> CmdResult {
     let txn = env.begin_ro_txn().check("mdb_txn_begin")?;
     match txn.open_db(Some(name)) {
@@ -247,9 +248,11 @@ fn expect_no_db(env: &Environment, name: &str) -> CmdResult {
     }
 }
 
-/// `nested_check`: the final state of nested-test (README.md): DB `nested`
-/// is `k1=v1 k2=v2 k3=v3 k5=<big>` and `n%05u = val%05u` for odd `u`, in
-/// that cursor order; DBs `nested2` and `nested3` do not exist.
+/// `nested_check`: the final state of nested-test (README.md).
+///
+/// DB `nested` is `k1=v1 k2=v2 k3=v3 k5=<big>` and `n%05u = val%05u` for
+/// odd `u`, in that cursor order. DBs `nested2` and `nested3` do not
+/// exist.
 fn nested_check(env: &Environment) -> CmdResult {
     let small = [("k1", "v1"), ("k2", "v2"), ("k3", "v3")];
     let big = make_big();
@@ -295,7 +298,7 @@ fn nested_check(env: &Environment) -> CmdResult {
         n += 1;
     }
     // End the snapshot before the "does not exist" checks, which take
-    // fresh ones (as C does).
+    // fresh ones, as C does.
     drop(txn);
     expect_no_db(env, "nested2")?;
     expect_no_db(env, "nested3")
@@ -329,7 +332,7 @@ fn del_s(txn: &mut RwTxn<'_>, dbi: Dbi, k: &str) -> CmdResult {
 }
 
 /// `nested_write`: the write mode of nested-test, step by step as in C
-/// (README.md); every step checks its intermediate states.
+/// (README.md). Every step checks its intermediate states.
 fn nested_write(env: &Environment) -> CmdResult {
     let big = make_big();
     let begin = || env.begin_rw_txn().check("mdb_txn_begin");
@@ -394,7 +397,7 @@ fn nested_write(env: &Environment) -> CmdResult {
     t.abort();
     expect_no_db(env, "nested2")?;
 
-    // 5. Page splits: an aborted child with many keys leaves no trace; a
+    // 5. Page splits. An aborted child with many keys leaves no trace. A
     //    committed child whose committed grandchild deletes half of them
     //    leaves the other half.
     let mut t = begin()?;
@@ -456,9 +459,9 @@ fn nested_drop(env: &Environment) -> CmdResult {
     expect_no_db(env, "nested3")
 }
 
-/// `nested-test <env> [--check]`: nested write transactions (the write
-/// mode runs `nested_write` first), then the final state is checked; with
-/// `--check` read-only.
+/// `nested-test <env> [--check]`: nested write transactions. The write
+/// mode runs `nested_write` first. Then the final state is checked. With
+/// `--check` the command is read-only.
 pub fn cmd_nested_test(o: &mut Opts) -> CmdResult {
     let env = o.open_env(o.check)?;
     if !o.check {

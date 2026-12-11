@@ -1,12 +1,15 @@
 //! LMDB 1.0 environments (`MDB_DATA_VERSION 3`) through the Rust API:
-//! choosing the format at open, the page size of a new environment, the
-//! per-environment key size limit, what an existing file decides, the 1.0
-//! features that are refused (encryption, page checksums), and contents
-//! that survive a reopen at every page size 1.0 allows.
+//!
+//! * choosing the format at open,
+//! * the page size of a new environment,
+//! * the key size limit, which is per environment,
+//! * what an existing file decides,
+//! * the 1.0 features that are refused (encryption, page checksums),
+//! * contents that survive a reopen at every page size that 1.0 allows.
 //!
 //! That the files are the ones C LMDB 1.0 writes, and that C 1.0 reads
-//! them, is checked across processes in `interop` (`write_differential10.rs`,
-//! `format10.rs`).
+//! them, is checked across processes in `interop`
+//! (`write_differential10.rs`, `format10.rs`).
 
 mod common;
 
@@ -60,7 +63,7 @@ fn new_environment_and_reopen() {
             sniff_format(dir.path(), EnvironmentFlags::empty()).unwrap(),
             Some(Format::V10)
         );
-        // Without a request the file decides; its page size wins over a
+        // Without a request the file decides. Its page size wins over a
         // requested one, as in C.
         let env = Environment::builder().open(dir.path()).unwrap();
         assert_eq!((env.format(), env.page_size()), (Format::V10, ps));
@@ -194,10 +197,14 @@ fn named_database_keys_keep_the_nul_in_1_0() {
     }
 }
 
-/// Emptying the main DB of an environment with named databases: LMDB 0.9
-/// leaves their pages behind (`KNOWN_C_BUGS.md` row 21, ported), LMDB 1.0
-/// deletes them first and refuses while one is open (C 1.0's
-/// `mdb_drop`). That the files are C 1.0's, page for page, is
+/// Emptying the main DB of an environment with named databases.
+///
+/// * LMDB 0.9 leaves their pages behind (`KNOWN_C_BUGS.md` row 21,
+///   ported).
+/// * LMDB 1.0 deletes them first, and refuses while one is open (C 1.0's
+///   `mdb_drop`).
+///
+/// That the files are C 1.0's, page for page, is checked in
 /// `interop/tests/tools10.rs` (`mdb_drop_matches_mdb_drop10`).
 #[test]
 fn emptying_the_main_db_with_named_dbs() {
@@ -231,7 +238,7 @@ fn emptying_the_main_db_with_named_dbs() {
         let mut txn = env.begin_rw_txn().unwrap();
         let rc = txn.clear_db(rlmdb::Dbi::MAIN);
         if format == Format::V10 {
-            // A named database is open: C 1.0 says MDB_DBIS_BUSY, until the
+            // A named database is open. C 1.0 says MDB_DBIS_BUSY until the
             // last one is closed.
             assert!(matches!(rc, Err(Error::Mdb(MdbError::DbisBusy))), "{rc:?}");
             drop(txn);
@@ -246,11 +253,13 @@ fn emptying_the_main_db_with_named_dbs() {
             let mut txn = env.begin_rw_txn().unwrap();
             txn.clear_db(rlmdb::Dbi::MAIN).unwrap();
             txn.commit().unwrap();
-            // Every page but the two metas and the free DB's is free.
+            // Every page is free, but for the two metas and the page of
+            // the free DB.
             let free = env.freelist().unwrap();
             assert!(free + 4 >= used, "{free} of {used} pages free");
             assert!(env.open_db(Some("b")).unwrap_err().not_found());
-            // An empty main DB: nothing to do, no commit is needed.
+            // An empty main DB. There is nothing to do, and no commit is
+            // needed.
             let txnid = env.info().unwrap().last_txnid;
             let mut txn = env.begin_rw_txn().unwrap();
             txn.clear_db(rlmdb::Dbi::MAIN).unwrap();
@@ -259,8 +268,8 @@ fn emptying_the_main_db_with_named_dbs() {
         } else {
             rc.unwrap();
             txn.commit().unwrap();
-            // The named databases' pages leak: only the main DB's leaf is
-            // freed.
+            // The pages of the named databases leak. Only the leaf of the
+            // main DB is freed.
             assert!(env.freelist().unwrap() <= free_before + 3);
             assert!(main_keys(&env).is_empty());
         }
@@ -278,8 +287,8 @@ fn patch(dir: &Path, off: usize, bytes: &[u8]) {
 #[test]
 fn encryption_and_checksums_are_refused() {
     let ps = 4096;
-    // MDB_ENCRYPT in meta page 0's mm_flags (mm_dbs[FREE_DBI].md_flags, at
-    // 24 + 24 + 4).
+    // MDB_ENCRYPT in the mm_flags of meta page 0. That is
+    // mm_dbs[FREE_DBI].md_flags, at 24 + 24 + 4.
     let dir = tmp();
     drop(v10(ps).open(dir.path()).unwrap());
     let off = 24 + 24 + 4;
@@ -354,8 +363,8 @@ fn unknown_headers_are_refused_before_the_lock_file() {
         dir
     };
     let cases: [(Format, usize, u32, MdbError); 4] = [
-        // A 0.9-shaped header claiming version 3, a 1.0-shaped one claiming
-        // 1: neither format.
+        // A 0.9-shaped header that claims version 3, and a 1.0-shaped one
+        // that claims 1. Neither is a format.
         (Format::V09, 20, 3, MdbError::Invalid),
         (Format::V10, 28, 1, MdbError::Invalid),
         // Version 2 (lmdb-js prerelease) in either place.
@@ -399,8 +408,8 @@ impl Rng {
 type Model = BTreeMap<(&'static str, Vec<u8>), Vec<Vec<u8>>>;
 
 /// Writes a mix of plain, overflow, DUPSORT and DUPFIXED items with deletes
-/// in several transactions (one of them nested and aborted, one spilling
-/// with `dirty_limit`) and returns what should be in the databases.
+/// in several transactions. One of them is nested and aborted, and one
+/// spills with `dirty_limit`. Returns what should be in the databases.
 fn fill(env: &Environment, seed: u64, dirty_limit: Option<usize>) -> Model {
     let ps = env.page_size() as u64;
     let mut rng = Rng(seed);
@@ -501,7 +510,7 @@ fn fill(env: &Environment, seed: u64, dirty_limit: Option<usize>) -> Model {
     model
 }
 
-/// Every database's contents, read back.
+/// The contents of every database, read back.
 fn read_back(env: &Environment) -> Model {
     let txn = env.begin_ro_txn().unwrap();
     let mut out: Model = BTreeMap::new();
@@ -538,9 +547,10 @@ fn contents_survive_reopen_at_every_page_size() {
     }
 }
 
-/// Spilling (a dirty limit far below the transaction's size) and nested
-/// transactions leave the same file as a transaction that does not spill:
-/// the pages written early carry the same `mp_txnid` as the rest.
+/// Spilling and nested transactions leave the same file as a transaction
+/// that does not spill. The pages written early carry the same `mp_txnid`
+/// as the rest. The test spills with a dirty limit far below the size of
+/// the transaction.
 #[test]
 fn spilling_leaves_the_same_file() {
     for ps in [1024, 4096] {
@@ -555,8 +565,9 @@ fn spilling_leaves_the_same_file() {
         let x = std::fs::read(a.path().join("data.mdb")).unwrap();
         let y = std::fs::read(b.path().join("data.mdb")).unwrap();
         // Every page in use has the same header (pgno, txnid, flags,
-        // lower/upper). Free pages may differ, and the files' lengths: the
-        // spilling run wrote some pages that the transaction freed again.
+        // lower/upper). Free pages may differ, and so may the lengths of
+        // the files: the spilling run wrote some pages that the transaction
+        // freed again.
         let (in_use, free) = page_usage(a.path());
         assert_eq!(page_usage(b.path()), (in_use, free.clone()));
         for p in (0..in_use).filter(|p| !free.contains(p)) {
@@ -588,10 +599,10 @@ fn page_usage(dir: &Path) -> (u64, std::collections::BTreeSet<u64>) {
     (last + 1, free)
 }
 
-/// With 1 KiB pages a new key's first duplicate can be too big for a node
-/// and go straight to a new, empty sub-DB; `MDB_APPENDDUP` then appends to
-/// that empty sub-DB. C reads a node out of bounds there (`KNOWN_C_BUGS.md`
-/// row 31); rlmdb appends at index 0.
+/// With 1 KiB pages the first duplicate of a new key can be too big for a
+/// node. It then goes straight to a new, empty sub-DB, and `MDB_APPENDDUP`
+/// appends to that empty sub-DB. C reads a node out of bounds there
+/// (`KNOWN_C_BUGS.md` row 32). rlmdb appends at index 0.
 #[test]
 fn appenddup_into_a_new_sub_db() {
     let dir = tmp();
@@ -633,14 +644,17 @@ fn all_items(env: &Environment, db: rlmdb::Dbi) -> Vec<(Vec<u8>, Vec<u8>)> {
     out
 }
 
-/// The Go port's reproducer of `KNOWN_C_BUGS.md` row 38, with 4 KiB pages:
+/// The reproducer of the Go port for `KNOWN_C_BUGS.md` row 38, with 4 KiB
+/// pages.
+///
 /// `MDB_CURRENT` replaces the only item of a 103-byte key in a `DUP_SORT`
-/// DB with one of 1978 bytes (the maximum), which does not fit a node with
-/// the key. C stores it on overflow pages, and its next duplicate put then
-/// takes the overflow reference and the bytes after it for the item. rlmdb
-/// deletes the item and inserts the new one, into a sub-DB, so the second
-/// duplicate goes next to it; one byte more is refused before anything
-/// changes.
+/// DB with one of 1978 bytes, the maximum. That item does not fit a node
+/// with the key. C stores it on overflow pages. Its next duplicate put
+/// then takes the overflow reference and the bytes after it for the item.
+///
+/// rlmdb deletes the item and inserts the new one, into a sub-DB. So the
+/// second duplicate goes next to it. One byte more is refused before
+/// anything changes.
 #[test]
 fn current_with_an_item_too_big_for_a_node() {
     let dir = tmp();
@@ -688,16 +702,18 @@ fn current_with_an_item_too_big_for_a_node() {
     let txn = env.begin_ro_txn().unwrap();
     let stat = txn.stat(db).unwrap();
     assert_eq!((stat.overflow_pages, stat.entries), (0, 4));
-    // The page counts include the sub-DB's leaf.
+    // The page counts include the leaf of the sub-DB.
     assert_eq!(stat.leaf_pages, 2);
 }
 
-/// The other way into the state of `KNOWN_C_BUGS.md` row 38: a duplicate
-/// comparator that calls items of different sizes equal (this one looks at
-/// the first byte only) makes a put of a longer item an overwrite of the
-/// key's only item ("does data match?" in `mdb_cursor_put`), and C would
-/// store one that does not fit a node on overflow pages. rlmdb deletes and
-/// inserts it, into a sub-DB.
+/// The other way into the state of `KNOWN_C_BUGS.md` row 38.
+///
+/// A duplicate comparator calls items of different sizes equal. This one
+/// looks at the first byte only. That makes a put of a longer item an
+/// overwrite of the only item of the key ("does data match?" in
+/// `mdb_cursor_put`). C would store an item that does not fit a node on
+/// overflow pages. rlmdb deletes it and inserts the new one, into a
+/// sub-DB.
 #[test]
 fn equal_item_too_big_for_a_node() {
     fn first_byte(a: &[u8], b: &[u8]) -> std::cmp::Ordering {

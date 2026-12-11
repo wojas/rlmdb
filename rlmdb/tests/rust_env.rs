@@ -20,8 +20,8 @@ fn new_environment_files_and_meta() {
     let psize = env.page_size();
     eprintln!("new environment page size: {psize}");
     assert_eq!(psize, common::os_page_size().min(32768));
-    // Two meta pages, nothing else (on Windows a 0.9 file is as long as its
-    // 1 MiB map, as C 0.9 makes it there).
+    // Two meta pages, nothing else. On Windows a 0.9 file is as long as
+    // its 1 MiB map, as C 0.9 makes it there.
     let data_len = std::fs::metadata(dir.path().join("data.mdb"))
         .unwrap()
         .len();
@@ -76,8 +76,8 @@ fn reopen_with_configured_map_size() {
         .unwrap();
     assert_eq!(env.info().unwrap().map_size, 10 << 20);
     drop(env);
-    // Not configured: the size recorded in the file (still the default,
-    // nothing was committed with the larger size).
+    // Not configured: the size recorded in the file. That is still the
+    // default, because nothing was committed with the larger size.
     let env = Environment::builder().open(dir.path()).unwrap();
     assert_eq!(env.info().unwrap().map_size, 1 << 20);
 }
@@ -115,10 +115,12 @@ fn already_opened_and_reopen_after_drop() {
     drop(env);
 }
 
-/// Without a lock file there are no record locks to lose: any number of
-/// `NO_LOCK` handles may open one environment (they share the in-process
-/// writer lock and reader table). A handle with a lock file and a `NO_LOCK`
-/// handle never share one, in either order.
+/// Without a lock file there are no record locks to lose. So any number
+/// of `NO_LOCK` handles may open one environment. They share the
+/// in-process writer lock and reader table.
+///
+/// A handle with a lock file and a `NO_LOCK` handle never share an
+/// environment, whichever opens first.
 #[test]
 fn no_lock_handles_may_share_an_environment() {
     let dir = tmp();
@@ -143,14 +145,16 @@ fn no_lock_handles_may_share_an_environment() {
     drop(env);
 }
 
-/// Set (to an environment directory) in the environment of a
-/// [`reader_list_peer`] process.
+/// Set in the environment of a [`reader_list_peer`] process, to an
+/// environment directory.
 const PEER_VAR: &str = "RLMDB_RUST_ENV_READER_PEER";
 
 /// Not a test: the body of the peer process that
-/// [`second_open_under_another_name_leaves_the_first_alone`] starts (this
-/// binary run again with [`PEER_VAR`] set). It opens the environment
-/// read-only and prints its reader table as `PEER <pid>:<txnid> ...`.
+/// [`second_open_under_another_name_leaves_the_first_alone`] starts, which
+/// is this binary run again with [`PEER_VAR`] set.
+///
+/// It opens the environment read-only and prints its reader table as
+/// `PEER <pid>:<txnid> ...`.
 #[test]
 #[ignore = "helper process of second_open_under_another_name_leaves_the_first_alone"]
 fn reader_list_peer() {
@@ -190,17 +194,27 @@ fn peer_reader_list(dir: &std::path::Path) -> String {
     stdout[at..].lines().next().unwrap().to_owned()
 }
 
-/// A process has an environment open with a live read transaction; its
-/// files are reachable under other names (hard links here; a bind mount
-/// looks the same). Opening those fails with `EBUSY` before the lock file
-/// is set up again (the exclusive lock would be granted within the process
-/// and the reader table re-initialised) and without closing a descriptor of
-/// the lock file (which would drop the process's record locks on it). The
-/// first handle keeps its reader slot, its record locks (another process
-/// attaches to the table instead of re-initialising it), the value its
-/// reader holds and the txnid of its next writer. Both files under another
-/// name, then the lock file alone (`core::registry` tests every branch of
-/// the open).
+/// A process has an environment open with a live read transaction. Its
+/// files are reachable under other names. Here those are hard links, and a
+/// bind mount looks the same.
+///
+/// Opening those names fails with `EBUSY`:
+///
+/// * before the lock file is set up again. The exclusive lock would be
+///   granted within the process, and the reader table initialised again.
+/// * without closing a descriptor of the lock file. That would drop the
+///   record locks of the process on it.
+///
+/// The first handle keeps:
+///
+/// * its reader slot,
+/// * its record locks. Another process attaches to the table instead of
+///   initialising it again.
+/// * the value that its reader holds,
+/// * the txnid of its next writer.
+///
+/// The test runs with both files under another name, then with the lock
+/// file alone. `core::registry` tests every branch of the open.
 #[test]
 fn second_open_under_another_name_leaves_the_first_alone() {
     let dir = tmp();
@@ -295,7 +309,7 @@ fn no_lock_read_only_handles_on_threads() {
                     }
                     let txn = env.begin_ro_txn().unwrap();
                     if cycle == 0 {
-                        // Every handle's reader is in the one table.
+                        // The reader of every handle is in the one table.
                         reading.wait();
                         assert_eq!(env.in_memory_readers(), Some(threads));
                         checked.wait();
@@ -316,7 +330,7 @@ fn no_lock_read_only_handles_on_threads() {
     Environment::builder().open(dir.path()).unwrap();
 }
 
-/// Sets the flag when dropped (also when unwinding).
+/// Sets the flag when dropped, also when unwinding.
 struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
 
 impl Drop for StopOnDrop<'_> {
@@ -326,12 +340,12 @@ impl Drop for StopOnDrop<'_> {
 }
 
 /// Write transactions of different `NO_LOCK` handles of one file are
-/// serialised, and readers of any handle keep their values while writers
-/// of others commit; handles open and close all the while.
+/// serialised. Readers of any handle keep their values while writers of
+/// other handles commit. Handles open and close all the while.
 #[test]
 fn no_lock_handles_serialise_writers_and_keep_readers() {
     let dir = tmp();
-    // (Readers keep pages from reuse while the file grows.)
+    // Readers keep pages from reuse while the file grows.
     let open = || {
         Environment::builder()
             .map_size(64 << 20)
@@ -345,7 +359,7 @@ fn no_lock_handles_serialise_writers_and_keep_readers() {
             .map_or(0, |v| u64::from_le_bytes(v[..8].try_into().unwrap()))
     };
     let (writers, rounds) = (3, 60);
-    // (Read-only handles need the data file.)
+    // Read-only handles need the data file.
     drop(open());
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -404,13 +418,18 @@ fn no_lock_handles_serialise_writers_and_keep_readers() {
 }
 
 /// Without a lock file, a read transaction reads the snapshot whose txnid
-/// it pins, also when it begins while commits replace the meta page it
-/// copies: one writer stores each transaction's txnid as the value of
-/// `counter`, and readers on other threads check it against `RoTxn::id`.
+/// it pins. That also holds when it begins while commits replace the meta
+/// page that it copies.
+///
+/// One writer stores the txnid of each transaction as the value of
+/// `counter`. Readers on other threads check it against `RoTxn::id`.
+///
 /// Readers that pinned a newer snapshot than they read would let the
-/// writer reuse their pages, so some readers also hold their value across
-/// many commits and check that it does not change. Both formats, with
-/// readers in the writer's handle and in another handle of the file.
+/// writer reuse their pages. So some readers also hold their value across
+/// many commits and check that it does not change.
+///
+/// The test runs in both formats, with readers in the handle of the writer
+/// and in another handle of the file.
 #[test]
 fn no_lock_readers_pin_the_snapshot_they_read() {
     for format in [Format::V09, Format::V10] {
@@ -427,8 +446,9 @@ fn no_lock_snapshot_matches_its_id(format: Format, two_handles: bool) {
     let open = || {
         Environment::builder()
             .format(format)
-            // 1 GiB is reserved, not written: a reader descheduled under load while a
-            // fast release-mode writer runs 4000 commits must not fill the map.
+            // 1 GiB is reserved, not written. A reader can be descheduled
+            // under load while a fast release-mode writer runs 4000
+            // commits. That must not fill the map.
             .map_size(1 << 30)
             .flags(EnvironmentFlags::NO_LOCK | EnvironmentFlags::NO_SYNC)
             .open(dir.path())
@@ -518,8 +538,8 @@ fn read_only_open_requires_existing_files() {
 #[test]
 fn invalid_flags_and_options() {
     let dir = tmp();
-    // Bits that are no environment flag (LMDB 1.0's MDB_REMAP_CHUNKS
-    // among them, which rlmdb does not implement).
+    // Bits that are no environment flag. LMDB 1.0's MDB_REMAP_CHUNKS is
+    // among them, which rlmdb does not implement.
     for bits in [0x4000000, 0x2000, 0x8000_0000] {
         let err = Environment::builder()
             .flags(EnvironmentFlags::from_bits_retain(bits))
@@ -563,8 +583,8 @@ fn data_file_format() {
     assert_eq!(env.format(), Format::V09);
     assert_eq!(env.max_key_size(), MDB_MAXKEYSIZE);
     drop(env);
-    // The file keeps its format: asking for the other one is refused before
-    // the lock file is touched, and 0.9 has no page size setting.
+    // The file keeps its format. Asking for the other one is refused
+    // before the lock file is touched. And 0.9 has no page size setting.
     let lock_before = std::fs::read(dir.path().join("lock.mdb")).unwrap();
     let err = Environment::builder()
         .format(Format::V10)
@@ -597,7 +617,8 @@ fn handle_validation() {
     // Unknown handle: EINVAL as TXN_DBI_EXIST fails.
     let err = txn.get(Dbi::from_raw(7), b"k").unwrap_err();
     assert_eq!(err.to_err_code(), libc::EINVAL);
-    // FREE_DBI: no get, no flags (not DB_USRVALID), but cursor and stat work.
+    // FREE_DBI: no get and no flags, because it is not DB_USRVALID. Cursor
+    // and stat work.
     assert_eq!(
         txn.get(Dbi::FREE, b"k").unwrap_err().to_err_code(),
         libc::EINVAL
@@ -617,8 +638,8 @@ fn cursor_op_preconditions() {
     let mut c = txn.cursor(Dbi::MAIN).unwrap();
     // GET_CURRENT on an unpositioned cursor: EINVAL.
     assert_eq!(c.get_current().unwrap_err().to_err_code(), libc::EINVAL);
-    // Dup operations on a non-DUPSORT DB: MDB_INCOMPATIBLE (or EINVAL first
-    // for ops that need a position, as in C).
+    // Dup operations on a non-DUPSORT DB: MDB_INCOMPATIBLE. Ops that need
+    // a position fail with EINVAL first, as in C.
     assert!(matches!(
         c.get(Some(b"k"), Some(b"v"), CursorOp::GetBoth),
         Err(Error::Mdb(MdbError::Incompatible))
@@ -659,7 +680,7 @@ fn reader_slots_lifecycle() {
         Err(Error::Mdb(MdbError::ReadersFull))
     ));
 
-    // Reset keeps the slot (txnid shows as "-"), renew re-reads.
+    // Reset keeps the slot, whose txnid shows as "-". Renew re-reads.
     let inactive = t2.reset();
     let readers = env.reader_list().unwrap();
     assert_eq!(readers.iter().filter(|r| r.txnid.is_none()).count(), 1);
@@ -725,7 +746,7 @@ fn no_lock_environment() {
     assert_eq!(env.in_memory_readers(), Some(0));
     let txn = env.begin_ro_txn().unwrap();
     assert_eq!(txn.reader_slot(), None);
-    // Tracked in memory; the lock-file views report what C does.
+    // Tracked in memory. The lock-file views report what C does.
     assert_eq!(env.in_memory_readers(), Some(1));
     assert!(env.reader_list().unwrap().is_empty());
     assert_eq!(env.info().unwrap().num_readers, 0);
@@ -750,8 +771,8 @@ fn no_lock_environment() {
     assert_eq!(env.reader_list().unwrap().len(), 1);
 }
 
-/// Without a lock file, write transactions of the process (nested ones
-/// included) are still serialised: by the in-process writer lock.
+/// Without a lock file, write transactions of the process are still
+/// serialised, nested ones included. The in-process writer lock does that.
 #[test]
 fn no_lock_writers_are_serialised() {
     let dir = tmp();
@@ -808,7 +829,7 @@ fn auto_traits() {
     assert_send::<rlmdb::InactiveTxn<'static>>();
 }
 
-/// `max_dbs` beyond [`MAX_DBS_LIMIT`] does not open (`EINVAL`): C takes
+/// `max_dbs` beyond [`MAX_DBS_LIMIT`] does not open (`EINVAL`). C takes
 /// any count and breaks above about 35 million (`KNOWN_C_BUGS.md` row 54).
 /// A large count within the limit opens.
 #[test]
@@ -839,9 +860,9 @@ fn max_dbs_beyond_the_limit_is_refused() {
 }
 
 /// `max_readers` beyond [`MAX_READERS_LIMIT`] does not open (`EINVAL`) and
-/// creates no files: C takes any count above zero and makes a lock file of
-/// 64 bytes per slot, 256 GiB at four billion (`KNOWN_C_BUGS.md` row 60).
-/// A large count within the limit opens.
+/// creates no files. C takes any count above zero and makes a lock file of
+/// 64 bytes per slot, which is 256 GiB at four billion
+/// (`KNOWN_C_BUGS.md` row 60). A large count within the limit opens.
 #[test]
 fn max_readers_beyond_the_limit_is_refused() {
     for readers in [MAX_READERS_LIMIT + 1, u32::MAX - 1, u32::MAX] {
@@ -869,10 +890,11 @@ fn max_readers_beyond_the_limit_is_refused() {
     drop(txn);
 }
 
-/// The limit applies to the table a new lock file is made with: an
-/// existing lock file with more slots (as C makes it for a larger count)
-/// is attached to with its own table, as in C (`mdb_env_setup_locks`
-/// takes the count from the file's size), in both lock-file versions.
+/// The limit applies to the table that a new lock file is made with. An
+/// existing lock file with more slots, as C makes it for a larger count,
+/// is attached to with its own table. C does the same:
+/// `mdb_env_setup_locks` takes the count from the size of the file. The
+/// test runs in both lock-file versions.
 #[test]
 fn lock_file_beyond_the_reader_limit_is_attached_to() {
     for format in [Format::V09, Format::V10] {

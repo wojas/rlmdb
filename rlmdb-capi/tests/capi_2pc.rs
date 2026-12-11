@@ -1,18 +1,25 @@
 //! `tests/c/capi_2pc.c`: LMDB 1.0's two-phase commit (`mdb_txn_prepare`,
 //! `mdb_env_rollback`) through the C API.
 //!
-//! The program runs against C LMDB 1.0 (the oracle, with 1.0's `lmdb.h`),
-//! against the LMDB 1.0 stub with the same header, and against
-//! `librlmdb` with rlmdb's headers, on 1.0 environments and (rlmdb only:
-//! C 0.9 has no two-phase commit) on 0.9 ones. All must report no
-//! failures and print the same trace (`T ...` lines): the return codes on
-//! a prepared transaction, what readers see between and after the phases,
-//! what rollbacks return and leave. The 1.0 environments the Rust builds
-//! leave must be the oracle's byte for byte, the files copied between the
-//! two phases (`prepared.mdb`) included (but for one environment in
-//! which the Rust builds commit more); C 1.0's `mdb_stat` reads them, and
-//! C 0.9's reads the 0.9 ones, whose rolled-back meta pages are C 1.0's
-//! but for the format's version.
+//! The program runs against three libraries:
+//!
+//! * C LMDB 1.0, the oracle, with the `lmdb.h` of 1.0,
+//! * the LMDB 1.0 stub with the same header,
+//! * `librlmdb` with the headers of rlmdb, on 1.0 environments and on 0.9
+//!   ones. The 0.9 ones are for rlmdb only: C 0.9 has no two-phase commit.
+//!
+//! All must report no failures and print the same trace (`T ...` lines):
+//! the return codes on a prepared transaction, what readers see between
+//! and after the phases, what rollbacks return and leave.
+//!
+//! The 1.0 environments that the Rust builds leave must be those of the
+//! oracle byte for byte. That includes the files copied between the two
+//! phases (`prepared.mdb`). The exception is one environment in which the
+//! Rust builds commit more.
+//!
+//! The `mdb_stat` of C 1.0 reads them. That of C 0.9 reads the 0.9 ones.
+//! Their rolled-back meta pages are those of C 1.0 but for the version of
+//! the format.
 
 mod common;
 
@@ -75,8 +82,9 @@ fn c_reads_environments(scratch: &Path, lib: Lib) {
     }
 }
 
-/// The meta pages (as decoded `MDB_meta`s) of the data file in `dir`, of
-/// the format whose meta page starts `offset` bytes into the page.
+/// The meta pages of the data file in `dir`, as decoded `MDB_meta`s. The
+/// file is of the format whose meta page starts `offset` bytes into the
+/// page.
 fn metas(dir: &Path, offset: usize) -> [Meta; 2] {
     let file = std::fs::read(dir.join("data.mdb")).unwrap();
     let first = Meta::read(&file[offset..]).unwrap();
@@ -84,10 +92,12 @@ fn metas(dir: &Path, offset: usize) -> [Meta; 2] {
     [first, Meta::read(&file[ps + offset..]).unwrap()]
 }
 
-/// The rollbacks of a 0.9 environment (rlmdb, `rust`) left the meta pages
-/// C 1.0 left in its 1.0 environment (`c10`): the rolled-back page the
-/// same in every field but the format's version, the other page with the
-/// same txnid (its trees are the format's).
+/// Checks that the rollbacks of a 0.9 environment of rlmdb (`rust`) left
+/// the meta pages that C 1.0 left in its 1.0 environment (`c10`).
+///
+/// * The rolled-back page is the same in every field but the version of
+///   the format.
+/// * The other page has the same txnid. Its trees are those of the format.
 fn same_rollback_metas(c10: &Path, rust: &Path) {
     for name in ["rollback-odd", "rollback-nosync", "rollback-nometasync"] {
         let (c, r) = (metas(&c10.join(name), 24), metas(&rust.join(name), 16));
@@ -137,8 +147,8 @@ fn two_phase_commit_matches_c_1_0() {
             continue;
         }
         c_reads_environments(&scratch, Lib::C10);
-        // The same files as C 1.0's, also between the phases ("ends" has
-        // more commits in the Rust builds).
+        // The same files as those of C 1.0, also between the phases.
+        // "ends" has more commits in the Rust builds.
         for name in c_envs.iter().filter(|n| *n != "ends") {
             for file in ["data.mdb", "prepared.mdb"] {
                 let (a, b) = (

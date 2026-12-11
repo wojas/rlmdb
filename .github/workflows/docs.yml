@@ -34,7 +34,7 @@ on:
 permissions:
   contents: read
 
-# One deployment at a time; a running one is finished, not cancelled.
+# One deployment at a time. A running one is finished, not cancelled.
 concurrency:
   group: pages
   cancel-in-progress: false

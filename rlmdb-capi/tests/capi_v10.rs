@@ -1,17 +1,25 @@
 //! `tests/c/capi_v10.c`: the 13 functions LMDB 1.0's `lmdb.h` declares
 //! and 0.9's does not, on LMDB 1.0 environments.
 //!
-//! The program runs against C LMDB 1.0 (the oracle, with 1.0's `lmdb.h`),
-//! against the LMDB 1.0 stub with rlmdb's `lmdb.h`, which is 1.0's (a
-//! program built for C 1.0), and against `librlmdb` with rlmdb's `lmdb.h`
-//! and `rlmdb.h`, asking for 1.0 environments. All
-//! must report no failures and print the same trace (`T ...` lines) of
-//! what `mdb_env_set_pagesize`, `mdb_txn_flags`, `mdb_cursor_is_db` and
-//! the incremental backups do (for these, the checksums of the dumps,
-//! which must be C 1.0's bytes, and of a copy they restore); the Rust
-//! builds also check that the unimplemented functions return `ENOTSUP`
-//! after C 1.0's argument checks and change nothing. C 1.0's `mdb_stat`
-//! then reads every environment the Rust builds left.
+//! The program runs against three libraries:
+//!
+//! * C LMDB 1.0, the oracle, with the `lmdb.h` of 1.0,
+//! * the LMDB 1.0 stub with the `lmdb.h` of rlmdb, which is that of 1.0.
+//!   This is a program built for C 1.0.
+//! * `librlmdb` with the `lmdb.h` of rlmdb and `rlmdb.h`, asking for 1.0
+//!   environments.
+//!
+//! All must report no failures and print the same trace (`T ...` lines).
+//! The trace holds what `mdb_env_set_pagesize`, `mdb_txn_flags`,
+//! `mdb_cursor_is_db` and the incremental backups do. For the backups it
+//! holds the checksums of the dumps, which must be the bytes of C 1.0, and
+//! of a copy that they restore.
+//!
+//! The Rust builds also check that the unimplemented functions return
+//! `ENOTSUP` after the argument checks of C 1.0 and change nothing.
+//!
+//! The `mdb_stat` of C 1.0 then reads every environment that the Rust
+//! builds left.
 
 mod common;
 

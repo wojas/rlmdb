@@ -1,8 +1,9 @@
-//! `Environment::copy_to_path` / `copy_to_fd`, plain and compacting,
-//! compared byte for byte with C's `mdb_copy` (`mdb_env_copy2` /
-//! `mdb_env_copyfd2`) on the same environments, and checked with the C
-//! tools: `mdb_dump` must give the source's data, `cpeer check-freelist`
-//! must find every page accounted for.
+//! `Environment::copy_to_path` and `copy_to_fd`, plain and compacting.
+//!
+//! The copies are compared byte for byte with those of C's `mdb_copy`
+//! (`mdb_env_copy2`, `mdb_env_copyfd2`) on the same environments. They are
+//! also checked with the C tools: `mdb_dump` must give the data of the
+//! source, and `cpeer check-freelist` must find every page accounted for.
 
 mod common;
 
@@ -65,14 +66,16 @@ fn check_copies(c: &CTools, src: &Path, dbs: &[Option<&str>]) {
     let ps = open_ro(src).page_size();
     for compact in [false, true] {
         let what = if compact { "compacting" } else { "plain" };
-        // A copy target: on the disk (`O_DIRECT`, see `common::disk_tempdir`).
+        // A copy target is on the disk because of `O_DIRECT`, see
+        // `common::disk_tempdir`.
         let dst = common::disk_tempdir();
         {
             let env = open_ro(src);
             env.copy_to_path(dst.path(), compact).unwrap();
             // The target must not exist.
             let e = env.copy_to_path(dst.path(), compact).unwrap_err();
-            // EEXIST; ERROR_FILE_EXISTS from CreateFile(CREATE_NEW) on Windows.
+            // EEXIST. On Windows it is ERROR_FILE_EXISTS from
+            // CreateFile(CREATE_NEW).
             let exists = if cfg!(windows) { 80 } else { libc::EEXIST };
             assert_eq!(e.to_err_code(), exists, "{e:?}");
         }
@@ -232,8 +235,8 @@ fn dupsort_dupfixed_and_free_pages() {
 }
 
 /// More than two of C's 1 MiB write buffers, with multi-page overflow runs
-/// at the hand-over points: the unused middle of a copied page holds what
-/// an earlier page left in the buffer, and must match C's.
+/// at the hand-over points. The unused middle of a copied page holds what
+/// an earlier page left in the buffer, and it must match C's.
 #[test]
 fn large_environment_with_buffer_reuse() {
     let c = require_c!();
@@ -317,7 +320,8 @@ fn no_sub_dir_copy_and_plain_copy_while_writing() {
     let mut t = env.begin_rw_txn().unwrap();
     put(&mut t, Dbi::MAIN, b"new", b"value");
     t.commit().unwrap();
-    // The copy targets: on the disk (`O_DIRECT`, see `common::disk_tempdir`).
+    // The copy targets are on the disk because of `O_DIRECT`, see
+    // `common::disk_tempdir`.
     let targets = common::disk_tempdir();
     for compact in [false, true] {
         let target = targets.path().join(format!("copy-{compact}.mdb"));
@@ -336,14 +340,18 @@ fn no_sub_dir_copy_and_plain_copy_while_writing() {
     drop(old);
 }
 
-/// A meta page newer than the snapshot a plain copy pins: what a commit
-/// whose meta page reached the file while its write or sync failed leaves
-/// behind (C on macOS after a failed `F_FULLFSYNC`; anyone when writing the
-/// old txnid back fails too), forged here while the environment is open, so
-/// that its lock file still names the older snapshot. The copy holds the
-/// snapshot's pages, so it gives that page the snapshot's meta; C's copy
-/// keeps the page, and reading it fails (`MDB_PAGE_NOTFOUND`). Once a
-/// commit has overwritten the page, the copy is C's again.
+/// A meta page that is newer than the snapshot which a plain copy pins.
+///
+/// A commit leaves that behind when its meta page reached the file while
+/// its write or sync failed. That happens to C on macOS after a failed
+/// `F_FULLFSYNC`, and to anyone when writing the old txnid back fails too.
+/// The test forges it while the environment is open, so that the lock file
+/// still names the older snapshot.
+///
+/// The copy holds the pages of the snapshot, so it gives that page the
+/// meta of the snapshot. C's copy keeps the page, and reading it fails
+/// (`MDB_PAGE_NOTFOUND`). Once a commit has overwritten the page, the copy
+/// is C's again.
 #[test]
 fn plain_copy_never_emits_a_meta_newer_than_its_snapshot() {
     for format in [Format::V09, Format::V10] {
@@ -390,13 +398,14 @@ fn plain_copy_never_emits_a_meta_newer_than_its_snapshot() {
         assert_eq!(env.info().unwrap().last_txnid as u64, txnid + 1);
         assert_eq!(env.begin_ro_txn().unwrap().id(), txnid);
 
-        // A copy target: on the disk (`O_DIRECT`, see `common::disk_tempdir`).
+        // A copy target is on the disk because of `O_DIRECT`, see
+        // `common::disk_tempdir`.
         let target = common::disk_tempdir();
         env.copy_to_path(target.path(), false).unwrap();
         let copy = fs::read(target.path().join("data.mdb")).unwrap();
-        // The source's bytes up to the snapshot's last page, but for the
-        // part of the newer meta page that a commit writes, which is the
-        // snapshot's.
+        // The bytes of the source up to the last page of the snapshot. The
+        // exception is the part of the newer meta page that a commit
+        // writes, which is that of the snapshot.
         let mut expected = fs::read(&data).unwrap();
         expected.truncate(source.len().min((meta.last_pgno as usize + 1) * ps));
         let commit_part = |i: usize| meta_at(i) + META_MAPSIZE..meta_at(i) + META_SIZE;
@@ -439,12 +448,13 @@ fn plain_copy_never_emits_a_meta_newer_than_its_snapshot() {
             assert!(theirs == copy, "{}", first_difference(&theirs, &copy, ps));
         }
 
-        // The next commit overwrites the newer page; copies are C's again.
+        // The next commit overwrites the newer page. Copies are C's again.
         let mut t = env.begin_rw_txn().unwrap();
         put(&mut t, Dbi::MAIN, b"next", b"value");
         t.commit().unwrap();
         assert_eq!(env.info().unwrap().last_txnid as u64, txnid + 1);
-        // A copy target: on the disk (`O_DIRECT`, see `common::disk_tempdir`).
+        // A copy target is on the disk because of `O_DIRECT`, see
+        // `common::disk_tempdir`.
         let target = common::disk_tempdir();
         env.copy_to_path(target.path(), false).unwrap();
         let copy = fs::read(target.path().join("data.mdb")).unwrap();

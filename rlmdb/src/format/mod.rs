@@ -2,21 +2,22 @@
 //!
 //! Everything in here works on byte slices: `&[u8]` for reading and
 //! `&mut [u8]` for writing. There is no `unsafe`, no pointer casts and no
-//! `#[repr(C)]` overlay of mapped memory; integers are decoded with
-//! `from_ne_bytes` because LMDB stores everything in host byte order.
+//! `#[repr(C)]` overlay of mapped memory. Integers are decoded with
+//! `from_ne_bytes`, because LMDB stores everything in host byte order.
 //!
-//! Only the 64-bit layout is implemented (`sizeof(size_t) == 8`), which is the
-//! layout of every 64-bit C build of LMDB (`MDB_VL32` is out of scope).
+//! Only the 64-bit layout is implemented (`sizeof(size_t) == 8`). It is
+//! the layout of every 64-bit C build of LMDB. `MDB_VL32` is out of scope.
 //!
 //! The page header, the node data offset and the overflow reference differ
 //! between the LMDB 0.9 and 1.0 data formats. A [`Layout`] describes one
-//! format ([`layout::V09`], [`layout::V10`]); the page and node views carry
-//! the layout of the environment they belong to and read every
-//! format-dependent offset from it. Their plain constructors
-//! ([`PageRef::new`], [`NodeRef::new`], [`PageMut::new`]) and the free size
-//! functions below use the 0.9 layout, for tools and tests that only handle
-//! 0.9 files; the engine uses the `with_layout` constructors and the
-//! [`Layout`] methods.
+//! format ([`layout::V09`], [`layout::V10`]). The page and node views
+//! carry the layout of the environment they belong to, and read every
+//! format-dependent offset from it.
+//!
+//! The plain constructors ([`PageRef::new`], [`NodeRef::new`],
+//! [`PageMut::new`]) and the free size functions below use the 0.9
+//! layout. They are for tools and tests that only handle 0.9 files. The
+//! engine uses the `with_layout` constructors and the [`Layout`] methods.
 //!
 //! | C structure | Rust | size (0.9 / 1.0) |
 //! |---|---|---|
@@ -85,9 +86,9 @@ pub(crate) fn put_u64(buf: &mut [u8], off: usize, v: u64) {
     buf[off..off + 8].copy_from_slice(&v.to_ne_bytes());
 }
 
-/// `OVPAGES(size, psize)` of the 0.9 layout: number of overflow pages
-/// needed for `size` bytes of data (the first page also holds the 16-byte
-/// header). The engine uses [`Layout::overflow_pages_for`].
+/// `OVPAGES(size, psize)` of the 0.9 layout: the number of overflow pages
+/// needed for `size` bytes of data. The first page also holds the 16-byte
+/// header. The engine uses [`Layout::overflow_pages_for`].
 pub fn overflow_pages_for(size: usize, page_size: usize) -> usize {
     layout::V09.overflow_pages_for(size, page_size)
 }

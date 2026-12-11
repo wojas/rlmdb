@@ -10,32 +10,34 @@
 #                          liblmdb.a              (the LMDB 0.9 stub)
 #   $LIBDIR/rlmdb/lmdb-1.0/liblmdb.so, liblmdb.a  (the LMDB 1.0 stub)
 #
-# The 1.0 stub is installed under its SONAME (RLMDB_LMDB10_SONAME at build
-# time, default liblmdb.so), with a liblmdb.so symlink if that differs. On
-# macOS the stubs are liblmdb.dylib and each library's install name is set
-# to its installed path (install_name_tool, then an ad-hoc signature). On
-# Windows (run from MSYS2 or Git Bash): rlmdb.dll with its import library
-# (rlmdb.dll.lib or librlmdb.dll.a) and static library (rlmdb.lib or
-# librlmdb.a) in $LIBDIR, the stubs as lmdb.dll and lmdb.lib / liblmdb.a in
-# the two directories (their import libraries name lmdb09.dll and
-# lmdb10.dll and are not installed).
+# The 1.0 stub is installed under its SONAME, with a liblmdb.so symlink if
+# the SONAME differs. The SONAME is RLMDB_LMDB10_SONAME at build time,
+# liblmdb.so by default. On macOS the stubs are liblmdb.dylib. The install
+# name of each library is set to its installed path with
+# install_name_tool, and the library then gets an ad-hoc signature.
+#
+# On Windows, run the script from MSYS2 or Git Bash. $LIBDIR gets
+# rlmdb.dll, its import library (rlmdb.dll.lib or librlmdb.dll.a) and the
+# static library (rlmdb.lib or librlmdb.a). The two directories get the
+# stubs as lmdb.dll and lmdb.lib or liblmdb.a. The import libraries of
+# the stubs name lmdb09.dll and lmdb10.dll and are not installed.
 #
 # The two lmdb-* directories are deliberately not on the default library
-# path: the stubs are named like C LMDB and stand in for it only where a
-# user or a distribution puts them first (LD_LIBRARY_PATH, LD_PRELOAD,
-# rpath; DYLD_LIBRARY_PATH on macOS; lmdb.dll next to the program on
-# Windows).
+# path. The stubs are named like C LMDB. They stand in for it only where a
+# user or a distribution puts them first: with LD_LIBRARY_PATH, LD_PRELOAD
+# or an rpath, with DYLD_LIBRARY_PATH on macOS, or with lmdb.dll next to
+# the program on Windows.
 #
 # Usage: scripts/install-libs.sh [--from <dir>] [--target <triple>]
 #   --from <dir>       install the libraries cargo built in <dir> (for
 #                      example target/release) instead of building them
-#   --target <triple>  build for (or, with --from, install the libraries
-#                      of) this Rust target
+#   --target <triple>  build for this Rust target. With --from, install
+#                      the libraries of this target
 # Environment, as for make install:
 #   PREFIX      /usr/local
 #   LIBDIR      $PREFIX/lib
 #   INCLUDEDIR  $PREFIX/include
-#   DESTDIR     staging directory put in front of every path written; the
+#   DESTDIR     staging directory put in front of every path written. The
 #               install names and rlmdb.pc name the paths without it
 #   CARGO       cargo
 #   RLMDB_LMDB10_SONAME  the 1.0 stub's SONAME (ELF; read when it is built)
@@ -80,8 +82,9 @@ else
   out=$tdir/${target:+$target/}release
 fi
 
-# System libraries a program needs next to the static library (rustc's
-# native-static-libs; rlmdb-capi/DETAILS.md has the table).
+# System libraries that a program needs next to the static library. They
+# are the native-static-libs of rustc. rlmdb-capi/DETAILS.md has the
+# table.
 case $triple in
   *-linux-gnu*) syslibs="-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc" ;;
   *-linux-android*) syslibs="-ldl -llog -lunwind -lm -lc" ;;
@@ -118,8 +121,8 @@ link() {
 # set_id <file> <install name>: the install name of a macOS library.
 set_id() {
   install_name_tool -id "$2" "$1"
-  # The linker's ad-hoc signature no longer matches; arm64 refuses to
-  # load an unsigned or wrongly signed library.
+  # The ad-hoc signature of the linker no longer matches. arm64 refuses
+  # to load an unsigned or wrongly signed library.
   if command -v codesign >/dev/null 2>&1; then
     codesign --force --sign - "$1" 2>/dev/null
   fi
@@ -128,7 +131,7 @@ set_id() {
 v09=$libdir/rlmdb/lmdb-0.9
 v10=$libdir/rlmdb/lmdb-1.0
 
-# Every library must be there before anything is installed: a --from
+# Every library must be there before anything is installed. A --from
 # directory where only librlmdb was built would otherwise stop the install
 # halfway through the prefix.
 case $kind in

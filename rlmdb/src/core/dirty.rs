@@ -1,103 +1,134 @@
 //! The dirty pages of a write transaction (`mt_u.dirty_list`, an `MDB_ID2L`).
 //!
-//! C keeps `malloc`ed page copies in a list sorted by page number and finds
-//! them with `mdb_mid2l_search` in `mdb_page_get` before falling back to the
-//! map. Here each dirty page (or overflow run) is an owned buffer of
-//! `n * psize` bytes, and the list sorted by page number maps each page to
-//! the *slot* that holds its buffer (see below). `TxnCore::page` consults
-//! this list first, so every read operation sees the transaction's own
-//! changes.
+//! C keeps `malloc`ed page copies in a list sorted by page number. In
+//! `mdb_page_get` it finds them with `mdb_mid2l_search` before it falls
+//! back to the map.
 //!
-//! Nothing hands out references into the buffers across mutations: write
-//! code names pages by number (see `wcursor`), so a page being added,
-//! freed or written out can never leave a dangling reference. Unlike C, new
-//! buffers are always zeroed (as with C's default `!MDB_NOMEMINIT`, plus the
-//! parts C leaves uninitialised), which only changes bytes no reader ever
-//! looks at.
+//! Here each dirty page, or overflow run, is an owned buffer of
+//! `n * psize` bytes. The list sorted by page number maps each page to
+//! the *slot* that holds its buffer, see "Slots" below. `TxnCore::page`
+//! consults this list first, so every read operation sees the changes of
+//! the transaction itself.
+//!
+//! Nothing hands out references into the buffers across mutations. Write
+//! code names pages by number (see `wcursor`). So a page that is added,
+//! freed or written out can never leave a dangling reference.
+//!
+//! Unlike C, new buffers are always zeroed. That is what C does by
+//! default, without `MDB_NOMEMINIT`, and here it also covers the parts
+//! that C leaves uninitialised. This only changes bytes that no reader
+//! ever looks at.
 //!
 //! # Slots
 //!
-//! The buffers live in a slab: a vector of slots that only grows while the
-//! transaction runs (it is emptied with the list), with a free list of
-//! empty slots. A page keeps its slot, and so its buffer, for as long as it
-//! stays in the list, however many pages are added or removed meanwhile;
-//! only the sorted index of `(page number, slot)` pairs, the part C
-//! searches, shifts. That lets the write path remember where a page is:
-//! a [`PageSlot`] reaches the buffer in O(1), without the binary search
-//! (and without the parent and spill-list checks of `TxnCore::page`). Write
-//! cursors keep the slot of every page on their stack next to its number,
-//! and `mdb_page_touch` learns from it at once that a page is already
+//! The buffers live in a slab. A slab is a vector of slots with a free
+//! list of empty slots. The vector only grows while the transaction runs,
+//! and is emptied with the list.
+//!
+//! A page keeps its slot, and so its buffer, for as long as it stays in
+//! the list, however many pages are added or removed meanwhile. Only the
+//! sorted index of `(page number, slot)` pairs shifts. That index is the
+//! part C searches.
+//!
+//! This lets the write path remember where a page is. A [`PageSlot`]
+//! reaches the buffer in O(1), without the binary search, and without
+//! the parent and spill-list checks of `TxnCore::page`. Write cursors
+//! keep the slot of every page on their stack next to its number.
+//! `mdb_page_touch` learns from the slot at once that a page is already
 //! dirty.
 //!
-//! A slot is only ever used as a **hint**. Every access by slot
-//! ([`DirtyPages::at`], [`DirtyPages::lookup`], ...) names the page number
-//! it expects and checks it against the page the slot holds *now*; on a
-//! mismatch (or [`PageSlot::NONE`]) the caller falls back to the search.
-//! A hint that went stale therefore costs one search and never yields the
-//! wrong buffer, and nothing has to be invalidated explicitly:
+//! ## A slot is only a hint
 //!
-//! * a page that leaves the list (written out by a spill or at commit,
-//!   freed, or the whole list cleared when the transaction ends) empties
-//!   its slot, which then fails every check until it is reused, and a
-//!   reused slot holds another page number, or the same page again, which
-//!   is then exactly the buffer the search would find;
-//! * slots are per list. A nested transaction has its own list (see below)
-//!   while its parent's waits unchanged, so a slot the parent recorded is
-//!   checked against the child's list and simply misses there (or hits the
-//!   child's own copy of that very page, which is what the child must
-//!   use). When the child commits, the
-//!   parent's pages that it replaced keep their slots in the parent's list
-//!   (the child's buffer moves into the parent's slot) and its other pages
-//!   get new slots in the parent's list; slots the child recorded in
-//!   cursors miss there and are looked up again. When it aborts, the
-//!   parent's list comes back unchanged, and so do the parent's cursors.
+//! A slot is only ever used as a **hint**. Every access by slot names the
+//! page number it expects ([`DirtyPages::at`], [`DirtyPages::lookup`],
+//! ...). The number is checked against the page that the slot holds
+//! *now*. On a mismatch, or with [`PageSlot::NONE`], the caller falls
+//! back to the search. So a hint that went stale costs one search and
+//! never yields the wrong buffer. Nothing has to be invalidated
+//! explicitly:
 //!
-//! Hints are refreshed where the slot is known anyway: when a page is
-//! made dirty or found dirty (`mdb_page_touch`, which runs over a cursor's
-//! whole stack before every change) and when a page is written through a
-//! cursor.
+//! * **A page that leaves the list** empties its slot. A page leaves the
+//!   list when a spill or the commit writes it out, when it is freed, or
+//!   when the whole list is cleared at the end of the transaction. The
+//!   empty slot fails every check until it is reused. A reused slot holds
+//!   another page number. Or it holds the same page again, and then it is
+//!   exactly the buffer that the search would find.
+//! * **Slots are per list.** A nested transaction has its own list, see
+//!   below, while the list of its parent waits unchanged. A slot that the
+//!   parent recorded is checked against the list of the child and simply
+//!   misses there. Or it hits the child's own copy of that very page,
+//!   which is what the child must use.
+//!
+//!   When the child commits, the pages of the parent that it replaced
+//!   keep their slots in the list of the parent. The buffer of the child
+//!   moves into the slot of the parent. The other pages of the child get
+//!   new slots in the list of the parent. Slots that the child recorded
+//!   in cursors miss there and are looked up again.
+//!
+//!   When the child aborts, the list of the parent comes back unchanged,
+//!   and so do the cursors of the parent.
+//!
+//! Hints are refreshed where the slot is known anyway:
+//!
+//! * When a page is made dirty or found dirty. `mdb_page_touch` does
+//!   that, and it runs over the whole stack of a cursor before every
+//!   change.
+//! * When a page is written through a cursor.
 //!
 //! # Recycled buffers
 //!
-//! The list creates and drops every buffer itself
-//! ([`DirtyPages::alloc_zeroed`], [`DirtyPages::alloc_copy`],
-//! [`DirtyPages::alloc_data`]; removing, clearing, merging), so that
-//! buffers can be reused instead of going back to the allocator: C keeps
-//! single pages on `me_dpages` (`mdb_page_malloc`, `mdb_page_free`,
-//! `mdb_dpage_free`); here overflow runs are kept too. A [`PagePool`]
-//! travels with the dirty list: the environment keeps it between write
-//! transactions (under the writer lock), a write transaction holds it while
-//! it runs, and a nested transaction borrows it from its parent.
-//! Committing a big transaction no longer frees thousands of pages for the
-//! next one to allocate again; unlike C's, the pool shrinks to what the
-//! last transaction used and has a cap, so a huge transaction does not pin
-//! its memory forever. Recycling never shows in the data file: a reused
-//! buffer is zero-filled or completely overwritten before it is used.
+//! The list creates and drops every buffer itself. It creates them in
+//! [`DirtyPages::alloc_zeroed`], [`DirtyPages::alloc_copy`] and
+//! [`DirtyPages::alloc_data`], and drops them when it removes, clears or
+//! merges pages. Buffers can therefore be reused and need not go back to
+//! the allocator. C keeps single pages on `me_dpages`
+//! (`mdb_page_malloc`, `mdb_page_free`, `mdb_dpage_free`). Here overflow
+//! runs are kept too.
+//!
+//! A [`PagePool`] travels with the dirty list:
+//!
+//! * The environment keeps it between write transactions, under the
+//!   writer lock.
+//! * A write transaction holds it while it runs.
+//! * A nested transaction borrows it from its parent.
+//!
+//! When a big transaction commits, its thousands of pages are no longer
+//! freed for the next one to allocate again. Unlike C's, the pool shrinks
+//! to what the last transaction used, and it has a cap. So a huge
+//! transaction does not pin its memory for ever.
+//!
+//! Recycling never shows in the data file. A reused buffer is zero-filled
+//! or completely overwritten before it is used.
 //!
 //! # Nested transactions and spilled pages
 //!
-//! A nested transaction has its own dirty list; reads fall back to its
-//! parent's, then the grandparent's, and so on (the `mt_parent` walk of
-//! `mdb_page_get`). While a child runs, the parent cannot be used (the child
-//! borrows it), so the child takes the parent's lists with it as [`Layer`]s
-//! and gives them back when it ends.
+//! A nested transaction has its own dirty list. Reads fall back to the
+//! list of its parent, then to that of the grandparent, and so on. This
+//! is the `mt_parent` walk of `mdb_page_get`. While a child runs, the
+//! parent cannot be used, because the child borrows it. So the child
+//! takes the lists of the parent with it as [`Layer`]s, and gives them
+//! back when it ends.
 //!
-//! Pages written to the data file before commit to keep the dirty list
-//! within `MDB_IDL_UM_MAX` (`mdb_page_spill`) leave the dirty list and are
-//! recorded in the transaction's spill set ([`SpillSet`], C's
-//! `mt_spill_pgs`); they are read back from the map. C keeps that list as
-//! `pgno << 1` values with the low bit marking deleted entries; a set of
-//! page numbers has the same meaning. A page is never both in a list and in
-//! the spill set of the same transaction, so a page found through a slot of
-//! the transaction's own list is the one `mdb_page_get` would return.
+//! `mdb_page_spill` writes pages to the data file before commit, to keep
+//! the dirty list within `MDB_IDL_UM_MAX`. Those pages leave the dirty
+//! list and are recorded in the spill set of the transaction
+//! ([`SpillSet`], C's `mt_spill_pgs`). They are read back from the map.
+//!
+//! C keeps that list as `pgno << 1` values, with the low bit marking
+//! deleted entries. A set of page numbers has the same meaning.
+//!
+//! A page is never both in a list and in the spill set of the same
+//! transaction. So a page found through a slot of the transaction's own
+//! list is the one that `mdb_page_get` would return.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use crate::idl::Id2List;
 
-/// `mt_spill_pgs`: page numbers this transaction wrote to the data file
-/// before commit (see the module documentation).
+/// `mt_spill_pgs`: the numbers of the pages that this transaction wrote to
+/// the data file before commit. See "Nested transactions and spilled
+/// pages" in the module documentation.
 pub(crate) type SpillSet = BTreeSet<u64>;
 
 /// The dirty and spilled pages of one ancestor of a nested transaction.
@@ -112,10 +143,12 @@ pub(crate) struct Layer {
 /// Number of remembered positions in [`DirtyPages`].
 const HINTS: usize = 16;
 
-/// The most memory a [`PagePool`] keeps, however big the last write
-/// transaction was (C's `me_dpages` keeps every page it was ever given
-/// until the environment closes). A transaction that dirties more pages
-/// than this still gets this many from the pool and allocates the rest.
+/// The most memory that a [`PagePool`] keeps, however big the last write
+/// transaction was. C's `me_dpages` keeps every page it was ever given
+/// until the environment closes.
+///
+/// A transaction that dirties more pages than this still gets this many
+/// from the pool, and allocates the rest.
 const POOL_MAX_BYTES: usize = 256 << 20;
 
 /// The most memory the overflow-run buffers of a [`PagePool`] take, on
@@ -123,33 +156,37 @@ const POOL_MAX_BYTES: usize = 256 << 20;
 const RUN_POOL_MAX_BYTES: usize = 128 << 20;
 
 /// Spare page buffers: single pages (C's `me_dpages`) and overflow runs of
-/// several pages. Their contents are arbitrary; whoever takes one
-/// zero-fills or overwrites it completely.
+/// several pages. Their contents are arbitrary. Whoever takes one
+/// zero-fills it or overwrites it completely.
 ///
 /// Between write transactions the pool keeps as many single pages as the
-/// last transaction used ([`PagePool::trim`]), up to `POOL_MAX_BYTES`: the
-/// next transaction of the same kind then allocates nothing, and after a
-/// big one the memory goes back to the allocator when the next, smaller
-/// one ends. Overflow runs are kept the same way, per length (as many of
-/// each length as the last transaction asked for), up to
-/// `RUN_POOL_MAX_BYTES` in all. (C frees runs, `mdb_dpage_free`; reusing
-/// them spares the allocator, and the page faults of fresh memory, a
-/// large part of a put of a big value.)
+/// last transaction used ([`PagePool::trim`]), up to `POOL_MAX_BYTES`.
+/// The next transaction of the same kind then allocates nothing. After a
+/// big transaction, the memory goes back to the allocator when the next,
+/// smaller one ends.
+///
+/// Overflow runs are kept in the same way, per length. The pool keeps as
+/// many runs of each length as the last transaction asked for, up to
+/// `RUN_POOL_MAX_BYTES` in all.
+///
+/// C frees runs (`mdb_dpage_free`). Reusing them spares the allocator. It
+/// also spares the page faults of fresh memory, which are a large part of
+/// a put of a big value.
 #[derive(Debug, Default)]
 pub(crate) struct PagePool {
-    /// The page size: only buffers of a whole number of pages are kept.
-    /// The default pool (0) keeps none.
+    /// The page size. Only buffers of a whole number of pages are kept.
+    /// The default pool has a page size of 0 and keeps none.
     page_size: usize,
     /// How many single-page buffers it keeps at most.
     max: usize,
     /// The spare single-page buffers.
     free: Vec<Box<[u8]>>,
-    /// Single-page buffers asked for since the last [`PagePool::trim`]
-    /// (from the pool or not).
+    /// The number of single-page buffers asked for since the last
+    /// [`PagePool::trim`], whether they came from the pool or not.
     used: usize,
-    /// The spare run buffers by length (a workload has few lengths), each
-    /// with how many runs of that length were asked for since the last
-    /// [`PagePool::trim`].
+    /// The spare run buffers by length. A workload has few lengths. Each
+    /// entry also counts how many runs of that length were asked for
+    /// since the last [`PagePool::trim`].
     runs: Vec<RunBufs>,
     /// Bytes in `runs`.
     run_bytes: usize,
@@ -227,9 +264,11 @@ impl PagePool {
         }
     }
 
-    /// Adds the buffers of `other` (and takes its page size if this pool
-    /// has none). Hand-offs between the environment and a transaction,
-    /// where one side is empty, move the lists without copying them.
+    /// Adds the buffers of `other`. Takes the page size of `other` if this
+    /// pool has none.
+    ///
+    /// In a hand-off between the environment and a transaction, one side
+    /// is empty. Such a hand-off moves the lists without copying them.
     pub(crate) fn merge(&mut self, mut other: PagePool) {
         if self.page_size == 0
             || other.free.len() + other.runs.len() > self.free.len() + self.runs.len()
@@ -256,8 +295,9 @@ impl PagePool {
         }
     }
 
-    /// At the end of a write transaction: keep no more spare buffers than
-    /// it used (see [`PagePool`]), and start counting again.
+    /// Called at the end of a write transaction. Keeps no more spare
+    /// buffers than the transaction used, see [`PagePool`], and starts
+    /// counting again.
     pub(crate) fn trim(&mut self) {
         self.free.truncate(self.used);
         self.used = 0;
@@ -272,9 +312,11 @@ impl PagePool {
     }
 }
 
-/// Where a dirty page's buffer is in its [`DirtyPages`] list: an index into
-/// the list's slab. Only a hint (see the module documentation): accesses by
-/// slot also name the page they expect.
+/// Where the buffer of a dirty page is in its [`DirtyPages`] list. It is
+/// an index into the slab of the list.
+///
+/// A slot is only a hint, see "Slots" in the module documentation.
+/// Accesses by slot also name the page they expect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PageSlot(u32);
 
@@ -305,11 +347,15 @@ pub(crate) struct DirtyPages {
     slots: Vec<Entry>,
     /// Empty slots, reused before the slab grows.
     vacant: Vec<PageSlot>,
-    /// Where pages were last found, by `pgno % HINTS`. Checked like any
-    /// slot; lookups by number go to the same few pages (root, branch,
-    /// leaf) many times per operation, and this spares most searches.
+    /// Where pages were last found, by `pgno % HINTS`. An entry is checked
+    /// like any slot.
+    ///
+    /// Lookups by number go to the same few pages many times per
+    /// operation: the root, a branch and a leaf. This table spares most
+    /// of the searches.
     hint: [Cell<PageSlot>; HINTS],
-    /// Where buffers come from and go to (see the module documentation).
+    /// Where buffers come from and go to. See "Recycled buffers" in the
+    /// module documentation.
     pool: PagePool,
 }
 
@@ -319,7 +365,7 @@ impl DirtyPages {
         DirtyPages::default()
     }
 
-    /// Number of dirty pages (runs count once, `dl[0].mid`).
+    /// The number of dirty pages, C's `dl[0].mid`. A run counts once.
     pub(crate) fn len(&self) -> usize {
         self.index.len()
     }
@@ -329,8 +375,8 @@ impl DirtyPages {
         self.index.is_empty()
     }
 
-    /// The buffer of `slot` if it holds page `pgno` (the whole run for
-    /// overflow pages), without a search.
+    /// Returns the buffer of `slot` if the slot holds page `pgno`, without
+    /// a search. For an overflow page the buffer is the whole run.
     #[inline]
     pub(crate) fn at(&self, slot: PageSlot, pgno: u64) -> Option<&[u8]> {
         match self.slots.get(slot.0 as usize) {
@@ -342,8 +388,9 @@ impl DirtyPages {
         }
     }
 
-    /// The slot of dirty page `pgno` by binary search (`mdb_mid2l_search`),
-    /// remembered for the next lookup of a page with the same hint index.
+    /// Finds the slot of dirty page `pgno` by binary search
+    /// (`mdb_mid2l_search`). The slot is remembered for the next lookup
+    /// of a page with the same hint index.
     fn search(&self, pgno: u64) -> Option<PageSlot> {
         let slot = *self.index.get_at(self.index.search(pgno), pgno)?;
         self.hint[pgno as usize % HINTS].set(slot);
@@ -360,8 +407,9 @@ impl DirtyPages {
         self.search(pgno)
     }
 
-    /// The slot and buffer of dirty page `pgno`: through `hint` if it
-    /// still holds the page, else as [`DirtyPages::find`] finds it.
+    /// Returns the slot and the buffer of dirty page `pgno`. It goes
+    /// through `hint` if that slot still holds the page. Otherwise it
+    /// searches, as [`DirtyPages::find`] does.
     #[inline]
     pub(crate) fn lookup(&self, hint: PageSlot, pgno: u64) -> Option<(PageSlot, &[u8])> {
         if let Some(buf) = self.at(hint, pgno) {
@@ -371,7 +419,8 @@ impl DirtyPages {
         Some((slot, self.at(slot, pgno)?))
     }
 
-    /// The buffer of dirty page `pgno` (the whole run for overflow pages).
+    /// Returns the buffer of dirty page `pgno`. For an overflow page it
+    /// is the whole run.
     #[inline]
     pub(crate) fn get(&self, pgno: u64) -> Option<&[u8]> {
         if let Some(buf) = self.at(self.hint[pgno as usize % HINTS].get(), pgno) {
@@ -392,8 +441,8 @@ impl DirtyPages {
         }
     }
 
-    /// The slot of dirty page `pgno`: `hint` if it still holds the page,
-    /// else by search.
+    /// Returns the slot of dirty page `pgno`. That is `hint` if it still
+    /// holds the page. Otherwise the slot is found by search.
     #[inline]
     pub(crate) fn resolve(&self, hint: PageSlot, pgno: u64) -> Option<PageSlot> {
         if self.at(hint, pgno).is_some() {
@@ -414,9 +463,9 @@ impl DirtyPages {
         self.find(pgno).is_some()
     }
 
-    /// `mdb_page_malloc` for a new page: a zero-filled buffer of `len`
-    /// bytes (one page or an overflow run), recycled if possible. Hand it
-    /// to [`DirtyPages::insert`].
+    /// `mdb_page_malloc` for a new page: returns a zero-filled buffer of
+    /// `len` bytes, for one page or an overflow run. The buffer is
+    /// recycled if possible. Hand it to [`DirtyPages::insert`].
     pub(crate) fn alloc_zeroed(&mut self, len: usize) -> Box<[u8]> {
         match self.pool.take(len) {
             Some(mut buf) => {
@@ -427,9 +476,9 @@ impl DirtyPages {
         }
     }
 
-    /// A buffer holding a copy of `src` (a whole page or run that is about
-    /// to be dirtied), recycled if possible. Hand it to
-    /// [`DirtyPages::insert`].
+    /// Returns a buffer that holds a copy of `src`, a whole page or run
+    /// that is about to be dirtied. The buffer is recycled if possible.
+    /// Hand it to [`DirtyPages::insert`].
     pub(crate) fn alloc_copy(&mut self, src: &[u8]) -> Box<[u8]> {
         match self.pool.take(src.len()) {
             Some(mut buf) => {
@@ -440,10 +489,11 @@ impl DirtyPages {
         }
     }
 
-    /// A buffer of `len` bytes holding `data` at offset `at` and zeros
-    /// everywhere else (a new overflow run), recycled if possible; each
-    /// byte is written once. Hand it to [`DirtyPages::insert`]. `None` if
-    /// `data` does not fit.
+    /// Returns a buffer of `len` bytes that holds `data` at offset `at`
+    /// and zeros everywhere else. It is for a new overflow run. The
+    /// buffer is recycled if possible, and each byte is written once.
+    /// Hand it to [`DirtyPages::insert`]. Returns `None` if `data` does
+    /// not fit.
     pub(crate) fn alloc_data(&mut self, len: usize, at: usize, data: &[u8]) -> Option<Box<[u8]>> {
         let end = at.checked_add(data.len()).filter(|&end| end <= len)?;
         Some(match self.pool.take(len) {
@@ -463,7 +513,8 @@ impl DirtyPages {
         })
     }
 
-    /// Puts `buf` into an empty slot for page `pgno` (not yet indexed).
+    /// Puts `buf` into an empty slot for page `pgno`. The page is not yet
+    /// in the index.
     fn occupy(&mut self, pgno: u64, buf: Box<[u8]>) -> PageSlot {
         let entry = Entry {
             pgno,
@@ -485,8 +536,8 @@ impl DirtyPages {
     }
 
     /// `mdb_page_dirty`: add a page buffer and return its slot. Returns
-    /// `None` (and recycles the buffer) if the page is already dirty, which
-    /// would be a bug.
+    /// `None` if the page is already dirty, which would be a bug. The
+    /// buffer is recycled then.
     pub(crate) fn insert(&mut self, pgno: u64, buf: Box<[u8]>) -> Option<PageSlot> {
         let slot = self.occupy(pgno, buf);
         if self.index.insert(pgno, slot).is_err() {
@@ -497,8 +548,8 @@ impl DirtyPages {
         Some(slot)
     }
 
-    /// Removes a page from the list (its buffer is recycled). Returns
-    /// `false` if it was not there.
+    /// Removes a page from the list and recycles its buffer. Returns
+    /// `false` if the page was not there.
     pub(crate) fn remove(&mut self, pgno: u64) -> bool {
         match self.index.remove(pgno) {
             Some(slot) => {
@@ -514,7 +565,7 @@ impl DirtyPages {
         self.index.as_slice().iter().map(|(p, _)| *p)
     }
 
-    /// `mdb_dlist_free`: removes all pages (their buffers are recycled).
+    /// `mdb_dlist_free`: removes all pages and recycles their buffers.
     pub(crate) fn clear(&mut self) {
         for (_, slot) in self.index.as_slice() {
             if let Some(buf) = self.slots[slot.0 as usize].buf.take() {
@@ -526,7 +577,8 @@ impl DirtyPages {
         self.vacant.clear();
     }
 
-    /// Calls `f` with every page (number, slot, buffer), in page order.
+    /// Calls `f` with the number, the slot and the buffer of every page,
+    /// in page order.
     pub(crate) fn for_each_mut(&mut self, mut f: impl FnMut(u64, PageSlot, &mut [u8])) {
         let DirtyPages { index, slots, .. } = self;
         for &(pgno, slot) in index.as_slice() {
@@ -536,10 +588,14 @@ impl DirtyPages {
         }
     }
 
-    /// Empties the list for the next write transaction (see
-    /// `txn_rw::SpareTxn`): the pages are recycled, the pool is trimmed to
-    /// what this transaction used ([`PagePool::trim`]), and the list's own
-    /// vectors keep room for at most `max` pages.
+    /// Empties the list for the next write transaction, see
+    /// `txn_rw::SpareTxn`:
+    ///
+    /// * The pages are recycled.
+    /// * The pool is trimmed to what this transaction used
+    ///   ([`PagePool::trim`]).
+    /// * The vectors of the list itself keep room for at most `max`
+    ///   pages.
     pub(crate) fn recycle(&mut self, max: usize) {
         self.clear();
         self.pool.trim();
@@ -548,8 +604,8 @@ impl DirtyPages {
         self.vacant.shrink_to(max);
     }
 
-    /// Keeps the pages for which `keep` returns `true` (one pass, in page
-    /// order); the buffers of the others are recycled.
+    /// Keeps the pages for which `keep` returns `true`, in one pass in
+    /// page order. The buffers of the other pages are recycled.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(u64, &mut [u8]) -> bool) {
         let DirtyPages {
             index,
@@ -570,10 +626,12 @@ impl DirtyPages {
         });
     }
 
-    /// Merges `other` (a committing child's list) in: its buffers replace
-    /// ours for the same page, in the slot that page has here (ours are
-    /// recycled), its other pages get slots here, and its spare buffers
-    /// join ours.
+    /// Merges `other` in, the list of a child that commits:
+    ///
+    /// * A buffer of `other` replaces ours for the same page, in the slot
+    ///   that the page has here. Ours is recycled.
+    /// * The other pages of `other` get slots here.
+    /// * The spare buffers of `other` join ours.
     pub(crate) fn merge(&mut self, other: DirtyPages) {
         let DirtyPages {
             index: theirs,
@@ -613,9 +671,9 @@ impl DirtyPages {
         self.index = merged;
     }
 
-    /// Takes the spare buffers (for the environment to keep until the next
-    /// write transaction, or for a nested transaction to use), leaving an
-    /// empty pool that keeps nothing.
+    /// Takes the spare buffers and leaves an empty pool that keeps
+    /// nothing. The environment keeps the buffers until the next write
+    /// transaction, or a nested transaction uses them.
     pub(crate) fn take_pool(&mut self) -> PagePool {
         std::mem::take(&mut self.pool)
     }
@@ -777,7 +835,7 @@ mod tests {
         assert_eq!(parent.pool.free.len(), 1);
     }
 
-    /// A page keeps its slot while others come and go; a slot that no
+    /// A page keeps its slot while others come and go. A slot that no
     /// longer holds the page it was recorded for never matches.
     #[test]
     fn slots_are_stable_hints() {
@@ -801,8 +859,8 @@ mod tests {
         assert!(d.at(s3, 3).is_none());
         assert_eq!(d.lookup(s3, 7).map(|(s, b)| (s, b[0])), Some((s7, 7)));
         assert!(d.lookup(s7, 3).is_none());
-        // An emptied slot is reused: for another page it does not match
-        // the old one, for the same page again it is just right.
+        // An emptied slot is reused. For another page it does not match
+        // the old one. For the same page again it is just right.
         let s5 = slot(&mut d, 5);
         assert!(d.remove(5));
         let s10 = slot(&mut d, 10);
@@ -826,9 +884,10 @@ mod tests {
         assert!(d.at(s7, 7).is_none() && d.find(7).is_none());
     }
 
-    /// A child's commit: the parent's pages that the child replaced keep
-    /// their slots (holding the child's buffers), the child's new pages
-    /// get slots of the parent's list.
+    /// The commit of a child. The pages of the parent that the child
+    /// replaced keep their slots, which then hold the buffers of the
+    /// child. The new pages of the child get slots of the list of the
+    /// parent.
     #[test]
     fn merge_keeps_the_parents_slots() {
         let mut parent = DirtyPages::new();

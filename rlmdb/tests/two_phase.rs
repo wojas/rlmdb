@@ -2,13 +2,18 @@
 //! [`RwTxn::prepare`] and [`PreparedTxn`] (`mdb_txn_prepare`), and
 //! [`Environment::rollback`] (`mdb_env_rollback`).
 //!
-//! The file between the phases is the file of a commit stopped before its
-//! meta page write: checked byte for byte here (data pages as after the
-//! commit, meta pages as before it), and after a process that dies prepared
-//! with C 0.9's page audit and writer. A prepared commit leaves the bytes a
-//! plain commit leaves (`write_differential.rs` against C 0.9,
-//! `interop/tests/write_differential10.rs` against C 1.0, which also
-//! compares the rollback's meta page with C 1.0's).
+//! The file between the phases is the file of a commit that stopped before
+//! its meta page write. Two things check that:
+//!
+//! * It is compared byte for byte here: the data pages are as after the
+//!   commit, the meta pages as before it.
+//! * After a process dies prepared, the page audit and the writer of C 0.9
+//!   run on it.
+//!
+//! A prepared commit leaves the bytes that a plain commit leaves. That is
+//! checked in `write_differential.rs` against C 0.9, and in
+//! `interop/tests/write_differential10.rs` against C 1.0. The latter also
+//! compares the meta page of the rollback with that of C 1.0.
 
 mod common;
 
@@ -30,7 +35,7 @@ fn tmp() -> tempfile::TempDir {
         .unwrap()
 }
 
-/// The formats (and 1.0 page sizes) the tests run in.
+/// The formats that the tests run in, with the page sizes for 1.0.
 fn formats() -> Vec<(Format, Option<usize>)> {
     vec![
         (Format::V09, None),
@@ -160,8 +165,8 @@ fn prepare_then_abort_or_drop() {
     }
 }
 
-/// A read transaction begun before the prepare keeps its snapshot through
-/// both phases; new readers see the old snapshot until the commit.
+/// A read transaction that began before the prepare keeps its snapshot
+/// through both phases. New readers see the old snapshot until the commit.
 #[test]
 fn readers_across_the_phases() {
     for (format, ps) in formats() {
@@ -185,9 +190,9 @@ fn readers_across_the_phases() {
     }
 }
 
-/// A prepared transaction keeps the writer lock: another thread's write
-/// transaction waits for its commit; `set_map_size` fails as with an open
-/// write transaction.
+/// A prepared transaction keeps the writer lock. The write transaction of
+/// another thread waits for its commit. `set_map_size` fails as with an
+/// open write transaction.
 #[test]
 fn prepared_holds_the_writer_lock() {
     for (format, ps) in formats() {
@@ -221,7 +226,7 @@ fn prepared_holds_the_writer_lock() {
 }
 
 /// A transaction without changes ends at the prepare, as an empty commit
-/// does (C too): the writer lock is free, and the commit does nothing.
+/// does, in C too. The writer lock is free, and the commit does nothing.
 #[test]
 fn empty_prepare() {
     for (format, ps) in formats() {
@@ -232,7 +237,7 @@ fn empty_prepare() {
         let txn = env.begin_rw_txn().unwrap();
         let prepared = txn.prepare().unwrap();
         assert_eq!(prepared.id(), 2);
-        // Another writer can begin (and finish) meanwhile.
+        // Another writer can begin and finish meanwhile.
         std::thread::scope(|s| {
             s.spawn(|| assert_eq!(put(&env, b"b", b"2"), 2))
                 .join()
@@ -248,8 +253,8 @@ fn empty_prepare() {
     }
 }
 
-/// A nested transaction cannot be prepared: `EINVAL`, and it is aborted;
-/// its parent goes on.
+/// A nested transaction cannot be prepared. The result is `EINVAL`, and
+/// the nested transaction is aborted. Its parent goes on.
 #[test]
 fn nested_prepare_is_refused() {
     let dir = tmp();
@@ -299,7 +304,7 @@ fn prepare_of_a_failed_transaction() {
     assert_eq!(put(&env, b"a", b"1"), 1);
 }
 
-/// The file after the prepare holds the data and free-list pages the
+/// The file after the prepare holds the data and free-list pages that the
 /// commit leaves, and the meta pages from before the transaction.
 #[test]
 fn the_file_between_the_phases() {
@@ -365,7 +370,8 @@ fn rollback_of_the_last_commit() {
         assert_eq!(get(&env, b"a").as_deref(), Some(&b"1"[..]));
         assert_eq!(get(&env, b"b").as_deref(), Some(&b"2"[..]));
         assert_eq!(get(&env, b"c"), None);
-        // The meta page written: C's (the module documentation of rollback).
+        // The meta page that is written is C's, see the module
+        // documentation of rollback.
         let page = env.page_size();
         let file = data_file(dir.path());
         let m = meta(&file, format, page, 1);
@@ -393,7 +399,8 @@ fn rollback_of_the_last_commit() {
         assert_eq!(txn.id(), 3);
         txn.put(Dbi::MAIN, b"d", b"4", WriteFlags::empty()).unwrap();
         // As in C, opening the name returns the open handle, whose
-        // database is gone: MDB_BAD_DBI (mdb_page_search's stale record).
+        // database is gone. The result is MDB_BAD_DBI, from the stale
+        // record in mdb_page_search.
         assert_eq!(
             txn.create_db(Some("named"), DatabaseFlags::CREATE).unwrap(),
             db
@@ -422,9 +429,13 @@ fn rollback_of_the_last_commit() {
     }
 }
 
-/// `MDB_CANT_ROLLBACK`: a wrong txnid, no previous snapshot (a new
-/// environment, its first commit), a second rollback in a row (for an
-/// even and for an odd txnid: C 1.0 lets the latter through, row 62).
+/// `MDB_CANT_ROLLBACK` for:
+///
+/// * a wrong txnid,
+/// * no previous snapshot, in a new environment and after its first
+///   commit,
+/// * a second rollback in a row, for an even and for an odd txnid. C 1.0
+///   lets the odd one through (row 62).
 #[test]
 fn what_cannot_be_rolled_back() {
     for (format, ps) in formats() {
@@ -455,8 +466,8 @@ fn what_cannot_be_rolled_back() {
     }
 }
 
-/// A reader of the snapshot being rolled back stops the rollback (not in
-/// C, row 63); readers of older snapshots do not.
+/// A reader of the snapshot that is being rolled back stops the rollback.
+/// C does not stop (row 63). Readers of older snapshots do not stop it.
 #[test]
 fn rollback_with_readers() {
     for (format, ps) in formats() {
@@ -474,7 +485,7 @@ fn rollback_with_readers() {
             let pinning = env.begin_ro_txn().unwrap();
             assert_eq!(pinning.id(), 2);
             assert!(cant_rollback(env.rollback(2)));
-            // Nothing changed: new readers still see 2.
+            // Nothing changed. New readers still see 2.
             assert_eq!(get(&env, b"a").as_deref(), Some(&b"2"[..]));
             assert_eq!(last_txnid(&env), 2);
             // A reset transaction pins nothing.
@@ -488,10 +499,11 @@ fn rollback_with_readers() {
     }
 }
 
-/// A C 0.9 process reading the snapshot stops the rollback too. (The map
-/// is the holder's 10 MiB: on Windows C 0.9 sets the data file to its map
-/// size at the open, which fails while this process maps more,
-/// `KNOWN_C_BUGS.md` row 57.)
+/// A C 0.9 process that reads the snapshot stops the rollback too.
+///
+/// The map is the 10 MiB of the holder. On Windows C 0.9 sets the data
+/// file to its map size at the open, which fails while this process maps
+/// more (`KNOWN_C_BUGS.md` row 57).
 #[test]
 fn rollback_with_a_c_reader() {
     let c = require_c!();
@@ -574,9 +586,12 @@ fn rollback_read_only() {
     assert_eq!(last_txnid(&env), 2);
 }
 
-/// A failed meta page write fails the prepared commit (aborted, the
-/// environment unusable here) and the rollback (the meta page put back
-/// whole: a reopen finds the commit still there).
+/// A failed meta page write fails the prepared commit and the rollback.
+///
+/// * The prepared commit is aborted, and the environment is unusable in
+///   this process.
+/// * The rollback puts the meta page back whole. A reopen finds the commit
+///   still there.
 #[test]
 fn failed_meta_writes() {
     for (format, ps) in formats() {
@@ -611,10 +626,10 @@ fn failed_meta_writes() {
     }
 }
 
-/// Two handles without a lock file in two processes: after the other
-/// process rolled back, this process's readers take the previous snapshot
-/// (they used to keep the txnid they knew, whose meta page then holds no
-/// snapshot).
+/// Two handles without a lock file, in two processes. After the other
+/// process rolled back, the readers of this process take the previous
+/// snapshot. They once kept the txnid that they knew, whose meta page
+/// then holds no snapshot.
 #[test]
 fn no_lock_rollback_by_another_process() {
     for (format, ps) in formats() {
@@ -632,10 +647,13 @@ fn no_lock_rollback_by_another_process() {
     }
 }
 
-/// A process commits `t`; another rolls it back and commits another `t`;
-/// the first process's next write transaction builds on the second `t`. (A
-/// writer used to begin from the meta page its process wrote last while
-/// the lock file named that txnid, which a rollback makes ambiguous.)
+/// A process commits `t`. Another rolls it back and commits another `t`.
+/// The next write transaction of the first process builds on the second
+/// `t`.
+///
+/// A writer once began from the meta page that its process wrote last,
+/// while the lock file named that txnid. A rollback makes that ambiguous:
+/// the lock file names the same txnid for both.
 #[test]
 fn txnid_reused_by_another_process() {
     let c = common::c_tools();
@@ -659,10 +677,14 @@ fn txnid_reused_by_another_process() {
     }
 }
 
-/// A process that dies between the phases (holding the writer lock) leaves
-/// the environment as a crash in a commit before its meta page write: the
-/// old snapshot, every page of it in place (C 0.9's page audit finds
-/// nothing lost), the new pages unreferenced; C and rlmdb write on it.
+/// A process that dies between the phases, while it holds the writer lock,
+/// leaves the environment as a crash in a commit before its meta page
+/// write does:
+///
+/// * The old snapshot is there, with every page of it in place. The page
+///   audit of C 0.9 finds nothing lost.
+/// * The new pages are unreferenced.
+/// * C and rlmdb write on it.
 #[test]
 fn a_process_dies_prepared() {
     let c = common::c_tools();
@@ -674,9 +696,9 @@ fn a_process_dies_prepared() {
             put(&env, &i.to_be_bytes(), &[1; 100]);
         }
         let before = data_file(dir.path());
-        // Nobody else has the environment open while the helper dies:
-        // the next opener resets the lock file (the writer lock of a dead
-        // process stays locked otherwise, except with robust mutexes).
+        // Nobody else has the environment open while the helper dies. So
+        // the next opener resets the lock file. Otherwise the writer lock
+        // of a dead process stays locked, except with robust mutexes.
         drop(env);
         helper(Helper::DiePrepared, dir.path(), format, ps, 0);
         let between = data_file(dir.path());

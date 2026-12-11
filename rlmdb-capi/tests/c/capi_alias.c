@@ -4,18 +4,28 @@
  *   capi_alias <scratch-dir>
  *
  * The harness (tests/capi_alias.rs) leaves empty files a/data.mdb and
- * a/lock.mdb in the scratch directory, with hard links of both in b and of
- * the lock file alone in c (a bind mount would show them the same way; the
- * test shims have no link()). The program opens a, which sets the files
- * up, commits a value on overflow pages and keeps a read transaction that
- * holds it. Opening b (read-write, read-only, MDB_NOLOCK) and c (read-write
- * without a data file, then read-write and read-only with a copy of a's)
- * fails with EBUSY, and the first handle keeps its reader slot
- * (mdb_reader_list, me_numreaders), the value its reader holds and the
- * txnid of its next writer, which keeps the reader's pages. C allows the
- * second open, which lmdb.h forbids: it would set the lock file up again
- * (record locks do not conflict within a process) and re-initialise the
- * reader table under the reader. So there is no C build.
+ * a/lock.mdb in the scratch directory, with hard links of both in b and
+ * of the lock file alone in c. A bind mount would show them the same
+ * way. The harness makes the links because the test shims have no
+ * link().
+ *
+ * The program opens a, which sets the files up. It commits a value on
+ * overflow pages and keeps a read transaction that holds it.
+ *
+ * These opens fail with EBUSY:
+ *
+ * - b: read-write, read-only and with MDB_NOLOCK,
+ * - c: read-write without a data file, then read-write and read-only
+ *   with a copy of the data file of a.
+ *
+ * The first handle keeps its reader slot (mdb_reader_list,
+ * me_numreaders), the value that its reader holds and the txnid of its
+ * next writer, which keeps the pages of the reader.
+ *
+ * C allows the second open, which lmdb.h forbids. It would set the lock
+ * file up again, because record locks do not conflict within a process,
+ * and initialise the reader table again under the reader. So there is no
+ * C build.
  *
  * Prints "capi_alias: N checks, F failures" and exits 1 on failures.
  */
@@ -56,8 +66,9 @@ static int collect(const char *msg, void *ctx)
 	return 0;
 }
 
-/* The first handle as it was: me_numreaders `nreaders`, one reader in
- * mdb_reader_list (this process, at txnid 1) and the held value as copied. */
+/* The first handle is as it was: me_numreaders is `nreaders`,
+ * mdb_reader_list has one reader (this process, at txnid 1), and the held
+ * value is as copied. */
 static void check_first(MDB_env *env, unsigned nreaders, const MDB_val *held,
 	const unsigned char *copy, const char *after)
 {
@@ -146,7 +157,8 @@ int main(int argc, char **argv)
 	}
 
 	/* The lock file alone. Without a data file the lock file comes first,
-	 * so the data file is not created; then with a copy of a's. */
+	 * so the data file is not created. Then with a copy of the data file
+	 * of a. */
 	refused(c, 0);
 	check_first(env, nreaders, &held, copy, "opening c without a data file");
 	CHECK(stat(c_data, &sb) == -1 && errno == ENOENT);
@@ -159,7 +171,7 @@ int main(int argc, char **argv)
 	check_first(env, nreaders, &held, copy, "opening c read-only");
 
 	/* The handle carries on: its next writer follows the last commit and
-	 * keeps the reader's pages. */
+	 * keeps the pages of the reader. */
 	OK(mdb_txn_begin(env, NULL, 0, &txn));
 	CHECK(mdb_txn_id(txn) == 2);
 	memset(value, 22, VALSIZE);

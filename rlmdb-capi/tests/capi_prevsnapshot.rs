@@ -2,22 +2,28 @@
 //!
 //! The program runs against C LMDB 1.0 (the oracle), against the LMDB 1.0
 //! stub, and against `librlmdb` with its headers on LMDB 1.0 and on LMDB
-//! 0.9 environments. All must report no failures and print the same trace
-//! (`T ...` lines); where C 1.0 has a bug rlmdb does not port
-//! (`KNOWN_C_BUGS.md` rows 67, 69 and 71) the program checks each build's
-//! own result. The environment a commit on the previous snapshot left
-//! (plain, and through two-phase commit, also rolled back), and a
-//! compacting copy of a previous snapshot, are byte for byte C 1.0's; the
-//! C peer of each format audits every environment the Rust builds left
-//! (`check-freelist`).
+//! 0.9 environments.
+//!
+//! * All must report no failures and print the same trace (`T ...`
+//!   lines). Where C 1.0 has a bug that rlmdb does not port
+//!   (`KNOWN_C_BUGS.md` rows 67, 69 and 71), the program checks the result
+//!   of each build on its own.
+//! * These are byte for byte those of C 1.0: the environment that a commit
+//!   on the previous snapshot left (plain, and through two-phase commit,
+//!   also rolled back), and a compacting copy of a previous snapshot.
+//! * The C peer of each format audits every environment that the Rust
+//!   builds left (`check-freelist`).
 //!
 //! A second run of the program opens an environment that this test
-//! process holds open: a writer on the previous snapshot gets
-//! `MDB_ENV_BUSY`, a read-only handle reads the previous snapshot, and
-//! (rlmdb) leaves the lock file alone, so the holder's next commit builds
-//! on the latest snapshot. C 1.0's read-only handle publishes the previous
-//! snapshot in the lock file, and the holder's next commit overwrites the
-//! latest one (row 68); the test checks that too.
+//! process holds open.
+//!
+//! * A writer on the previous snapshot gets `MDB_ENV_BUSY`.
+//! * A read-only handle reads the previous snapshot. With rlmdb it leaves
+//!   the lock file alone, so the next commit of the holder builds on the
+//!   latest snapshot.
+//! * The read-only handle of C 1.0 publishes the previous snapshot in the
+//!   lock file, and the next commit of the holder overwrites the latest
+//!   one (row 68). The test checks that too.
 
 mod common;
 
@@ -28,8 +34,8 @@ use std::process::Command;
 use common::*;
 use rlmdb::{Dbi, Environment, EnvironmentFlags, Format, Transaction, WriteFlags};
 
-/// The builds, and the format of the environments each makes (`librlmdb`
-/// is asked for it; the 1.0 libraries make 1.0 environments).
+/// The builds, and the format of the environments that each makes.
+/// `librlmdb` is asked for it. The 1.0 libraries make 1.0 environments.
 const LIBS: [(Lib, Format); 4] = [
     (Lib::C10, Format::V10),
     (Lib::Rust10, Format::V10),
@@ -78,8 +84,8 @@ fn assert_same_trace(c: &str, rust: &str, lib: Lib) {
     assert_eq!(tc.len(), tr.len(), "trace lengths differ ({lib:?})");
 }
 
-/// The C peer of `format` audits the environment `env` (no page lost or
-/// shared) and C's `mdb_stat` reads it.
+/// The C peer of `format` audits the environment `env`, so no page is lost
+/// or shared, and C's `mdb_stat` reads it.
 fn audit(env: &Path, format: Format) {
     let lib = match format {
         Format::V09 => Lib::C,
@@ -186,8 +192,8 @@ fn prev_snapshot_next_to_another_process() {
         let out = run(lib, format, &scratch, &[Path::new("shared"), &dir]);
         put(&env, "c", "3");
         if lib == Lib::C10 {
-            // C 1.0's read-only handle published txnid 1 in the lock
-            // file: this commit began from snapshot 1 and overwrote 2.
+            // The read-only handle of C 1.0 published txnid 1 in the lock
+            // file. So this commit began from snapshot 1 and overwrote 2.
             assert_eq!(keys(&env), "a c @2");
             c = Some(out);
             continue;

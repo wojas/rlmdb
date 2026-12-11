@@ -1,7 +1,9 @@
 //! Test 2: `tests/c/capi_read.c` exercises every read-side function of the
-//! C API and its error codes. It runs against the C library first (the
-//! oracle: the expectations hold for C LMDB 0.9.37) and then against the
-//! Rust library; both must report no failures. Known gaps of the Rust
+//! C API and its error codes.
+//!
+//! It runs against the C library first. That is the oracle: the
+//! expectations hold for C LMDB 0.9.37. Then it runs against the Rust
+//! library. Both must report no failures. Known gaps of the Rust
 //! implementation are printed by the Rust build (see DETAILS.md).
 
 mod common;
@@ -19,8 +21,8 @@ fn run_capi_read(lib: Lib) -> String {
     let rw = b.scratch(&format!("rw-{}", lib.name()));
     copy_env(&fixture, &ro);
     copy_env(&fixture, &rw);
-    // The program writes copies into it (`mdb_env_copy`): on the disk, see
-    // `Builder::disk_scratch`.
+    // The program writes copies into it (`mdb_env_copy`), so it is on the
+    // disk, see `Builder::disk_scratch`.
     let scratch = b.disk_scratch(&format!("work-{}", lib.name()));
     let out = Command::new(&exe)
         .arg(&ro)
@@ -44,8 +46,8 @@ fn c_api_read_side_matches_c() {
     let c = run_capi_read(Lib::C);
     assert!(!c.contains("known gap"), "{c}");
     let rust = run_capi_read(Lib::Rust);
-    // Same number of checks on both sides (GAP lines are not checks in the
-    // Rust build).
+    // Same number of checks on both sides. GAP lines are not checks in the
+    // Rust build.
     let summary = |s: &str| s.lines().last().unwrap_or("").to_owned();
     let gaps = rust.lines().filter(|l| l.starts_with("known gap")).count();
     let checks = |s: &str| -> usize {

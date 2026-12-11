@@ -13,10 +13,10 @@ use rlmdb::{
 use crate::cfmt::{err_code, io_errno, strerror};
 use crate::output::{eprint_bytes, Output};
 
-/// What `-V` prints: the string `mdb_version` returns,
+/// What `-V` prints: the string that `mdb_version` returns,
 /// `LMDB 0.9.85: (rlmdb <version>)`
-/// ([`rlmdb::VersionInfo::mdb_version_string`]). The C tools print their
-/// library's `MDB_VERSION_STRING` the same way.
+/// ([`rlmdb::VersionInfo::mdb_version_string`]). The C tools print the
+/// `MDB_VERSION_STRING` of their library the same way.
 pub fn version_string() -> String {
     rlmdb::version_info().mdb_version_string()
 }
@@ -29,12 +29,12 @@ pub const EXIT_FAILURE: i32 = 1;
 pub struct Tool {
     /// `argv[0]`, used in messages as C uses it.
     pub prog: Vec<u8>,
-    /// Standard output (`mdb_dump -f` replaces it).
+    /// Standard output. `mdb_dump -f` replaces it.
     pub out: Output,
 }
 
 impl Tool {
-    /// The context for `args` (`args[0]` is the program name).
+    /// The context for `args`, where `args[0]` is the program name.
     pub fn new(args: &[Vec<u8>]) -> Tool {
         Tool {
             prog: args.first().cloned().unwrap_or_default(),
@@ -42,15 +42,16 @@ impl Tool {
         }
     }
 
-    /// `fprintf(stderr, "usage: %s <synopsis>\n", prog)`; returns the exit
+    /// `fprintf(stderr, "usage: %s <synopsis>\n", prog)`. Returns the exit
     /// code `EXIT_FAILURE`.
     pub fn usage(&self, synopsis: &str) -> i32 {
         eprint_bytes(&[b"usage: ", &self.prog, b" ", synopsis.as_bytes(), b"\n"]);
         EXIT_FAILURE
     }
 
-    /// The version line for `-V`, as C's `printf("%s\n",
-    /// MDB_VERSION_STRING)` (with [`version_string`]); returns exit code 0.
+    /// The version line for `-V`, as C's
+    /// `printf("%s\n", MDB_VERSION_STRING)`, with [`version_string`].
+    /// Returns exit code 0.
     pub fn version(&mut self) -> i32 {
         self.out.print(format_args!("{}\n", version_string()));
         0
@@ -63,9 +64,9 @@ impl Tool {
         eprint_bytes(&all);
     }
 
-    /// Flushes standard output and returns the process exit code. A
-    /// failed write is reported (C ignores write errors; a broken pipe is
-    /// quietly accepted, as C's tools die of `SIGPIPE` or ignore it).
+    /// Flushes standard output and returns the process exit code. A failed
+    /// write is reported, where C ignores write errors. A broken pipe is
+    /// quietly accepted, as the tools of C die of `SIGPIPE` or ignore it.
     pub fn finish(self, code: i32) -> i32 {
         match self.out.finish() {
             Ok(()) => code,
@@ -79,8 +80,8 @@ impl Tool {
     }
 }
 
-/// Runs a tool's `run` function on the process arguments and returns the
-/// exit code (the body of each binary's `main`).
+/// Runs the `run` function of a tool on the process arguments and returns
+/// the exit code. This is the body of the `main` of each binary.
 pub fn run_main(run: fn(&mut Tool, &[Vec<u8>]) -> i32) -> i32 {
     let args: Vec<Vec<u8>> = std::env::args_os().map(arg_bytes).collect();
     let mut tool = Tool::new(&args);
@@ -99,9 +100,9 @@ pub fn report_failed_code(what: &str, rc: i32) {
     eprint_bytes(&[format!("{what} failed, error {rc} {}\n", strerror(rc)).as_bytes()]);
 }
 
-/// The bytes of a command line argument: as given on Unix; on Windows,
-/// where arguments are UTF-16, their UTF-8 form (an unpaired surrogate
-/// becomes U+FFFD).
+/// The bytes of a command line argument. On Unix they are as given. On
+/// Windows, where arguments are UTF-16, they are the UTF-8 form, in which
+/// an unpaired surrogate becomes U+FFFD.
 #[cfg(unix)]
 fn arg_bytes(arg: OsString) -> Vec<u8> {
     std::os::unix::ffi::OsStringExt::into_vec(arg)
@@ -119,37 +120,38 @@ pub fn path_of(bytes: &[u8]) -> &Path {
 }
 
 /// A path from command line bytes, which are UTF-8 on Windows
-/// ([`run_main`]); other bytes name no path that exists (U+FFFD).
+/// ([`run_main`]). Other bytes name no path that exists (U+FFFD).
 #[cfg(windows)]
 pub fn path_of(bytes: &[u8]) -> &Path {
     Path::new(std::str::from_utf8(bytes).unwrap_or("\u{fffd}"))
 }
 
-/// The builder every tool opens its environment with: one that reads
-/// rlmdb's environment variables (`RLMDB_FEATURES`, the experimental
-/// `RLMDB_DEFAULT_FORMAT`, unless `RLMDB_IGNORE_ENV`), as the C API does:
-/// the tools stand in for the C tools, whose only knobs for rlmdb's own
-/// behaviour the variables are.
+/// The builder that every tool opens its environment with.
+///
+/// It reads the environment variables of rlmdb, as the C API does:
+/// `RLMDB_FEATURES` and the experimental `RLMDB_DEFAULT_FORMAT`, unless
+/// `RLMDB_IGNORE_ENV` is set. The tools stand in for the C tools, and the
+/// variables are the only knobs of the C tools for rlmdb's own behaviour.
 pub fn env_builder() -> EnvironmentBuilder {
     let mut builder = Environment::builder();
     builder.read_environment(true);
     builder
 }
 
-/// A database name as `mdb_dbi_open` sees it: C names are NUL-terminated,
+/// A database name as `mdb_dbi_open` sees it. C names are NUL-terminated,
 /// so only the bytes before the first NUL count.
 fn c_name(name: &[u8]) -> &[u8] {
     crate::cfmt::cstr(name)
 }
 
 /// `mdb_dbi_open(txn, name, 0)` in any transaction: the handle of an
-/// existing database (`None` = the main DB).
+/// existing database. `None` is the main DB.
 pub fn open_db<T: Transaction>(txn: &T, name: Option<&[u8]>) -> Result<Dbi, Error> {
     txn.open_db_bytes(name.map(c_name))
 }
 
-/// `mdb_dbi_open(txn, name, flags)` in a write transaction (`flags` may
-/// contain `MDB_CREATE`).
+/// `mdb_dbi_open(txn, name, flags)` in a write transaction. `flags` may
+/// contain `MDB_CREATE`.
 pub fn create_db(
     txn: &mut RwTxn<'_>,
     name: Option<&[u8]>,
@@ -164,12 +166,12 @@ pub fn create_db(
 //
 // The tools work on environments of both formats. Where the C tools of the
 // two releases print or decide differently, the tools behave like the
-// release whose format the environment has: each C release is the oracle
+// release whose format the environment has. Each C release is the oracle
 // for its own format.
 
-/// The name `mdb_stat` and `mdb_dump` give `mdb_dbi_open` in their message
-/// when opening the database fails: C 0.9's tools call it through its old
-/// name `mdb_open`, C 1.0's as `mdb_dbi_open`.
+/// The name that `mdb_stat` and `mdb_dump` give `mdb_dbi_open` in their
+/// message when opening the database fails. The tools of C 0.9 call it by
+/// its old name `mdb_open`, those of C 1.0 `mdb_dbi_open`.
 pub fn dbi_open_name(env: &Environment) -> &'static str {
     match env.format() {
         Format::V09 => "mdb_open",
@@ -177,12 +179,14 @@ pub fn dbi_open_name(env: &Environment) -> &'static str {
     }
 }
 
-/// For `-a`: the name of the named database whose record `cursor` (on the
-/// main DB) is on, as the C tools of the environment's format find it, or
-/// `None` to skip the record. C 0.9 tries every key without a NUL byte
-/// (`mdb_dbi_open` then decides). C 1.0 takes the records of named
-/// databases (`mdb_cursor_is_db`), whose key is the name and its NUL, and
-/// uses the key as a C string.
+/// For `-a`: the name of the named database whose record `cursor` is on,
+/// as the C tools of the format of the environment find it, or `None` to
+/// skip the record. `cursor` is on the main DB.
+///
+/// * C 0.9 tries every key without a NUL byte, and `mdb_dbi_open` then
+///   decides.
+/// * C 1.0 takes the records of named databases (`mdb_cursor_is_db`),
+///   whose key is the name and its NUL, and uses the key as a C string.
 pub fn db_name_of<'k>(format: Format, cursor: &RoCursor<'_>, key: &'k [u8]) -> Option<&'k [u8]> {
     match format {
         Format::V09 => (!key.contains(&0)).then_some(key),
@@ -190,8 +194,8 @@ pub fn db_name_of<'k>(format: Format, cursor: &RoCursor<'_>, key: &'k [u8]) -> O
     }
 }
 
-/// `prstat()` of `mdb_stat.c`: the statistics block of a database. C 1.0's
-/// starts with the page size (0.9 has that line under `#if 0`).
+/// `prstat()` of `mdb_stat.c`: the statistics block of a database. That of
+/// C 1.0 starts with the page size. 0.9 has that line under `#if 0`.
 pub fn print_db_stat(out: &mut Output, format: Format, st: &Stat) {
     if format == Format::V10 {
         out.print(format_args!("  Page size: {}\n", st.page_size));
@@ -206,10 +210,10 @@ pub fn print_db_stat(out: &mut Output, format: Format, st: &Stat) {
 mod tests {
     use super::*;
 
-    /// The version string has the shape of the C headers' and their major
-    /// and minor version; the patch level is rlmdb's (above the header's,
-    /// so that rlmdb can be told apart from C LMDB) and the rlmdb version
-    /// stands where C has its release date.
+    /// The version string has the shape of that of the C headers, and
+    /// their major and minor version. The patch level is that of rlmdb. It
+    /// is above that of the header, so that rlmdb can be told apart from
+    /// C LMDB. The rlmdb version stands where C has its release date.
     #[test]
     fn version_matches_lmdb_h() {
         let h = std::fs::read_to_string(

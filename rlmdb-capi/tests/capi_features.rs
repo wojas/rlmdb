@@ -1,13 +1,19 @@
 //! `tests/c/capi_features.c` checks the opt-in features and the
-//! environment variables of the C API against the Rust library: `rlmdb.h`'s
-//! `rlmdb_features`, `rlmdb_feature_default`, `rlmdb_env_enable_feature`,
-//! `rlmdb_env_disable_feature`, `rlmdb_env_feature_enabled` and
-//! `rlmdb_env_read_environment`; `RLMDB_FEATURES`, `RLMDB_IGNORE_ENV` and
-//! `RLMDB_DEFAULT_FORMAT`, set and unset by the program in its own process,
-//! read by default and not after `rlmdb_env_read_environment(env, 0)`; the
-//! program's requests winning over the variables; the error codes, their
-//! `mdb_strerror` texts and the features in `rlmdb_version_string`. There
-//! is no C oracle: C LMDB has no `rlmdb.h`.
+//! environment variables of the C API against the Rust library:
+//!
+//! * the functions of `rlmdb.h`: `rlmdb_features`,
+//!   `rlmdb_feature_default`, `rlmdb_env_enable_feature`,
+//!   `rlmdb_env_disable_feature`, `rlmdb_env_feature_enabled` and
+//!   `rlmdb_env_read_environment`,
+//! * the variables `RLMDB_FEATURES`, `RLMDB_IGNORE_ENV` and
+//!   `RLMDB_DEFAULT_FORMAT`. The program sets and unsets them in its own
+//!   process. They are read by default, and not after
+//!   `rlmdb_env_read_environment(env, 0)`.
+//! * that the requests of the program win over the variables,
+//! * the error codes and their `mdb_strerror` texts,
+//! * the features in `rlmdb_version_string`.
+//!
+//! There is no C oracle, because C LMDB has no `rlmdb.h`.
 
 mod common;
 

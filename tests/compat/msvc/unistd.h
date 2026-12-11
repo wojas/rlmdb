@@ -1,20 +1,25 @@
-/* unistd.h for MSVC, which has none: what the unmodified upstream LMDB
- * tools (mdb_stat.c, mdb_dump.c, mdb_load.c, 1.0's mdb_drop.c include
- * <unistd.h> for getopt; mdb_stat.c also uses ssize_t, which POSIX
- * declares in <sys/types.h> and MSVC nowhere) and rlmdb's C test programs
- * need from it.
+/* unistd.h for MSVC, which has none. It has what these programs need from
+ * it:
  *
- * Only on the include path of MSVC builds (rlmdb/tests/common,
- * rlmdb-capi/tests/common, rlmdb-tools/tests/common, interop/build.rs);
+ * - The unmodified upstream LMDB tools. mdb_stat.c, mdb_dump.c,
+ *   mdb_load.c and the mdb_drop.c of 1.0 include <unistd.h> for getopt.
+ *   mdb_stat.c also uses ssize_t, which POSIX declares in <sys/types.h>
+ *   and MSVC nowhere.
+ * - The C test programs of rlmdb.
+ *
+ * It is only on the include path of MSVC builds (rlmdb/tests/common,
+ * rlmdb-capi/tests/common, rlmdb-tools/tests/common, interop/build.rs).
  * MinGW has its own <unistd.h>.
  *
- * getopt behaves like MinGW-w64's (as measured on Windows 10), so that the
- * C tools act the same with both Windows toolchains and the Rust tools match
- * them (rlmdb-tools' getopt, Flavor::Mingw): the options end at the first
- * operand or at "--", as with BSD's getopt, and the messages are
- * "<argv[0]>: unknown option -- x" and
- * "<argv[0]>: option requires an argument -- x". Each program is a single
- * translation unit, so the getopt state is static to it.
+ * getopt behaves like the one of MinGW-w64, as measured on Windows 10. So
+ * the C tools act the same with both Windows toolchains, and the Rust
+ * tools match them (the getopt of rlmdb-tools, Flavor::Mingw). The
+ * options end at the first operand or at "--", as with the getopt of BSD.
+ * The messages are "<argv[0]>: unknown option -- x" and
+ * "<argv[0]>: option requires an argument -- x".
+ *
+ * Each program is a single translation unit, so the getopt state is
+ * static to it.
  */
 #ifndef RLMDB_MSVC_UNISTD_H
 #define RLMDB_MSVC_UNISTD_H
@@ -29,8 +34,8 @@
 #define getpid()	_getpid()
 #endif
 
-/* ssize_t, as MinGW-w64 declares it (and under its guard, which
- * tests/compat/posix_compat.h uses too). */
+/* ssize_t, as MinGW-w64 declares it, and under the guard of MinGW-w64.
+ * tests/compat/posix_compat.h uses that guard too. */
 #ifndef _SSIZE_T_DEFINED
 #define _SSIZE_T_DEFINED
 #include <stdint.h>

@@ -1,15 +1,16 @@
-//! Cross-implementation concurrency through the C API: the interop test
-//! bed's C peer (`interop/c`, a plain `lmdb.h` client) is built twice,
-//! against the C library and against the Rust `librlmdb.a`, and both builds
-//! run against one environment at the same time:
+//! Cross-implementation concurrency through the C API.
 //!
-//! * a writer loop of each (small random write transactions with nested
-//!   transactions and aborts, `MDB_NOOVERWRITE`/`MDB_NODUPDATA` puts,
-//!   deletes by key and by cursor) — the shared writer lock must serialise
-//!   them: the `#commits` counter ends at exactly 1 + the sum of their
-//!   commits (no lost update);
-//! * a reader loop of each, checking in every snapshot that the counters
-//!   match the data and every value is well formed.
+//! The C peer of the interop test bed (`interop/c`, a plain `lmdb.h`
+//! client) is built twice, against the C library and against the Rust
+//! `librlmdb.a`. Both builds run against one environment at the same time:
+//!
+//! * A writer loop of each. It runs small random write transactions with
+//!   nested transactions and aborts, `MDB_NOOVERWRITE`/`MDB_NODUPDATA`
+//!   puts, and deletes by key and by cursor. The shared writer lock must
+//!   serialise them: the `#commits` counter ends at exactly 1 + the sum of
+//!   their commits, so no update is lost.
+//! * A reader loop of each. It checks in every snapshot that the counters
+//!   match the data and that every value is well formed.
 //!
 //! Afterwards the C peer audits every page (`check-freelist`), and a final
 //! reader pass of each build checks the end state.

@@ -1,32 +1,48 @@
-//! Inserting and replacing items: `mdb_cursor_put` (mdb.c line 7244, here
-//! `RwTxn::put_at`), `mdb_node_add` (line 7475), `mdb_page_new` (line
-//! 7382), `mdb_leaf_size`/`mdb_branch_size` and `mdb_update_key` (line
-//! 7962).
+//! Inserting and replacing items. The module holds these parts of
+//! `mdb.c`:
 //!
-//! `mdb_cursor_put` is one long C function with `goto`s between its stages;
-//! here each stage is a function and the jumps are return values:
+//! * `mdb_cursor_put` (line 7244), which is `RwTxn::put_at` here,
+//! * `mdb_node_add` (line 7475),
+//! * `mdb_page_new` (line 7382),
+//! * `mdb_leaf_size` and `mdb_branch_size`,
+//! * `mdb_update_key` (line 7962).
 //!
-//! 1. position the cursor (`MDB_SET`, `MDB_APPEND` → last key, or the
-//!    current position for `MDB_CURRENT`, whose key is the one put,
-//!    [`RwTxn::current_key_if_other`]); an empty tree gets a root leaf;
-//! 2. touch the pages on the cursor's path ([`RwTxn::cursor_touch`]);
-//! 3. for an existing key: overwrite in place where possible
-//!    ([`RwTxn::put_current`]), or for `MDB_DUPSORT` prepare the node that
-//!    will hold the duplicates ([`RwTxn::dup_prepare`]): convert a single
-//!    item into a sub-page, grow a sub-page, or promote it to a sub-DB;
-//!    where C's in-place replacement goes wrong (also a duplicate that
-//!    would end up in the wrong leaf of a sub-DB,
-//!    [`RwTxn::current_dup_outside_leaf`]), delete the item and insert the
-//!    new one instead ([`RwTxn::replace_current`]);
-//! 4. insert the node, splitting the leaf if it is full
-//!    ([`RwTxn::insert_leaf_node`]), and fix up the other cursors;
-//! 5. for duplicates, store the data item(s) through the sub-cursor
-//!    ([`RwTxn::put_sub`]) and write the sub-DB record back into the node.
+//! # The stages of a put
 //!
-//! The DUPSORT stage reproduces C's scratch page (`me_pbuf`) with the write
-//! state's scratch buffers ([`RwTxn::take_scratch`]): `fp` is the old
-//! sub-page (or a header faking one), `mp` the new (sub-)page, `xdata` the
-//! new node data.
+//! `mdb_cursor_put` is one long C function with `goto`s between its
+//! stages. Here each stage is a function, and the jumps are return
+//! values:
+//!
+//! 1. **Position the cursor.** That is `MDB_SET`, the last key for
+//!    `MDB_APPEND`, or the current position for `MDB_CURRENT`. With
+//!    `MDB_CURRENT` the key of the current position is the one that is
+//!    put ([`RwTxn::current_key_if_other`]). An empty tree gets a root
+//!    leaf.
+//! 2. **Touch the pages** on the path of the cursor
+//!    ([`RwTxn::cursor_touch`]).
+//! 3. **Handle an existing key.**
+//!    * Overwrite in place where possible ([`RwTxn::put_current`]).
+//!    * For `MDB_DUPSORT`, prepare the node that will hold the
+//!      duplicates ([`RwTxn::dup_prepare`]). That converts a single item
+//!      into a sub-page, grows a sub-page, or promotes it to a sub-DB.
+//!    * Where C's replacement in place goes wrong, delete the item and
+//!      insert the new one instead ([`RwTxn::replace_current`]). This
+//!      includes a duplicate that would end up in the wrong leaf of a
+//!      sub-DB ([`RwTxn::current_dup_outside_leaf`]).
+//! 4. **Insert the node**, splitting the leaf if it is full
+//!    ([`RwTxn::insert_leaf_node`]), and fix up the other cursors.
+//! 5. **Store duplicates.** For duplicates, store the data items through
+//!    the sub-cursor ([`RwTxn::put_sub`]), and write the sub-DB record
+//!    back into the node.
+//!
+//! # Scratch buffers
+//!
+//! The DUPSORT stage reproduces C's scratch page (`me_pbuf`) with the
+//! scratch buffers of the write state ([`RwTxn::take_scratch`]):
+//!
+//! * `fp` is the old sub-page, or a header that fakes one.
+//! * `mp` is the new page or sub-page.
+//! * `xdata` is the new node data.
 
 use std::cmp::Ordering;
 
@@ -47,7 +63,7 @@ use crate::format::page::{P_BRANCH, P_DIRTY, P_LEAF, P_LEAF2, P_OVERFLOW, P_SUBP
 use crate::format::{Db, PageRef};
 
 /// `MDB_NOSPILL`: do not spill pages to disk if the transaction is getting
-/// full (internal put/del flag).
+/// full. It is an internal flag of put and delete.
 pub(crate) const MDB_NOSPILL: u32 = 0x8000;
 /// `MDB_SPLIT_REPLACE`: the key being split in is not new.
 pub(crate) const SPLIT_REPLACE: u32 = MDB_APPENDDUP;
@@ -61,11 +77,12 @@ enum Pos {
     NoRoot,
 }
 
-/// The data argument of a put (`MDB_val *data`, or the `data[2]` array of
-/// `MDB_MULTIPLE`).
+/// The data argument of a put. In C it is `MDB_val *data`, or the
+/// `data[2]` array of `MDB_MULTIPLE`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PutData<'a> {
-    /// The bytes (all items for `MDB_MULTIPLE`; empty for `MDB_RESERVE`).
+    /// The bytes. For `MDB_MULTIPLE` they are all items. For
+    /// `MDB_RESERVE` they are empty.
     pub(crate) bytes: &'a [u8],
     /// `data[0].mv_size`: the size of one item.
     pub(crate) size: usize,
@@ -97,7 +114,7 @@ impl<'a> PutData<'a> {
         PutData { bytes, size, count }
     }
 
-    /// Empty data (the data part of a sub-DB key).
+    /// Empty data, the data part of a sub-DB key.
     pub(crate) fn empty() -> PutData<'static> {
         PutData::bytes(&[])
     }
@@ -116,15 +133,17 @@ impl<'a> PutData<'a> {
     }
 }
 
-/// Node data for [`RwTxn::node_add`]: `size` bytes, given by `bytes` (empty
-/// for `MDB_RESERVE`, the stored overflow reference for `F_BIGDATA`).
+/// Node data for [`RwTxn::node_add`]: `size` bytes, given by `bytes`.
+/// `bytes` is empty for `MDB_RESERVE`, and is the stored overflow
+/// reference for `F_BIGDATA`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NodeVal<'a> {
     pub(crate) size: usize,
     pub(crate) bytes: &'a [u8],
 }
 
-/// What the DUPSORT stage decided (the `goto` targets of C).
+/// What the DUPSORT stage decided. The variants are the `goto` targets of
+/// C.
 enum DupStep {
     /// `goto current`: overwrite the single item.
     Current,
@@ -133,9 +152,11 @@ enum DupStep {
     /// `MDB_CURRENT` with an item that does not fit the sub-page: delete the
     /// current item, then insert the new one ([`RwTxn::replace_current`]).
     Replace,
-    /// `goto new_sub`: (re)insert the node with this data; then store the
-    /// old single item `dkey` (if converting) and the new item in the
-    /// sub-tree whose new root page is `sub_root` (if promoted).
+    /// `goto new_sub`: insert the node, or insert it again, with this
+    /// data. Then store the new item in the sub-tree. When a single item
+    /// is converted, the old item `dkey` is stored there first. When the
+    /// node is promoted to a sub-DB, `sub_root` is the new root page of
+    /// the sub-tree.
     NewSub {
         xdata: Vec<u8>,
         sub_root: Option<u64>,
@@ -144,9 +165,9 @@ enum DupStep {
 }
 
 impl<'env> RwTxn<'env> {
-    /// For `MDB_CURRENT` on a duplicate in sub-page `fp`: does the new
-    /// item of `size` bytes fit where the sub-cursor's current item is
-    /// (after that one is deleted)?
+    /// For `MDB_CURRENT` on a duplicate in sub-page `fp`. Returns whether
+    /// the new item of `size` bytes fits where the current item of the
+    /// sub-cursor is, once that item is deleted.
     fn current_dup_fits(&self, mc: CRef, fp: &[u8], size: usize) -> bool {
         let l = self.layout();
         let x = self.cur(CRef::sub(mc.slot));
@@ -160,25 +181,33 @@ impl<'env> RwTxn<'env> {
             return true;
         };
         let oldk = node.key_size();
-        // Room of the old node and its pointer against that of the new one
-        // (sub-page nodes have no data).
+        // Compare the room of the old node and its pointer with that of
+        // the new one. Sub-page nodes have no data.
         oldk == size
             || page_ops::size_left(l, fp) + even(l.leaf_size(oldk, 0)) + 2
                 >= even(l.leaf_size(size, 0) + 2)
     }
 
-    /// For `MDB_CURRENT` through a main cursor: the key of the item under
-    /// it, if `key` is not that key, else `None` (`key` is put, as in C).
+    /// For `MDB_CURRENT` through a main cursor. Returns the key of the
+    /// item under the cursor if `key` is not that key. Returns `None` if
+    /// it is, and `key` is then put, as in C.
     ///
-    /// `lmdb.h` requires the caller's key to match the cursor's; C does not
-    /// check. Where it rewrites the node (`new_ksize`: data of another size,
-    /// or not fitting the overflow pages in place; a `MDB_DUPSORT` node it
-    /// rebuilds) it writes the caller's key at the cursor's index, which
-    /// leaves the leaf unsorted; where it overwrites the data in place it
-    /// keeps the old key. The put keeps the cursor's key in every case
-    /// instead (`KNOWN_C_BUGS.md` row 58). The keys are compared as
-    /// searches compare them: a key the comparator calls equal is the same
-    /// key, and is written where C writes it.
+    /// `lmdb.h` requires the key of the caller to match that of the
+    /// cursor. C does not check this. What C does depends on the put:
+    ///
+    /// * Where C rewrites the node, it writes the key of the caller at
+    ///   the index of the cursor, which leaves the leaf unsorted. C
+    ///   rewrites the node at `new_ksize`, for data of another size or
+    ///   data that does not fit the overflow pages in place. It also
+    ///   rebuilds an `MDB_DUPSORT` node.
+    /// * Where C overwrites the data in place, it keeps the old key.
+    ///
+    /// Here the put keeps the key of the cursor in every case
+    /// (`KNOWN_C_BUGS.md` row 58).
+    ///
+    /// The keys are compared as searches compare them. A key that the
+    /// comparator calls equal is the same key, and is written where C
+    /// writes it.
     fn current_key_if_other(&self, mc: CRef, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let page = self.top_page(mc)?;
         if page.is_leaf2() {
@@ -197,10 +226,14 @@ impl<'env> RwTxn<'env> {
         Ok(Some(current.to_vec()))
     }
 
-    /// For `MDB_CURRENT` on a `MDB_DUPSORT` key: is the cursor on the
-    /// key's only item (a node without duplicates), and would an item of
-    /// `dsize` bytes under a key of `ksize` bytes go to overflow pages if
-    /// it replaced it there ([`overflows_node`])?
+    /// For `MDB_CURRENT` on an `MDB_DUPSORT` key. Returns whether both of
+    /// these hold:
+    ///
+    /// * The cursor is on the only item of the key, a node without
+    ///   duplicates.
+    /// * An item of `dsize` bytes under a key of `ksize` bytes would go
+    ///   to overflow pages if it replaced that item there
+    ///   ([`overflows_node`]).
     fn current_single_overflows(&self, mc: CRef, ksize: usize, dsize: usize) -> Result<bool> {
         if !overflows_node(self.layout(), self.core.env.node_max(), ksize, dsize) {
             return Ok(false);
@@ -213,23 +246,34 @@ impl<'env> RwTxn<'env> {
         Ok(!node.is_dupdata())
     }
 
-    /// For `MDB_CURRENT` on a duplicate in a sub-DB tree: would C's
-    /// replacement leave the new item `item` where searches do not look
-    /// for it (`KNOWN_C_BUGS.md` row 56)?
+    /// For `MDB_CURRENT` on a duplicate in a sub-DB tree. Returns whether
+    /// C's replacement would leave the new item `item` where searches do
+    /// not look for it (`KNOWN_C_BUGS.md` row 56).
     ///
-    /// C keeps the new item in the old one's leaf, at the old one's index
-    /// (`_mdb_cursor_put`, `current:`): in place for an item of the same
-    /// size, then `fix_parent`, which makes it the branch key above the
-    /// leaf if it is the leaf's first; for one of another size (0.9's
-    /// ITS#8447 path, `new_ksize`) by `mdb_node_del` and `mdb_node_add` at
-    /// the same index, without `fix_parent`. The branch keys around a leaf
-    /// need not be its items (deleting a leaf's first item leaves the key
-    /// above it), so the new item can sort before the branch key above its
-    /// leaf (the leaf's first item replaced by one of another size), or at
-    /// or after the next leaf's branch key (the leaf's last item, any size,
-    /// `MDB_DUPFIXED` too). Searches then go to the neighbouring leaf. The
-    /// keys are compared as `mdb_node_search` compares them, with the
-    /// sub-DB's (duplicate) comparator.
+    /// C keeps the new item in the leaf of the old one, at the index of
+    /// the old one (`_mdb_cursor_put`, `current:`):
+    ///
+    /// * An item of the same size is replaced in place. Then comes
+    ///   `fix_parent`, which makes the item the branch key above the leaf
+    ///   if it is the first of the leaf.
+    /// * An item of another size is replaced by `mdb_node_del` and
+    ///   `mdb_node_add` at the same index, without `fix_parent`. This is
+    ///   0.9's ITS#8447 path, `new_ksize`.
+    ///
+    /// The branch keys around a leaf need not be items of the leaf.
+    /// Deleting the first item of a leaf leaves the key above it. So the
+    /// new item can end up outside the range of its leaf in two ways:
+    ///
+    /// * It sorts before the branch key above its leaf. That happens when
+    ///   the first item of the leaf is replaced by one of another size.
+    /// * It sorts at or after the branch key of the next leaf. That
+    ///   happens when the last item of the leaf is replaced, with any
+    ///   size, also with `MDB_DUPFIXED`.
+    ///
+    /// Searches then go to the neighbouring leaf.
+    ///
+    /// The keys are compared as `mdb_node_search` compares them, with the
+    /// comparator of the sub-DB, the duplicate comparator.
     fn current_dup_outside_leaf(&self, mc: CRef, item: &[u8]) -> Result<bool> {
         if mc.sub {
             return Ok(false);
@@ -258,9 +302,9 @@ impl<'env> RwTxn<'env> {
         if ki == 0 && !leaf.is_leaf2() {
             let old = leaf.node(0).ok_or_else(corrupted)?;
             if old.key_size() != item.len() {
-                // The branch key above the leaf: slot 0 of a branch page
-                // has none, so it is that of the nearest level not on
-                // slot 0 (as `fix_parent` finds it).
+                // The branch key above the leaf. Slot 0 of a branch page
+                // has no key. So the key is that of the nearest level that
+                // is not on slot 0, as `fix_parent` finds it.
                 if let Some(level) = (0..x.top).rev().find(|&l| x.ki[l] != 0) {
                     let i = usize::from(x.ki[level]);
                     if self.cmp_branch_key(mx, level, i, item, cmp)? == Ordering::Less {
@@ -270,8 +314,8 @@ impl<'env> RwTxn<'env> {
             }
         }
         if ki + 1 == num_keys {
-            // The branch key of the next leaf: the nearest one right of the
-            // cursor's path.
+            // The branch key of the next leaf. It is the nearest one to
+            // the right of the path of the cursor.
             for level in (0..x.top).rev() {
                 let next = usize::from(x.ki[level]) + 1;
                 if next < self.page_of(mx, level)?.num_keys() {
@@ -302,12 +346,16 @@ impl<'env> RwTxn<'env> {
         Ok(cmp.compare_in_page(key, k, node.key_tail()))
     }
 
-    /// `MDB_CURRENT` as `lmdb.h` describes it for an item of another size:
-    /// delete the item under `mc`, then put `data` under `key` through
-    /// `mc` (which ends on it), as `mdb_cursor_del` + `mdb_cursor_put`
-    /// would. For the replacements C gets wrong in place
-    /// (`KNOWN_C_BUGS.md` rows 15, 38 and 56). Once the delete is done a failed
-    /// insert leaves the transaction half changed, so it fails.
+    /// `MDB_CURRENT` as `lmdb.h` describes it for an item of another size.
+    /// Deletes the item under `mc`, then puts `data` under `key` through
+    /// `mc`, which ends on it. This is what `mdb_cursor_del` followed by
+    /// `mdb_cursor_put` would do.
+    ///
+    /// It is for the replacements that C gets wrong in place
+    /// (`KNOWN_C_BUGS.md` rows 15, 38 and 56).
+    ///
+    /// Once the delete is done, a failed insert leaves the transaction
+    /// half changed. The transaction therefore fails.
     fn replace_current(&mut self, mc: CRef, key: &[u8], data: PutData<'_>) -> Result<()> {
         self.del_at(mc, 0)?;
         let rc = self.put_at(mc, key, data, 0);
@@ -319,11 +367,15 @@ impl<'env> RwTxn<'env> {
 }
 
 /// Whether `mdb_node_add` puts `dsize` bytes of leaf data under a key of
-/// `ksize` bytes on overflow pages (`F_BIGDATA`): header, key (1.0: padded
-/// to an even length) and data, the data not padded, larger than
-/// `nodemax`. (`LEAFSIZE`, which decides whether a new `MDB_DUPSORT` key's
-/// first item goes straight to a sub-DB, also pads the data in 1.0, so an
-/// item that overflows a node always goes there.)
+/// `ksize` bytes on overflow pages (`F_BIGDATA`).
+///
+/// It does if the header, the key and the data together are larger than
+/// `nodemax`. The data is not padded. In 1.0 the key is padded to an even
+/// length.
+///
+/// `LEAFSIZE` decides whether the first item of a new `MDB_DUPSORT` key
+/// goes straight to a sub-DB. In 1.0 it also pads the data. So an item
+/// that overflows a node always goes to a sub-DB.
 #[inline(always)]
 fn overflows_node(l: &Layout, nodemax: usize, ksize: usize, dsize: usize) -> bool {
     NODE_SIZE + l.node_key_len(ksize) + dsize > nodemax
@@ -337,23 +389,27 @@ enum CurStep {
     Reinsert,
 }
 
-/// `mdb_leaf_size`: bytes a leaf node takes (data on overflow pages counts
-/// as an overflow reference), including its pointer, `EVEN`.
+/// `mdb_leaf_size`: the bytes that a leaf node takes, including its
+/// pointer, rounded up with `EVEN`. Data on overflow pages counts as an
+/// overflow reference.
 pub(crate) fn leaf_size(l: &Layout, nodemax: usize, ksize: usize, dsize: usize) -> usize {
     let mut sz = l.leaf_size(ksize, dsize);
     if sz > nodemax {
-        // put on overflow page: C's `sz -= data->mv_size - sizeof(pgno_t)`,
-        // which wraps (in `size_t`, to the right value) when a long key
-        // makes the node too big for data shorter than the reference. In
-        // this order nothing wraps: `sz` includes the data.
+        // put on overflow page. C computes
+        // `sz -= data->mv_size - sizeof(pgno_t)`. That wraps when a long
+        // key makes the node too big for data shorter than the reference.
+        // It wraps in `size_t`, to the right value. In this order nothing
+        // wraps, because `sz` includes the data.
         sz = sz - dsize + l.ovpage_size;
     }
     even(sz + 2)
 }
 
-/// `mdb_branch_size`: bytes a branch node takes, including its pointer.
-/// 0.9 does not round this up (the node itself is `EVEN`), 1.0 does
-/// (mdb.c 1.0, line 9334); split decisions depend on it.
+/// `mdb_branch_size`: the bytes that a branch node takes, including its
+/// pointer.
+///
+/// 0.9 does not round this up, although the node itself is `EVEN`. 1.0
+/// does (mdb.c 1.0, line 9334). Split decisions depend on it.
 pub(crate) fn branch_size(l: &Layout, ksize: usize) -> usize {
     let sz = l.branch_size(ksize) + 2;
     if l.even_nodes {
@@ -443,28 +499,32 @@ impl<'env> RwTxn<'env> {
             && flags == MDB_CURRENT
             && self.current_single_overflows(mc, key.len(), data.size)?
         {
-            // C overwrites the key's only item in place (`goto current`)
-            // and stores the new one on overflow pages: an F_BIGDATA node
-            // in a DUPSORT DB, which no other put makes and which C's next
-            // duplicate put reads as inline data. Delete and insert
-            // instead, before anything else, as mdb_cursor_del and
-            // mdb_cursor_put would: the item goes to a sub-DB, as a new
-            // key's first item of that size does (KNOWN_C_BUGS.md row 38).
+            // C overwrites the only item of the key in place
+            // (`goto current`) and stores the new one on overflow pages.
+            // That makes an F_BIGDATA node in a DUPSORT DB. No other put
+            // makes such a node, and C's next duplicate put reads it as
+            // inline data.
+            //
+            // Delete and insert instead, before anything else, as
+            // mdb_cursor_del and mdb_cursor_put would. The item goes to a
+            // sub-DB, as the first item of that size of a new key does
+            // (KNOWN_C_BUGS.md row 38).
             self.replace_current(mc, key, data)?;
             return Ok(0);
         }
-        // C's sub-cursor put with MDB_CURRENT, of one item (MDB_MULTIPLE
-        // with one item too; not MDB_RESERVE, which has no bytes).
+        // C's sub-cursor put with MDB_CURRENT, of one item. MDB_MULTIPLE
+        // with one item counts too. MDB_RESERVE does not, because it has
+        // no bytes.
         let current = dupsort && flags & (MDB_CURRENT | MDB_APPENDDUP) == MDB_CURRENT;
         let item = data.bytes.get(..data.size);
         if let Some(item) = item.filter(|_| current && data.count == 1) {
             if self.current_dup_outside_leaf(mc, item)? {
                 // C would keep the new duplicate in a leaf of the sub-DB
-                // where searches do not look for it: MDB_GET_BOTH would not
-                // find it, and later puts would land out of order. Delete
-                // and insert instead, before anything else, as
-                // mdb_cursor_del and mdb_cursor_put would (KNOWN_C_BUGS.md
-                // row 56).
+                // where searches do not look for it. MDB_GET_BOTH would
+                // not find it, and later puts would land out of order.
+                // Delete and insert instead, before anything else, as
+                // mdb_cursor_del and mdb_cursor_put would
+                // (KNOWN_C_BUGS.md row 56).
                 self.replace_current(mc, key, PutData::bytes(item))?;
                 return Ok(usize::from(flags & MDB_MULTIPLE != 0));
             }
@@ -539,18 +599,20 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// The positioning step of `mdb_cursor_put` (`db`: the tree's record).
+    /// The positioning step of `mdb_cursor_put`. `db` is the record of the
+    /// tree.
+    ///
     /// The cursor of `mdb_put` is positioned on its own stack
-    /// ([`RwTxn::seek_key`], [`RwTxn::seek_last`]), others through the read
-    /// path.
+    /// ([`RwTxn::seek_key`], [`RwTxn::seek_last`]). Other cursors are
+    /// positioned through the read path.
     fn put_position(&mut self, mc: CRef, key: &[u8], db: &Db, flags: u32) -> Result<Pos> {
         if flags & MDB_CURRENT != 0 {
             if !self.cur(mc).is_init() {
                 return Err(Error::einval());
             }
-            // C does not check that the cursor is on an item and asserts
-            // in mdb_node_del (or corrupts the page without assertions);
-            // KNOWN_C_BUGS.md row 13.
+            // C does not check that the cursor is on an item. It asserts
+            // in mdb_node_del, or corrupts the page without assertions
+            // (KNOWN_C_BUGS.md row 13).
             if self.cur(mc).ki_top() >= self.top_page(mc)?.num_keys() {
                 return Err(MdbError::NotFound.into());
             }
@@ -567,8 +629,8 @@ impl<'env> RwTxn<'env> {
         let cmp = self.cmp_of(mc);
         let in_place = self.seeks_in_place(mc);
         let found = if flags & MDB_APPEND != 0 {
-            // `None`: an empty tree (see `cursor_last_for_append`); the
-            // cursor is before its first slot, append there.
+            // `None` means an empty tree, see `cursor_last_for_append`.
+            // The cursor is before its first slot, so append there.
             let order = |last: Option<&[u8]>| match last {
                 Some(last) => cmp.compare(key, last),
                 None => Ordering::Greater,
@@ -611,10 +673,12 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// `MDB_DUPFIXED` items must all have one size. C does not check and
-    /// copies `md_pad` bytes regardless (reading past a shorter item), so a
-    /// mismatch would corrupt the sub-page; we fail with `MDB_BAD_VALSIZE`
-    /// before changing anything (`KNOWN_C_BUGS.md` row 12).
+    /// `MDB_DUPFIXED` items must all have one size.
+    ///
+    /// C does not check this. It copies `md_pad` bytes regardless, and
+    /// reads past a shorter item. A mismatch would corrupt the sub-page.
+    /// Here the put fails with `MDB_BAD_VALSIZE` before it changes
+    /// anything (`KNOWN_C_BUGS.md` row 12).
     fn check_dupfixed_size(&self, mc: CRef, size: usize) -> Result<()> {
         if self.cur(mc).is_sub() {
             return Ok(());
@@ -642,10 +706,12 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// The start of `mdb_page_spill`: estimate how many pages the operation
-    /// of `mc` may dirty (`depth` = its tree's `md_depth`, `kd` = key and
-    /// data size of a put) and spill dirty pages to disk if the dirty list
-    /// does not have room for that many.
+    /// The start of `mdb_page_spill`. Estimates how many pages the
+    /// operation of `mc` may dirty, and spills dirty pages to disk if the
+    /// dirty list does not have room for that many.
+    ///
+    /// `depth` is the `md_depth` of the tree of `mc`. `kd` is the size of
+    /// the key and data of a put.
     pub(crate) fn spill_check(
         &mut self,
         mc: CRef,
@@ -672,12 +738,16 @@ impl<'env> RwTxn<'env> {
         self.page_spill(mc, i)
     }
 
-    /// One pass of `mdb_cursor_put` from the insert/overwrite decision on
-    /// (the body that `MDB_MULTIPLE` repeats via `goto more`). `db` is the
-    /// tree's record as the put began (only its flags and `md_pad` are
-    /// used, which a put does not change). Returns `(Some(rc), _)` when the
-    /// put is finished with `rc`, else `(None, insert_data)` for the
-    /// caller's bookkeeping.
+    /// One pass of `mdb_cursor_put`, from the decision between insert and
+    /// overwrite on. It is the body that `MDB_MULTIPLE` repeats with
+    /// `goto more`.
+    ///
+    /// `db` is the record of the tree as the put began. Only its flags
+    /// and `md_pad` are used, which a put does not change.
+    ///
+    /// Returns `(Some(rc), _)` when the put is finished with `rc`.
+    /// Otherwise returns `(None, insert_data)` for the bookkeeping of the
+    /// caller.
     #[allow(clippy::too_many_arguments)]
     fn put_item(
         &mut self,
@@ -692,7 +762,8 @@ impl<'env> RwTxn<'env> {
     ) -> Result<(Option<Result<()>>, bool)> {
         let dupsort = u32::from(db.flags) & MDB_DUPSORT != 0;
         let mut do_sub = None;
-        // The node data a `DupStep::NewSub` built (a scratch buffer).
+        // The node data that a `DupStep::NewSub` built. It is a scratch
+        // buffer.
         let mut new_data = None;
 
         if insert_key {
@@ -738,11 +809,12 @@ impl<'env> RwTxn<'env> {
                             item.size,
                         ) =>
                     {
-                        // Overwriting the key's only item with one the
-                        // comparator calls equal (a C-made F_BIGDATA item,
-                        // or one of another size) that does not fit a node:
-                        // C would leave it on overflow pages
-                        // (KNOWN_C_BUGS.md row 38). Delete and insert; an
+                        // The only item of the key is overwritten with
+                        // one that the comparator calls equal, and that
+                        // does not fit a node. This is the case with a
+                        // C-made F_BIGDATA item, or with an item of
+                        // another size. C would leave it on overflow pages
+                        // (KNOWN_C_BUGS.md row 38). Delete and insert. An
                         // MDB_MULTIPLE batch goes on with its next item.
                         self.replace_current(mc, key, PutData::bytes(item.bytes))?;
                         let rc = (*flags & MDB_MULTIPLE == 0).then_some(Ok(()));
@@ -769,9 +841,10 @@ impl<'env> RwTxn<'env> {
             }
             if go_current {
                 match self.put_current(mc, key, item, *flags)? {
-                    // An item equal to the key's only one: C returns here
-                    // even for MDB_MULTIPLE, so the later items are never
-                    // written (and the count says so: KNOWN_C_BUGS.md row 30).
+                    // The item is equal to the only one of the key. C
+                    // returns here even for MDB_MULTIPLE, so the later
+                    // items are never written. The count says so
+                    // (KNOWN_C_BUGS.md row 30).
                     CurStep::Done if *flags & MDB_MULTIPLE != 0 => return Ok((None, false)),
                     CurStep::Done => return Ok((Some(Ok(())), insert_data)),
                     CurStep::Reinsert => {}
@@ -804,8 +877,8 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// The tail of `mdb_cursor_put` after storing into the sub-tree:
-    /// count the item, handle a failure that left an empty sub-DB.
+    /// The tail of `mdb_cursor_put` after storing into the sub-tree. It
+    /// counts the item, and handles a failure that left an empty sub-DB.
     fn after_sub(
         &mut self,
         mc: CRef,
@@ -836,8 +909,8 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `fix_parent:` in `mdb_cursor_put`: after overwriting slot 0 of a
-    /// leaf, update the branch key above (slot 0 of a branch page has an
-    /// empty key, so find the real slot).
+    /// leaf, update the branch key above. Slot 0 of a branch page has an
+    /// empty key, so the real slot is searched for.
     fn fix_parent(&mut self, mc: CRef, key: &[u8]) -> Result<()> {
         let w = self.cur(mc);
         if w.top > 0 && w.ki[w.top] == 0 {
@@ -872,10 +945,10 @@ impl<'env> RwTxn<'env> {
         let ps = self.psize();
         let l = self.layout();
         let ki = self.cur(mc).ki_top();
-        // The common case, inline data replaced by data of the same size
-        // through a main cursor: the (touched) leaf is looked up once.
-        // Everything else, including what is corrupt, takes the steps
-        // below, from the same state.
+        // The common case is inline data replaced by data of the same
+        // size through a main cursor. The leaf, which is touched, is then
+        // looked up once. Everything else, including what is corrupt,
+        // takes the steps below, from the same state.
         if flags & MDB_RESERVE == 0 && !self.cur(mc).is_sub() {
             let page = self.top_page_mut(mc)?;
             let same = PageRef::with_layout(page, l)
@@ -908,8 +981,9 @@ impl<'env> RwTxn<'env> {
             let dpages = l.overflow_pages_for(item.size, ps);
             let (ovpages, mut dirty) = {
                 let omp = self.core.page(pg)?;
-                // 1.0 takes the run length from the node's `op_pages`, 0.9
-                // from the page (the same number in a sound file).
+                // 1.0 takes the run length from the `op_pages` of the
+                // node, and 0.9 from the page. In a sound file both are
+                // the same number.
                 let pages = match l.format {
                     Format::V09 => omp.overflow_pages() as usize,
                     Format::V10 => usize::try_from(ovref.pages).unwrap_or(usize::MAX),
@@ -928,8 +1002,8 @@ impl<'env> RwTxn<'env> {
             // than the overflow threshold.
             if ovpages >= dpages && dirty {
                 if level > 1 {
-                    // It is writable only in a parent txn: copy it (it is
-                    // already counted in the parent's dirty room).
+                    // It is writable only in a parent txn, so copy it. It
+                    // is already counted in the dirty room of the parent.
                     self.copy_ancestor_page(pg)?;
                 }
                 let page = self.top_page_mut(mc)?;
@@ -983,8 +1057,9 @@ impl<'env> RwTxn<'env> {
         insert_key: bool,
         big_new: bool,
     ) -> Result<DupStep> {
-        // The current node's data is copied here (C reads it in place); a
-        // step that keeps it takes it out, else it is given back.
+        // The data of the current node is copied here. C reads it in
+        // place. A step that keeps the copy takes it out. Otherwise it is
+        // given back.
         let mut olddata = self.take_scratch();
         let step = self.dup_prepare0(mc, item, flags, insert_key, big_new, &mut olddata);
         self.give_scratch(olddata);
@@ -1008,8 +1083,9 @@ impl<'env> RwTxn<'env> {
         let leaf_pgno = self.cur(mc).pg_top();
         let ki = self.cur(mc).ki_top();
 
-        // fp: the old sub-page (or a header faking one); olddata_size its
-        // size; offset: growth in page size; xsize: size of the new node data.
+        // fp is the old sub-page, or a header that fakes one.
+        // olddata_size is its size. offset is the growth in page size.
+        // xsize is the size of the new node data.
         let mut dkey = None;
         let mut offset = 0usize;
         let fp: Vec<u8>;
@@ -1017,8 +1093,9 @@ impl<'env> RwTxn<'env> {
         let xsize;
         if big_new {
             // Set up an empty "old sub-page" for prep_subDB to expand to a
-            // full page.
-            // (P_DIRTY: the sub-DB root built from it is a dirty page.)
+            // full page. It gets P_DIRTY, because the sub-DB root built
+            // from it is a dirty page.
+            //
             // C writes the size into its scratch page (`me_pbuf`), where
             // it stays for later sub-pages (`WriterState::pbuf_pad`).
             self.w.pbuf_pad = item.size as u16;
@@ -1037,8 +1114,9 @@ impl<'env> RwTxn<'env> {
                 let overflow = if n.flags() & (F_DUPDATA | F_BIGDATA) == F_BIGDATA {
                     // A single item on overflow pages, which only C's
                     // MDB_CURRENT stores in a DUPSORT DB (KNOWN_C_BUGS.md
-                    // row 38). C reads the overflow reference and what follows
-                    // it in the page as the item; read the item.
+                    // row 38). C reads the overflow reference and what
+                    // follows it in the page as the item. Read the item
+                    // itself here.
                     let pgno = n.overflow_pgno().ok_or_else(corrupted)?;
                     olddata.extend_from_slice(self.core.overflow_data(pgno, n.data_size())?);
                     Some(pgno)
@@ -1066,9 +1144,10 @@ impl<'env> RwTxn<'env> {
                     return Ok(DupStep::Current);
                 }
                 if let Some(pgno) = overflow {
-                    // The item becomes the first duplicate (a key of the
-                    // sub-tree, so at most the maximum key size, as C's
-                    // MDB_CURRENT checked): its overflow pages are free.
+                    // The item becomes the first duplicate, so its
+                    // overflow pages are free. As a key of the sub-tree
+                    // it is at most the maximum key size, which C's
+                    // MDB_CURRENT checked.
                     if olddata.len().wrapping_sub(1) >= self.core.env.max_key_size() {
                         return Err(corrupted());
                     }
@@ -1090,7 +1169,7 @@ impl<'env> RwTxn<'env> {
                 // 1.0 also stamps the sub-page with the current txnid.
                 l.set_txnid(&mut h, self.core.txnid);
                 // Without MDB_DUPFIXED C leaves mp_pad as its scratch page
-                // has it: whatever an earlier put left there.
+                // has it. That is whatever an earlier put left there.
                 page_ops::set_pad(l, &mut h, self.w.pbuf_pad);
                 page_ops::set_flags(l, &mut h, pflags);
                 page_ops::set_lower(l, &mut h, l.page_hdr);
@@ -1110,11 +1189,11 @@ impl<'env> RwTxn<'env> {
                 // Data is on sub-page.
                 let mut fits = *flags == MDB_CURRENT;
                 if fits && !self.current_dup_fits(mc, olddata, item.size) {
-                    // C writes the new item in place and, if it does not fit,
-                    // splits the sub-page as if it were a page (leaking pages
-                    // and losing the item). Do what lmdb.h promises instead:
-                    // delete the old item, then insert (KNOWN_C_BUGS.md
-                    // row 15).
+                    // C writes the new item in place. If it does not fit,
+                    // C splits the sub-page as if it were a page, which
+                    // leaks pages and loses the item. Do what lmdb.h
+                    // promises instead: delete the old item, then insert
+                    // (KNOWN_C_BUGS.md row 15).
                     return Ok(DupStep::Replace);
                 }
                 if !fits {
@@ -1173,14 +1252,18 @@ impl<'env> RwTxn<'env> {
             dummy.leaf_pages = 1;
             dummy.entries = page_ops::num_keys(l, &fp) as u64;
             let mp = self.page_alloc(1)?;
-            // `me_pagespace + PAGEHDRSZ - olddata.mv_size` (1.0; 0.9:
-            // `me_psize - olddata.mv_size`). Negative when a single
-            // MDB_DUPFIXED item becomes a sub-DB whose fake sub-page (two
-            // items and room for two more) is larger than a page: items
-            // over a quarter page, reachable in 1.0 only (0.9 items are at
-            // most 511 bytes). C's unsigned arithmetic wraps back to the
-            // page's `mp_upper` there; `build_subpage` adds it signed (and
-            // in 16 bits, for a fake sub-page over 64 KiB).
+            // C: `me_pagespace + PAGEHDRSZ - olddata.mv_size` in 1.0, and
+            // `me_psize - olddata.mv_size` in 0.9.
+            //
+            // The value is negative when a single MDB_DUPFIXED item
+            // becomes a sub-DB whose fake sub-page is larger than a page.
+            // The fake sub-page holds two items and room for two more, so
+            // this takes items of over a quarter page. That is reachable
+            // in 1.0 only, because 0.9 items are at most 511 bytes.
+            //
+            // C's unsigned arithmetic wraps back to the `mp_upper` of the
+            // page there. `build_subpage` adds the value signed, and in
+            // 16 bits for a fake sub-page over 64 KiB.
             let sub_offset = ps as isize - olddata_size as isize;
             *flags |= u32::from(F_DUPDATA | F_SUBDATA);
             dummy.root = mp;
@@ -1203,8 +1286,8 @@ impl<'env> RwTxn<'env> {
             // Converting a single item: the fake sub-page is the data.
             (fp, None)
         } else {
-            // Grow the sub-page into a new buffer.
-            // (C builds it in its scratch page, which keeps the pad.)
+            // Grow the sub-page into a new buffer. C builds it in its
+            // scratch page, which keeps the pad.
             self.w.pbuf_pad = fp_pad;
             let mut mp = self.take_scratch();
             mp.resize(xsize, 0);
@@ -1322,7 +1405,7 @@ impl<'env> RwTxn<'env> {
             p.node(self.cur(mc).ki_top()).ok_or_else(corrupted)?.flags()
         };
         let mut xflags = if flags & (MDB_CURRENT | MDB_APPENDDUP) == MDB_CURRENT {
-            // The sub-cursor keeps its position; make sure its record is
+            // The sub-cursor keeps its position. Make sure its record is
             // this key's (KNOWN_C_BUGS.md row 14).
             self.refresh_xdb(mc)?;
             MDB_CURRENT | MDB_NOSPILL
@@ -1392,10 +1475,10 @@ impl<'env> RwTxn<'env> {
         Ok((rc, insert_data))
     }
 
-    /// `mdb_subdb_adjust` + `memcpy(NODEDATA(leaf), &mx_db)`: write the
-    /// sub-cursor's `MDB_db` into the node at `mc`, adding the change of its
-    /// page counts to the main DB's (ITS#9388: a DUPSORT DB's counts
-    /// include its sub-DBs' pages).
+    /// `mdb_subdb_adjust` and `memcpy(NODEDATA(leaf), &mx_db)`: write the
+    /// `MDB_db` of the sub-cursor into the node at `mc`, and add the
+    /// change of its page counts to those of the main DB. The counts of a
+    /// DUPSORT DB include the pages of its sub-DBs (ITS#9388).
     pub(crate) fn store_subdb_record(&mut self, mc: CRef) -> Result<()> {
         let new = self.db_of(CRef::sub(mc.slot));
         let ki = self.cur(mc).ki_top();
@@ -1426,8 +1509,8 @@ impl<'env> RwTxn<'env> {
         self.page_new_with(mc, flags, num, PageInit::Zeroed)
     }
 
-    /// [`RwTxn::page_new`] with the buffer starting as `init` says (before
-    /// the header is set up).
+    /// [`RwTxn::page_new`] with the buffer starting as `init` says, before
+    /// the header is set up.
     pub(crate) fn page_new_with(
         &mut self,
         mc: CRef,
@@ -1474,10 +1557,13 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `mdb_node_add` (mdb.c line 7475): add a node at `indx` of the top
-    /// page of `mc`, or of `scratch` (the temporary page of a split). Leaf
-    /// data too big for a node goes to newly allocated overflow pages.
-    /// `MDB_PAGE_FULL` (and `MDB_TXN_ERROR`) if the node does not fit; the
-    /// callers check the room first, so that means corruption.
+    /// page of `mc`, or of `scratch`, the temporary page of a split. Leaf
+    /// data that is too big for a node goes to newly allocated overflow
+    /// pages.
+    ///
+    /// Returns `MDB_PAGE_FULL`, and sets `MDB_TXN_ERROR`, if the node does
+    /// not fit. The callers check the room first, so that means
+    /// corruption.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn node_add_to(
         &mut self,
@@ -1494,8 +1580,8 @@ impl<'env> RwTxn<'env> {
         let nodemax = self.core.env.node_max();
         let mut scratch = scratch;
         // The page is looked up once, and the node goes in through that
-        // reference; only data that needs new overflow pages makes it look
-        // the page up again after allocating them.
+        // reference. Only data that needs new overflow pages makes it
+        // look the page up again after allocating them.
         let mut page: &mut [u8] = match scratch.as_deref_mut() {
             Some(buf) => buf,
             None => self.top_page_mut(mc)?,
@@ -1535,8 +1621,9 @@ impl<'env> RwTxn<'env> {
                 if node_size as isize > room {
                     return self.page_full();
                 }
-                // The run is created with the data in it (`MDB_RESERVE`:
-                // zero-filled, for the caller to fill in).
+                // The run is created with the data in it. With
+                // `MDB_RESERVE` it is zero-filled, for the caller to fill
+                // in.
                 let init = if flags & MDB_RESERVE == 0 {
                     PageInit::Data(d.bytes)
                 } else {
@@ -1586,8 +1673,8 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `mdb_update_key` (mdb.c line 7962): replace the key of the branch
-    /// node at `mc`'s position; if the page has no room for a longer key,
-    /// delete the node and re-insert it with a split.
+    /// node at the position of `mc`. If the page has no room for a longer
+    /// key, the node is deleted and inserted again with a split.
     pub(crate) fn update_key(&mut self, mc: CRef, key: &[u8]) -> Result<()> {
         let ki = self.cur(mc).ki_top();
         let l = self.layout();
@@ -1608,10 +1695,11 @@ impl<'env> RwTxn<'env> {
     }
 }
 
-/// The old sub-page `fp` that [`build_subpage`] grows: its bytes (of which
-/// the first `olddata_size` are the sub-page; a header only when a new key
-/// goes straight to a sub-DB), and its flags and `mp_pad` as the caller
-/// adjusted them.
+/// The old sub-page `fp` that [`build_subpage`] grows.
+///
+/// It holds the bytes of `fp`, and the flags and `mp_pad` of `fp` as the
+/// caller adjusted them. The first `olddata_size` bytes are the sub-page.
+/// That is only a header when a new key goes straight to a sub-DB.
 struct SubpageSrc<'a> {
     fp: &'a [u8],
     olddata_size: usize,
@@ -1619,15 +1707,22 @@ struct SubpageSrc<'a> {
     fp_pad: u16,
 }
 
-/// Builds a (sub-)page `mp` from the old sub-page `fp` grown by `offset`
-/// bytes (the `if (mp != fp)` block of `mdb_cursor_put`): same header with
-/// `mp_upper += offset`, the nodes moved to the end and their pointers
-/// shifted, or the `P_LEAF2` keys copied. `offset` is negative when a
-/// `P_LEAF2` fake sub-page larger than a page becomes a sub-DB root (see
-/// the caller), whose `mp_upper` is then computed in 16 bits, as C does;
-/// `None` if a result is out of range (corrupt input).
-/// `dirty` is the `P_DIRTY` bit the new page gets: always for a sub-DB root
-/// (an ordinary dirty page), [`Layout::subpage_dirty`] for a sub-page.
+/// Builds a page or sub-page `mp` from the old sub-page `fp`, grown by
+/// `offset` bytes. This is the `if (mp != fp)` block of `mdb_cursor_put`.
+///
+/// `mp` gets the same header with `mp_upper += offset`. The nodes are
+/// moved to the end and their pointers shifted, or the `P_LEAF2` keys are
+/// copied.
+///
+/// `offset` is negative when a `P_LEAF2` fake sub-page larger than a page
+/// becomes a sub-DB root, see the caller. The `mp_upper` of that root is
+/// then computed in 16 bits, as C does.
+///
+/// `dirty` is the `P_DIRTY` bit that the new page gets. A sub-DB root
+/// always gets it, because it is an ordinary dirty page. A sub-page gets
+/// [`Layout::subpage_dirty`].
+///
+/// Returns `None` if a result is out of range, which means corrupt input.
 fn build_subpage(
     l: &Layout,
     mp: &mut [u8],
@@ -1647,10 +1742,10 @@ fn build_subpage(
     page_ops::set_pad(l, mp, fp_pad);
     page_ops::set_lower(l, mp, page_ops::lower(l, fp));
     let mp_upper = if fp_flags & P_LEAF2 != 0 {
-        // `MP_UPPER(mp) = MP_UPPER(fp) + offset` in C's 16 bits: the fake
-        // sub-page of a single item of more than 16 KiB (64 KiB pages)
-        // is larger than 64 KiB, so its `mp_upper` wrapped, and the sum
-        // wraps back to the new page's.
+        // `MP_UPPER(mp) = MP_UPPER(fp) + offset` in C's 16 bits. The fake
+        // sub-page of a single item of more than 16 KiB, on 64 KiB pages,
+        // is larger than 64 KiB. So its `mp_upper` wrapped, and the sum
+        // wraps back to that of the new page.
         let stored = (fp_upper - l.ptr_base) as isize + offset;
         l.ptr_base + stored.rem_euclid(1 << 16) as usize
     } else {
@@ -1688,8 +1783,9 @@ mod tests {
         assert_eq!(leaf_size(l, nodemax, 3, 5000), even(8 + 3 + 8 + 2));
         assert_eq!(branch_size(l, 5), 15);
         // A key that alone fills the node, with data shorter than the
-        // overflow reference (`nodemax` of 256-byte pages; such pages are
-        // not opened in 0.9 any more, but the size must not wrap).
+        // overflow reference. This takes the `nodemax` of 256-byte pages.
+        // Such pages are not opened in 0.9 any more, but the size must not
+        // wrap.
         let nodemax = l.node_max(256);
         assert_eq!(leaf_size(l, nodemax, 200, 5), even(8 + 200 + 8 + 2));
     }

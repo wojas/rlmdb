@@ -1,25 +1,36 @@
-/* The 13 functions LMDB 1.0's lmdb.h declares and 0.9's does not.
+/* The 13 functions that the lmdb.h of LMDB 1.0 declares and that of 0.9
+ * does not.
  *
  *   capi_v10 <scratch-dir>
  *
- * Built three times: against C LMDB 1.0 with its lmdb.h (the oracle),
- * against rlmdb's LMDB 1.0 stub with rlmdb's lmdb.h, which is 1.0's
- * (-DLMDB_RUST; a program built for C 1.0), and against librlmdb with
- * rlmdb's lmdb.h and rlmdb.h (-DLMDB_RUST -DLMDB_LIBRLMDB), which asks
- * for LMDB 1.0 environments with rlmdb_env_set_format (librlmdb's new
- * environments are 0.9). Every environment is LMDB 1.0.
+ * Built three times:
  *
- * mdb_env_set_pagesize, mdb_txn_flags, mdb_cursor_is_db and the
- * incremental backups (mdb_env_incr_dump, mdb_env_incr_dumpfd,
- * mdb_env_incr_loadfd) are implemented: every build must pass the same
- * checks and print the same trace ("T ..." lines; for the backups, the
- * dumps' checksums); so are mdb_txn_prepare and mdb_env_rollback, which
- * capi_2pc.c tests. The others are not implemented in rlmdb: the
- * Rust builds check that they return ENOTSUP after C 1.0's argument
- * checks and change nothing; DIFFERS() checks the C result in the C build
- * and ENOTSUP in the Rust builds; RUST_ONLY() marks calls that C 1.0
- * cannot take (it would crash on the NULL argument) or that would change
- * the C build's environments.
+ * - against C LMDB 1.0 with its lmdb.h, the oracle,
+ * - against the LMDB 1.0 stub of rlmdb with the lmdb.h of rlmdb, which
+ *   is that of 1.0 (-DLMDB_RUST). This is a program built for C 1.0.
+ * - against librlmdb with the lmdb.h of rlmdb and rlmdb.h (-DLMDB_RUST
+ *   -DLMDB_LIBRLMDB). That build asks for LMDB 1.0 environments with
+ *   rlmdb_env_set_format, because the new environments of librlmdb are
+ *   0.9.
+ *
+ * Every environment is LMDB 1.0.
+ *
+ * These are implemented: mdb_env_set_pagesize, mdb_txn_flags,
+ * mdb_cursor_is_db and the incremental backups (mdb_env_incr_dump,
+ * mdb_env_incr_dumpfd, mdb_env_incr_loadfd). Every build must pass the
+ * same checks and print the same trace ("T ..." lines). For the backups
+ * the trace holds the checksums of the dumps. mdb_txn_prepare and
+ * mdb_env_rollback are implemented too, and capi_2pc.c tests them.
+ *
+ * The others are not implemented in rlmdb. The Rust builds check that
+ * they return ENOTSUP after the argument checks of C 1.0 and change
+ * nothing.
+ *
+ * - DIFFERS() checks the C result in the C build and ENOTSUP in the Rust
+ *   builds.
+ * - RUST_ONLY() marks calls that C 1.0 cannot take, because it would
+ *   crash on the NULL argument, or that would change the environments
+ *   of the C build.
  *
  * Prints "capi_v10: N checks, F failures" and exits 1 on failures.
  */
@@ -92,8 +103,8 @@ static void env_path(char *path, size_t size, const char *name)
 	mkdir(path, 0775);
 }
 
-/* An environment handle that will be LMDB 1.0: the 1.0 libraries create
- * 1.0 environments; librlmdb is asked for one. */
+/* An environment handle that will be LMDB 1.0. The 1.0 libraries create
+ * 1.0 environments, and librlmdb is asked for one. */
 static MDB_env *create_env(void)
 {
 	MDB_env *env;
@@ -155,7 +166,7 @@ static void test_set_pagesize(void)
 		RC(mdb_env_set_pagesize(env, bad[i]), EINVAL);
 	for (i = 0; i < sizeof(good) / sizeof(good[0]); i++)
 		OK(mdb_env_set_pagesize(env, good[i]));
-	/* The last valid size counts; a refused one changes nothing. */
+	/* The last valid size counts. A refused one changes nothing. */
 	OK(mdb_env_set_pagesize(env, 1024));
 	RC(mdb_env_set_pagesize(env, 3000), EINVAL);
 	env_path(path, sizeof(path), "pagesize");
@@ -402,8 +413,8 @@ static void test_cursor_is_db(void)
 	mdb_txn_abort(txn);
 
 #ifdef LMDB_RUST
-	/* A cursor whose read transaction was reset reads nothing (C would
-	 * look at a page of the old snapshot). */
+	/* A cursor whose read transaction was reset reads nothing. C would
+	 * look at a page of the old snapshot. */
 	OK(mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
 	OK(mdb_cursor_open(txn, main_dbi, &cur));
 	OK(mdb_cursor_get(cur, &key, &data, MDB_FIRST));
@@ -479,7 +490,7 @@ static void test_crypto(void)
 	RC(mdb_env_set_checksum(env, sum_func, 8), EINVAL);
 	mdb_env_close(env);
 
-	/* Valid calls: C sets encryption and checksums up; rlmdb returns
+	/* Valid calls: C sets encryption and checksums up. rlmdb returns
 	 * ENOTSUP and the environment is opened plain. */
 	env = create_env();
 	DIFFERS(mdb_env_set_encrypt(env, enc_func, &key, 16), 0);
@@ -523,7 +534,7 @@ static unsigned long file_sum(const char *name, size_t *len)
 	return h;
 }
 
-/* Commits puts of keys first..last, one transaction each; every fifth
+/* Commits puts of keys first..last, one transaction each. Every fifth
  * also deletes the key ten below. */
 static void incr_work(MDB_env *env, int first, int last)
 {
@@ -566,7 +577,7 @@ static void test_incremental(void)
 	int fd;
 
 #ifdef LMDB_RUST
-	/* NULL and environments that are not open: EINVAL (C would crash). */
+	/* NULL and environments that are not open: EINVAL. C would crash. */
 	RC(mdb_env_incr_dumpfd(NULL, COMPAT_NO_FILEHANDLE, 1), EINVAL);
 	RC(mdb_env_incr_dump(NULL, "x", 1), EINVAL);
 	RC(mdb_env_incr_loadfd(NULL, COMPAT_NO_FILEHANDLE), EINVAL);
@@ -603,7 +614,7 @@ static void test_incremental(void)
 	incr_work(env, 21, 40);
 
 	/* The dump since the copy, to a file and to a descriptor: the same
-	 * bytes, C 1.0's (the trace). */
+	 * bytes, those of C 1.0 (the trace). */
 	snprintf(file, sizeof(file), "%s/incr.dump", scratch);
 	OK(mdb_env_incr_dump(env, file, t0));
 	sum = file_sum(file, &len);
@@ -638,8 +649,8 @@ static void test_incremental(void)
 	 * there is nothing to write. */
 	RC(mdb_env_incr_dumpfd(env, COMPAT_NO_FILEHANDLE, 0), BAD_FILEHANDLE);
 	OK(mdb_env_incr_dumpfd(env, COMPAT_NO_FILEHANDLE, info.me_last_txnid));
-	/* C's mdb_env_incr_dump sets MDB_NOSUBDIR in the environment's flags
-	 * for good; rlmdb leaves them (KNOWN_C_BUGS.md row 74). */
+	/* The mdb_env_incr_dump of C sets MDB_NOSUBDIR in the flags of the
+	 * environment for good. rlmdb leaves them (KNOWN_C_BUGS.md row 74). */
 	OK(mdb_env_get_flags(env, &flags));
 #ifdef LMDB_RUST
 	CHECK(!(flags & MDB_NOSUBDIR));
@@ -648,20 +659,20 @@ static void test_incremental(void)
 #endif
 	mdb_env_close(env);
 
-	/* The dump loaded into the copy makes it the source, byte for byte
-	 * (the environment need not use MDB_WRITEMAP, which lmdb.h asks
-	 * for: neither C nor rlmdb needs it). */
+	/* The dump loaded into the copy makes it the source, byte for byte.
+	 * The environment need not use MDB_WRITEMAP, which lmdb.h asks for:
+	 * neither C nor rlmdb needs it. */
 	env = create_env();
 	OK(mdb_env_open(env, base, MDB_NOTLS, 0664));
 #ifdef LMDB_RUST
-	/* A read transaction of the process: EBUSY (C loads under it). */
+	/* A read transaction of the process: EBUSY. C loads under it. */
 	OK(mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
 	fd = open(file, O_RDONLY | O_BINARY);
 	RC(mdb_env_incr_loadfd(env, COMPAT_FILEHANDLE(fd)), EBUSY);
 	close(fd);
 	mdb_txn_abort(txn);
-	/* An unusable descriptor is an error, on every platform (C on Unix
-	 * reads nothing and succeeds: KNOWN_C_BUGS.md row 66). */
+	/* An unusable descriptor is an error, on every platform. C on Unix
+	 * reads nothing and succeeds (KNOWN_C_BUGS.md row 66). */
 	RC(mdb_env_incr_loadfd(env, COMPAT_NO_FILEHANDLE), BAD_FILEHANDLE);
 #else
 	(void)txn;
@@ -705,8 +716,9 @@ static void test_modules(void)
 	void *handle;
 	MDB_env *env;
 
-	/* A module that does not exist: NULL and a message, *mcf_ptr as it
-	 * was (C: dlerror()'s text; rlmdb loads nothing). */
+	/* A module that does not exist: NULL and a message, with *mcf_ptr as
+	 * it was. In C the message is the text of dlerror(). rlmdb loads
+	 * nothing. */
 	snprintf(path, sizeof(path), "%s/no-such-module.so", scratch);
 	handle = mdb_modload(path, NULL, &mcf, &errmsg);
 	CHECK(handle == NULL);
@@ -722,7 +734,7 @@ static void test_modules(void)
 	mdb_modunload(NULL);
 
 	/* mdb_modsetup: what C would set up makes mdb_env_open refuse the
-	 * environment (ENOTSUP), as the program cannot see a failure. */
+	 * environment (ENOTSUP), because the program cannot see a failure. */
 	memset(&funcs, 0, sizeof(funcs));
 	funcs.mcf_str2key = str2key;
 	funcs.mcf_encfunc = enc_func;
@@ -757,7 +769,7 @@ static void test_modules(void)
 	mdb_modsetup(NULL, &funcs, "secret");
 	env_path(path, sizeof(path), "modsetup-none");
 	OK(mdb_env_open(env, path, MDB_NOTLS, 0664));
-	/* On an open environment: nothing (C's calls fail there). */
+	/* On an open environment: nothing. The calls of C fail there. */
 	funcs.mcf_sumsize = 8;
 	mdb_modsetup(env, &funcs, "secret");
 	CHECK(has_key(env, "x") == 0);
@@ -775,8 +787,8 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	snprintf(scratch, sizeof(scratch), "%s", argv[1]);
-	/* The C 1.0 oracle and the 1.0 stub say 1.0.x, librlmdb rlmdb's
-	 * version. */
+	/* The C 1.0 oracle and the 1.0 stub say 1.0.x, and librlmdb the
+	 * version of rlmdb. */
 	printf("library: %s\n", mdb_version(NULL, NULL, NULL));
 
 	test_set_pagesize();

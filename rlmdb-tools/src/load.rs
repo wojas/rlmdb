@@ -1,7 +1,7 @@
-//! `mdb_load`: load databases from the dump format written by `mdb_dump`,
-//! or from plain text pairs of lines with `-T`
-//! (`tests/lmdb-c/0.9/mdb_load.c`; the format is described in
-//! [`crate::dumpfmt`]).
+//! `mdb_load`: loads databases from the dump format written by `mdb_dump`,
+//! or from plain text pairs of lines with `-T`. The C tool is
+//! `tests/lmdb-c/0.9/mdb_load.c`, and [`crate::dumpfmt`] describes the
+//! format.
 //!
 //! ```text
 //! mdb_load [-V] [-a] [-f input] [-F 0.9|1.0] [-i] [-n] [-s name] [-N] [-T] dbpath
@@ -12,52 +12,69 @@
 //! cursor and committed every 100 records, `mdb_env_sync` after each
 //! database.
 //!
-//! The environment may be an LMDB 0.9 or an LMDB 1.0 one. `-F 0.9|1.0`
-//! (rlmdb's own option) gives the format of a new environment; an existing
-//! one keeps its format, and `-F` naming the other one makes the open fail
-//! with `MDB_VERSION_MISMATCH`. Without `-F` a new environment gets the
-//! default format (`rlmdb::EnvironmentBuilder::new_env_format`: LMDB 0.9
-//! unless the experimental `RLMDB_DEFAULT_FORMAT` variable says `1.0`). The tool then
-//! behaves like the C `mdb_load` of that format: for 1.0, `db_pagesize=` in
-//! the header sets the page size of a new environment
-//! (`mdb_env_set_pagesize`, an invalid size is ignored) and a record with an
-//! empty key is skipped with a warning; 0.9's tool warns about
-//! `db_pagesize=` as an unknown keyword and fails on an empty key.
+//! # Formats
 //!
-//! `-i` is LMDB 1.0's: the input is an incremental dump (`mdb_dump -i`),
-//! which [`rlmdb::Environment::incr_load`] applies to the environment, as
-//! `tests/lmdb-c/1.0/mdb_load.c` does (no header, no text; `-a`, `-s`,
-//! `-N` and `-T` are ignored). The environment is opened (and created if
-//! need be) with `MDB_NOSYNC` and the defaults, as in C; the load itself
-//! writes each dump's meta pages after its data pages and syncs before and
-//! after them, where C writes the meta pages first and does not sync
-//! (`KNOWN_C_BUGS.md` row 65). An interrupted load keeps the base's meta
-//! pages, and the base snapshot whole only if the dump spans at most two
-//! commits; a dump cut at a record boundary looks whole. So load onto a
-//! copy that can be thrown away, or keep the base until the load has
-//! succeeded; loading the same dump again completes an interrupted one.
-//! Incremental dumps exist only for LMDB 1.0, so `-i` always means
-//! 1.0: a new environment is a 1.0 one with the default page size (C 1.0's
-//! tool creates 1.0 files), whatever the experimental
-//! `RLMDB_DEFAULT_FORMAT` says; `-F 0.9` with `-i` is a usage error, before
-//! anything is opened; an existing environment keeps its format (a 0.9
-//! one fails in the load, `ENOTSUP`). Messages: "mdb_env_open failed, …",
+//! The environment may be an LMDB 0.9 or an LMDB 1.0 one. `-F 0.9|1.0`, an
+//! option of rlmdb's own, gives the format of a new environment. An
+//! existing one keeps its format, and `-F` naming the other one makes the
+//! open fail with `MDB_VERSION_MISMATCH`. Without `-F` a new environment
+//! gets the default format (`rlmdb::EnvironmentBuilder::new_env_format`).
+//! That is LMDB 0.9 unless the experimental `RLMDB_DEFAULT_FORMAT`
+//! variable says `1.0`.
+//!
+//! The tool then behaves like the C `mdb_load` of that format:
+//!
+//! * For 1.0, `db_pagesize=` in the header sets the page size of a new
+//!   environment (`mdb_env_set_pagesize`). An invalid size is ignored. A
+//!   record with an empty key is skipped with a warning.
+//! * The tool of 0.9 warns about `db_pagesize=` as an unknown keyword and
+//!   fails on an empty key.
+//!
+//! # Incremental dumps (`-i`)
+//!
+//! `-i` is an option of LMDB 1.0. The input is an incremental dump
+//! (`mdb_dump -i`), which [`rlmdb::Environment::incr_load`] applies to the
+//! environment, as `tests/lmdb-c/1.0/mdb_load.c` does. Such input has no
+//! header and no text, and `-a`, `-s`, `-N` and `-T` are ignored.
+//!
+//! The environment is opened, and created if need be, with `MDB_NOSYNC`
+//! and the defaults, as in C. The load itself writes the meta pages of
+//! each dump after its data pages and syncs before and after them. C
+//! writes the meta pages first and does not sync (`KNOWN_C_BUGS.md`
+//! row 65).
+//!
+//! An interrupted load keeps the meta pages of the base. It keeps the base
+//! snapshot whole only if the dump spans at most two commits. A dump cut
+//! at a record boundary looks whole. So load onto a copy that can be
+//! thrown away, or keep the base until the load has succeeded. Loading the
+//! same dump again completes an interrupted one.
+//!
+//! Incremental dumps exist only for LMDB 1.0, so `-i` always means 1.0:
+//!
+//! * A new environment is a 1.0 one with the default page size, whatever
+//!   the experimental `RLMDB_DEFAULT_FORMAT` says. The tool of C 1.0
+//!   creates 1.0 files.
+//! * `-F 0.9` with `-i` is a usage error, before anything is opened.
+//! * An existing environment keeps its format. A 0.9 one fails in the load
+//!   with `ENOTSUP`.
+//!
+//! The messages are "mdb_env_open failed, …" and
 //! "mdb_env_incr_load failed, error N …".
 //!
-//! Deliberate differences from C 0.9.37:
+//! # Deliberate differences from C 0.9.37
 //!
-//! * The header flags of the *first* database (`dupsort=1`, …) are used;
+//! * The header flags of the *first* database (`dupsort=1`, …) are used.
 //!   C drops them (`KNOWN_C_BUGS.md` row 1).
-//! * `format=` applies to the database whose header it is in; C keeps
+//! * `format=` applies to the database whose header it is in. C keeps
 //!   `print` mode for all later databases once one header selected it.
-//! * A header line without `=` is "unexpected format" (fatal); C searches
+//! * A header line without `=` is "unexpected format" (fatal). C searches
 //!   its whole 4 KiB line buffer, so leftovers of an earlier, longer line
 //!   can make it print "unrecognized keyword ignored" instead.
-//! * Lines are read whole, whatever their length, and NUL bytes in them are
-//!   data (C's `fgets`/`strlen` logic mangles both cases).
+//! * Lines are read whole, whatever their length, and NUL bytes in them
+//!   are data. The `fgets`/`strlen` logic of C mangles both cases.
 //! * After loading the main DB with `-a`, its default comparator is
-//!   restored for the next database (C keeps "always greater", so named
-//!   databases after it cannot be found in the main DB).
+//!   restored for the next database. C keeps "always greater", so named
+//!   databases after it cannot be found in the main DB.
 
 use std::fs::File;
 use std::io::{self, BufRead};
@@ -79,8 +96,8 @@ const SYNOPSIS: &str = "[-V] [-a] [-f input] [-F 0.9|1.0] [-i] [-n] [-s name] [-
 /// The page sizes `mdb_env_set_pagesize` (LMDB 1.0) accepts.
 const SET_PAGESIZE: std::ops::RangeInclusive<u32> = 256..=65536;
 
-/// Records per write transaction (C commits after every 100 records it
-/// stores; records `-N` skips do not count).
+/// Records per write transaction. C commits after every 100 records that
+/// it stores. Records that `-N` skips do not count.
 const BATCH: usize = 100;
 
 /// What a dump header says (the parts of `mdb_load.c`'s globals that
@@ -89,18 +106,18 @@ const BATCH: usize = 100;
 struct Header {
     /// `format=print` (C's `mode & PRINT`).
     print: bool,
-    /// `database=`: the database to load into (`-s` gives the default).
+    /// `database=`: the database to load into. `-s` gives the default.
     subname: Option<Vec<u8>>,
     /// The flag lines (`dupsort=1`, …).
     flags: DatabaseFlags,
-    /// `mapaddr=` (only whether it is non-zero matters).
+    /// `mapaddr=`. Only whether it is non-zero matters.
     map_address: u64,
     /// `mapsize=`.
     map_size: u64,
     /// `maxreaders=`.
     max_readers: u32,
-    /// `db_pagesize=` (LMDB 1.0's `pagesize`; 0 = not given). Like C 1.0's
-    /// global, it keeps its value across headers.
+    /// `db_pagesize=`, the `pagesize` of LMDB 1.0. 0 means not given. Like
+    /// the global of C 1.0, it keeps its value across headers.
     page_size: u32,
 }
 
@@ -109,14 +126,14 @@ struct Input {
     reader: Box<dyn BufRead>,
     /// `lineno`: lines read so far.
     lineno: usize,
-    /// `Eof`: no more databases follow (end of input or a fatal format
-    /// error).
+    /// `Eof`: no more databases follow. That is the end of input or a
+    /// fatal format error.
     eof: bool,
     /// `-T`: plain text, no headers and no leading spaces.
     plain: bool,
-    /// The format of the environment, whose C `mdb_load` decides how the
-    /// input is read (see the module documentation); before the open, the
-    /// format it will have.
+    /// The format of the environment. Its C `mdb_load` decides how the
+    /// input is read, see the module documentation. Before the open, this
+    /// is the format that the environment will have.
     format: Format,
     prog: Vec<u8>,
     /// Line buffer, reused.
@@ -126,8 +143,8 @@ struct Input {
 /// Why [`Input::read_line`] returned no value.
 #[derive(Debug, PartialEq, Eq)]
 enum NoValue {
-    /// `DATA=END`, the end of input, or malformed input (then `eof` is set
-    /// and a message was printed).
+    /// `DATA=END`, the end of input, or malformed input. For malformed
+    /// input `eof` is set and a message was printed.
     End,
 }
 
@@ -140,8 +157,8 @@ impl Input {
         Some(c)
     }
 
-    /// `fgets` of a whole line (with its newline, if any) into `line`;
-    /// `false` if nothing could be read.
+    /// `fgets` of a whole line into `line`, with its newline if any.
+    /// Returns `false` if nothing could be read.
     fn gets(&mut self, line: &mut Vec<u8>) -> bool {
         line.clear();
         matches!(self.reader.read_until(b'\n', line), Ok(n) if n > 0)
@@ -163,8 +180,8 @@ impl Input {
         NoValue::End
     }
 
-    /// `readhdr()`: reads header lines up to `HEADER=END` (or the end of
-    /// input) into `hdr`. `Err(())` after a fatal message.
+    /// `readhdr()`: reads header lines up to `HEADER=END`, or the end of
+    /// input, into `hdr`. Returns `Err(())` after a fatal message.
     fn read_header(&mut self, hdr: &mut Header) -> Result<(), ()> {
         hdr.flags = DatabaseFlags::empty();
         hdr.print = false;
@@ -216,8 +233,9 @@ impl Input {
             } else if let Some((flag, name)) = DB_FLAG_NAMES.iter().find(|(_, name)| {
                 line.starts_with(name.as_bytes()) && line.get(name.len()) == Some(&b'=')
             }) {
-                // `<flag>=1`, as mdb_dump writes a set flag. C sets the flag
-                // for any value (`dupsort=0` too, KNOWN_C_BUGS.md row 55).
+                // `<flag>=1`, as mdb_dump writes a set flag. C sets the
+                // flag for any value, `dupsort=0` too (KNOWN_C_BUGS.md
+                // row 55).
                 let value = cstr(strip_newline(&line[name.len() + 1..]));
                 if value != b"1" {
                     self.message(&[b"invalid ", name.as_bytes(), b" ", value, b"\n"].concat());
@@ -248,13 +266,17 @@ impl Input {
         })
     }
 
-    /// A header number as `mdb_dump` writes it (`%u`/`%zu`, a plain
-    /// decimal; 0 leaves the default, as in C) and nothing else: C reads
-    /// them with `sscanf`, which also takes a sign, blanks and trailing
-    /// junk, so `maxreaders=-1` passes as four billion readers (a 256 GiB
-    /// lock file) and `mapsize=-1` as a map size nothing opens again
-    /// (`KNOWN_C_BUGS.md` row 53). Anything else is "invalid <what>", C's
-    /// message for a value `sscanf` cannot read at all.
+    /// A header number as `mdb_dump` writes it, and nothing else.
+    /// `mdb_dump` writes a plain decimal (`%u`/`%zu`). 0 leaves the
+    /// default, as in C.
+    ///
+    /// C reads these numbers with `sscanf`, which also takes a sign,
+    /// blanks and trailing junk. So `maxreaders=-1` passes as four billion
+    /// readers, a 256 GiB lock file, and `mapsize=-1` as a map size that
+    /// nothing opens again (`KNOWN_C_BUGS.md` row 53).
+    ///
+    /// Anything else is "invalid <what>", which is C's message for a value
+    /// that `sscanf` cannot read at all.
     fn plain_decimal(&self, rest: &[u8], what: &str) -> Result<u64, ()> {
         let text = cstr(strip_newline(rest));
         let plain = !text.is_empty() && text.iter().all(u8::is_ascii_digit);
@@ -267,9 +289,9 @@ impl Input {
     }
 
     /// `maxreaders=`: [`plain_decimal`](Self::plain_decimal), at most
-    /// `MAX_READERS_LIMIT`, which the library refuses beyond (C takes any
-    /// count, `KNOWN_C_BUGS.md` row 60); a larger count is "invalid
-    /// maxreaders" too, before any environment is created.
+    /// `MAX_READERS_LIMIT`. The library refuses more. C takes any count
+    /// (`KNOWN_C_BUGS.md` row 60). A larger count is "invalid maxreaders"
+    /// too, before any environment is created.
     fn max_readers(&self, rest: &[u8]) -> Result<u32, ()> {
         self.plain_decimal(rest, "maxreaders")?
             .try_into()
@@ -282,9 +304,9 @@ impl Input {
 
     /// `readline()`: the next key or data item into `value`.
     ///
-    /// In dump mode a data line starts with a space; `DATA=END` ends the
-    /// database. Any other line, a line without newline or a malformed
-    /// encoding ends the whole load with "unexpected end of input"; the
+    /// In dump mode a data line starts with a space, and `DATA=END` ends
+    /// the database. Any other line, a line without newline or a malformed
+    /// encoding ends the whole load with "unexpected end of input". The
     /// end of input ends it silently.
     fn read_value(&mut self, value: &mut Vec<u8>, print: bool) -> Result<(), NoValue> {
         let mut line = std::mem::take(&mut self.line);
@@ -306,8 +328,8 @@ impl Input {
             };
             if c != b' ' {
                 self.lineno += 1;
-                // The rest of the line (for an empty line: the next one,
-                // since the newline was consumed above, as in C).
+                // The rest of the line. For an empty line that is the next
+                // one, since the newline was consumed above, as in C.
                 if !self.gets(line) {
                     return Err(self.bad_end());
                 }
@@ -343,8 +365,8 @@ fn strip_newline(rest: &[u8]) -> &[u8] {
     rest.strip_suffix(b"\n").unwrap_or(rest)
 }
 
-/// The comparator of `-a`: every new item sorts after all existing ones,
-/// so records are stored in input order (`greater()` in `mdb_load.c`).
+/// The comparator of `-a` (`greater()` in `mdb_load.c`). Every new item
+/// sorts after all existing ones, so records are stored in input order.
 fn greater(_a: &[u8], _b: &[u8]) -> std::cmp::Ordering {
     std::cmp::Ordering::Greater
 }
@@ -429,8 +451,9 @@ pub fn run(tool: &mut Tool, args: &[Vec<u8>]) -> i32 {
         Some(f) => crate::output::text_input(Box::new(f)),
         None => crate::output::text_input(Box::new(io::stdin())),
     };
-    // The format the environment will have: -F, else an existing file's,
-    // else the default. (A file that cannot be sniffed fails at the open.)
+    // The format that the environment will have: that of -F, else that of
+    // an existing file, else the default. A file that cannot be sniffed
+    // fails at the open.
     let format = o.format.unwrap_or_else(|| {
         let flags = if o.no_sub_dir {
             EnvironmentFlags::NO_SUB_DIR
@@ -479,8 +502,8 @@ pub fn run(tool: &mut Tool, args: &[Vec<u8>]) -> i32 {
     if hdr.map_size != 0 {
         builder.map_size(usize::try_from(hdr.map_size).unwrap_or(usize::MAX));
     }
-    // C 1.0 ignores the result of mdb_env_set_pagesize: an invalid size is
-    // no error. An existing environment keeps its page size.
+    // C 1.0 ignores the result of mdb_env_set_pagesize, so an invalid size
+    // is no error. An existing environment keeps its page size.
     if format == Format::V10
         && hdr.page_size.is_power_of_two()
         && SET_PAGESIZE.contains(&hdr.page_size)
@@ -510,7 +533,8 @@ pub fn run(tool: &mut Tool, args: &[Vec<u8>]) -> i32 {
     while !loader.input.eof {
         if first {
             // The first header was read before opening the environment.
-            // C resets its flags here (KNOWN_C_BUGS.md row 1); we keep them.
+            // C resets its flags here (KNOWN_C_BUGS.md row 1). We keep
+            // them.
             first = false;
         } else if !o.plain && loader.input.read_header(&mut hdr).is_err() {
             return EXIT_FAILURE;
@@ -522,8 +546,9 @@ pub fn run(tool: &mut Tool, args: &[Vec<u8>]) -> i32 {
     0
 }
 
-/// `-i`: open the environment and apply the incremental dump on the input
-/// (`-f`'s file, else standard input, read as bytes).
+/// `-i`: opens the environment and applies the incremental dump on the
+/// input. The input is the file of `-f`, else standard input, read as
+/// bytes.
 fn load_incremental(o: Options, envname: &[u8]) -> i32 {
     let mut flags = EnvironmentFlags::NO_SYNC;
     if o.no_sub_dir {
@@ -532,8 +557,8 @@ fn load_incremental(o: Options, envname: &[u8]) -> i32 {
     let mut builder = crate::common::env_builder();
     builder.flags(flags);
     // -F is 1.0 here. Without it a new environment is 1.0 too, whatever
-    // the process default or the variable says; an existing one keeps its
-    // format (a file that cannot be sniffed fails at the open).
+    // the process default or the variable says. An existing one keeps its
+    // format. A file that cannot be sniffed fails at the open.
     let new = matches!(rlmdb::sniff_format(path_of(envname), flags), Ok(None));
     if o.format.is_some() || new {
         builder.format(Format::V10);
@@ -558,9 +583,9 @@ fn load_incremental(o: Options, envname: &[u8]) -> i32 {
     }
 }
 
-/// Standard input's descriptor (on Windows its handle) as a file, read
-/// without the text-mode translation (C 1.0's `mdb_load -i` reads
-/// `MDB_STDIN` with `read`/`ReadFile`).
+/// The descriptor of standard input, on Windows its handle, as a file. It
+/// is read without the text-mode translation. The `mdb_load -i` of C 1.0
+/// reads `MDB_STDIN` with `read`/`ReadFile`.
 fn stdin_file() -> Result<File, rlmdb::Error> {
     #[cfg(unix)]
     let fd = std::os::fd::AsFd::as_fd(&io::stdin()).try_clone_to_owned()?;
@@ -584,8 +609,9 @@ struct Batch<'env> {
 }
 
 impl<'env> Loader<'env> {
-    /// One iteration of `mdb_load.c`'s main loop: load the records that
-    /// follow a header into `hdr.subname`. `Err(())` after a message.
+    /// One iteration of the main loop of `mdb_load.c`: loads the records
+    /// that follow a header into `hdr.subname`. Returns `Err(())` after a
+    /// message.
     fn load_db(&mut self, hdr: &Header) -> Result<(), ()> {
         let env = self.env;
         let mut txn = begin(env)?;
@@ -642,8 +668,9 @@ impl<'env> Loader<'env> {
             }
             match batch.txn.cursor_put(batch.cursor, &key, &data, flags) {
                 Ok(()) => {}
-                // As C: a record that -N skips (its key, or for DUPSORT
-                // the pair, exists) does not count toward the batch.
+                // As C: a record that -N skips does not count toward the
+                // batch. It is skipped because its key, or for DUPSORT the
+                // pair, exists.
                 Err(rlmdb::Error::Mdb(rlmdb::MdbError::KeyExist)) if !self.put_flags.is_empty() => {
                     continue;
                 }

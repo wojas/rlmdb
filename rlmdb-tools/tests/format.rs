@@ -1,12 +1,16 @@
 //! The data-file format through the tools, against the C 0.9 tools where
-//! there is an LMDB 0.9 file: `mdb_load -F 0.9|1.0`, the experimental
-//! `RLMDB_DEFAULT_FORMAT` variable (set only for the tool's process), and
-//! that neither changes what the tools do with an existing 0.9 file; that
-//! the tools read rlmdb's variables (`RLMDB_FEATURES` too) unless
-//! `RLMDB_IGNORE_ENV` is set.
+//! there is an LMDB 0.9 file. The tests cover:
 //!
-//! That the 1.0 files are the ones C 1.0's tools write and read is checked
-//! in `interop/tests/tools10.rs`, where the C 1.0 tools are built.
+//! * `mdb_load -F 0.9|1.0`,
+//! * the experimental `RLMDB_DEFAULT_FORMAT` variable, set only for the
+//!   process of the tool,
+//! * that neither changes what the tools do with an existing 0.9 file,
+//! * that the tools read the variables of rlmdb, `RLMDB_FEATURES` too,
+//!   unless `RLMDB_IGNORE_ENV` is set.
+//!
+//! That the 1.0 files are the ones that the tools of C 1.0 write and read
+//! is checked in `interop/tests/tools10.rs`, where the C 1.0 tools are
+//! built.
 
 mod common;
 
@@ -26,8 +30,9 @@ fn format_of(env: &Path) -> Option<Format> {
 /// Key/value pairs.
 type Records = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// The records of every database of `env` read through rlmdb: name, then
-/// key/value pairs (the main DB without the named databases' records).
+/// The records of every database of `env` read through rlmdb: the name,
+/// then key/value pairs. The main DB comes without the records of the
+/// named databases.
 fn records(env: &Path) -> Vec<(Option<Vec<u8>>, Records)> {
     let e = Environment::builder()
         .max_dbs(64)
@@ -124,22 +129,22 @@ fn load_format_option_and_default_variable() {
         assert_eq!(r.code, 0, "{name}: {}", r.stderr_str());
         assert_eq!(format_of(&env), Some(expected), "{name}");
         if expected == Format::V09 {
-            // As C 0.9's mdb_load: the same messages (db_pagesize= is an
-            // unknown keyword there) and the same environment.
+            // As the mdb_load of C 0.9: the same messages and the same
+            // environment. db_pagesize= is an unknown keyword there.
             assert_eq!(r.stderr, c.stderr, "{name}");
             assert_eq!(c_dump_all(&env, &[]), reference, "{name}");
         } else {
-            // C 1.0's mdb_load knows db_pagesize=, and warns about the rest
-            // as 0.9's does (duplicates=).
+            // The mdb_load of C 1.0 knows db_pagesize=, and warns about
+            // the rest as that of 0.9 does (duplicates=).
             assert_eq!(r.stderr, without_pagesize_warnings(&c.stderr), "{name}");
             assert_eq!(records(&env), records(&c_env), "{name}");
         }
     }
 }
 
-/// The tools read rlmdb's environment variables as the C API does:
-/// `RLMDB_DEFAULT_FORMAT` (above) and `RLMDB_FEATURES`, whose typo fails
-/// the open, unless `RLMDB_IGNORE_ENV` hides them.
+/// The tools read the environment variables of rlmdb as the C API does:
+/// `RLMDB_DEFAULT_FORMAT` (above) and `RLMDB_FEATURES`. A typo in
+/// `RLMDB_FEATURES` fails the open. `RLMDB_IGNORE_ENV` hides both.
 #[test]
 fn the_tools_read_the_variables_unless_ignored() {
     let dir = tempdir();
@@ -250,8 +255,8 @@ fn load_page_size_from_the_header() {
         ("1024", 1024),
         ("65536", 65536),
         ("256", 256),
-        // Invalid sizes are ignored, as C 1.0's mdb_env_set_pagesize
-        // result is: the OS page size.
+        // Invalid sizes are ignored, as C 1.0 ignores the result of
+        // mdb_env_set_pagesize. The page size is then that of the OS.
         ("100", page_size()),
         ("3000", page_size()),
         ("131072", page_size()),
@@ -340,7 +345,7 @@ fn load_format_option_errors() {
 }
 
 /// With `RLMDB_DEFAULT_FORMAT=1.0` the tools treat an existing 0.9 file
-/// exactly as without it: the C 0.9 tools are still the oracle.
+/// exactly as without it. The C 0.9 tools are still the oracle.
 #[test]
 fn default_variable_does_not_touch_existing_files() {
     let var = [("RLMDB_DEFAULT_FORMAT", "1.0")];

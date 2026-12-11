@@ -3,21 +3,23 @@
 //!
 //! * The descriptors of both versions equal every lock-file line of
 //!   `layout_dump` and `layout_dump10`.
-//! * rlmdb attaches to a table C 1.0 created: it sees C's header and
+//! * rlmdb attaches to a table that C 1.0 created. It sees C's header and
 //!   reader, shares the writer lock both ways, takes a reader slot that C
 //!   lists, and clears a dead C reader.
-//! * C 1.0 attaches to a table rlmdb created (with `MDB_NOSUBDIR`): the
-//!   same checks the other way round, and a C commit moves the `mti_txnid`
-//!   rlmdb reads.
+//! * C 1.0 attaches to a table that rlmdb created, with `MDB_NOSUBDIR`.
+//!   The same checks run the other way round, and a C commit moves the
+//!   `mti_txnid` that rlmdb reads.
 //! * Lock files of the two versions refuse each other while held, with
-//!   `MDB_VERSION_MISMATCH` on both sides; an exclusive opener of either
+//!   `MDB_VERSION_MISMATCH` on both sides. An exclusive opener of either
 //!   implementation re-initialises a stale table of the other version.
 //!
+//! # Reading the header
+//!
 //! The header is read from the file with a descriptor of our own
-//! ([`Attached::header`]), opened after the environment and closed after
-//! it: closing a descriptor of the lock file drops every record lock this
-//! process holds on it, and the next C opener would re-initialise the
-//! table under us.
+//! ([`Attached::header`]). It is opened after the environment and closed
+//! after it. Closing a descriptor of the lock file drops every record lock
+//! that this process holds on it, and the next C opener would then
+//! re-initialise the table under us.
 
 #[path = "common/lock_lines.rs"]
 mod lock_lines;
@@ -72,8 +74,8 @@ fn os(s: impl AsRef<std::ffi::OsStr>) -> OsString {
     s.as_ref().to_owned()
 }
 
-/// `cpeer10 <command> <env> <args...>` (with `--nosubdir` if needed), run
-/// to completion.
+/// `cpeer10 <command> <env> <args...>`, run to completion. It gets
+/// `--nosubdir` if needed.
 fn cpeer10(env: &TestEnv, command: &str, args: &[&str]) -> Output {
     Peer::C10
         .on(command, env)
@@ -108,8 +110,8 @@ fn tool(bin: &Path, env: &TestEnv, flags: &[&str]) -> Output {
 }
 
 /// `mdb_stat10 <flags>`, parsed: the environment and reader sections.
-/// `-r` alone exits with status 1 on success (see
-/// `interop::tools::mdb_stat`).
+/// `-r` alone exits with status 1 on success, see
+/// `interop::tools::mdb_stat`.
 fn stat10(env: &TestEnv, flags: &[&str]) -> MdbStat {
     let out = tool(bins::mdb_stat10(), env, flags);
     assert!(
@@ -150,7 +152,7 @@ fn assert_same_readers(rust: &[ReaderInfo], c: &[ReaderEntry]) {
     assert_eq!(rust, c);
 }
 
-/// A new 1.0 environment with some data, written by C 1.0; returns its
+/// A new 1.0 environment with some data, written by C 1.0. Returns its
 /// last txnid.
 fn new_env10(env: &TestEnv) -> u64 {
     cpeer10(env, "create", &["67108864", "4"]);
@@ -160,8 +162,9 @@ fn new_env10(env: &TestEnv) -> u64 {
     info.last_txnid
 }
 
-/// `env` opened by rlmdb without a format request (the data file decides)
-/// with room for `max_readers` slots if we create the lock table.
+/// `env` opened by rlmdb without a format request, so the data file
+/// decides. It has room for `max_readers` slots if we create the lock
+/// table.
 fn open(env: &TestEnv, max_readers: u32) -> rlmdb::Result<Environment> {
     let mut flags = EnvironmentFlags::empty();
     flags.set(EnvironmentFlags::NO_SUB_DIR, env.is_nosubdir());
@@ -171,9 +174,10 @@ fn open(env: &TestEnv, max_readers: u32) -> rlmdb::Result<Environment> {
         .open(env.path())
 }
 
-/// An environment rlmdb has open, and a descriptor of its lock file for
-/// reading the header. Field order is drop order: the environment closes
-/// first, so closing the descriptor drops no lock it still needs.
+/// An environment that rlmdb has open, and a descriptor of its lock file
+/// for reading the header. Field order is drop order: the environment
+/// closes first, so closing the descriptor drops no lock that it still
+/// needs.
 struct Attached {
     env: Environment,
     lock: File,
@@ -207,11 +211,13 @@ fn assert_version_mismatch(r: rlmdb::Result<Environment>) {
     }
 }
 
-/// The header as it is in the file, decoded with `layout`. Only while this
-/// process has no environment open on it (see the module documentation).
-/// The lock file's bytes as the processes mapping it left them: on OpenBSD
-/// their maps' dirty pages are written out first, since `read` would not
-/// see them otherwise.
+/// The header as it is in the file, decoded with `layout`. This may only
+/// be called while this process has no environment open on the file, see
+/// the module documentation.
+///
+/// The bytes of the lock file are as the processes that map it left them.
+/// On OpenBSD the dirty pages of their maps are written out first, since
+/// `read` would not see them otherwise.
 fn read_lock_file(path: &std::path::Path) -> Vec<u8> {
     let f = std::fs::File::open(path).expect("open lock file");
     rlmdb::flush_file_maps(&f).expect("flush lock file maps");
@@ -224,9 +230,10 @@ fn header(env: &TestEnv, layout: &LockLayout) -> TxnInfoSnapshot {
 }
 
 /// `mti_mutexid` as LMDB 1.0 computes it (`mdb_env_setup_locks`, mdb10.c
-/// lines 6064-6084): 64-bit FNV-1a of `struct { dev_t dev; ino_t ino; }`
-/// of the lock file, zeroed first. macOS: 4-byte `dev_t`, 4 bytes of
-/// padding, 8-byte `ino_t`.
+/// lines 6064-6084). It is the 64-bit FNV-1a of
+/// `struct { dev_t dev; ino_t ino; }` of the lock file, zeroed first. On
+/// macOS that is a 4-byte `dev_t`, 4 bytes of padding and an 8-byte
+/// `ino_t`.
 #[cfg(target_vendor = "apple")]
 fn c10_mutex_id(lock_file: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
@@ -239,9 +246,9 @@ fn c10_mutex_id(lock_file: &Path) -> u64 {
     })
 }
 
-/// The header is a version 2 header with `mti_txnid` `txnid`, and on macOS
-/// the semaphores are named after the hash C 1.0 would have stored for
-/// this lock file.
+/// Checks that the header is a version 2 header with `mti_txnid` `txnid`.
+/// On macOS the semaphores must be named after the hash that C 1.0 would
+/// have stored for this lock file.
 #[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
 fn assert_v2_header(env: &TestEnv, a: &Attached, txnid: u64) -> TxnInfoSnapshot {
     let h = a.header();
@@ -254,8 +261,9 @@ fn assert_v2_header(env: &TestEnv, a: &Attached, txnid: u64) -> TxnInfoSnapshot 
     h
 }
 
-/// The writer lock is one lock for both: a C writer waits while rlmdb has
-/// a write transaction open, and rlmdb's waits while a C writer has one.
+/// The writer lock is one lock for both. A C writer waits while rlmdb has
+/// a write transaction open, and a writer of rlmdb waits while a C writer
+/// has one.
 fn assert_shared_writer_lock(env: &TestEnv, rust: &Environment) {
     let txn = rust
         .begin_rw_txn()
@@ -301,9 +309,9 @@ fn assert_dead_c_reader_cleared(env: &TestEnv, rust: &Environment) {
     assert_same_readers(&rust.reader_list().unwrap(), &c_readers(env));
 }
 
-/// Replace the data file of `env` with the one of `other` (a backup of the
-/// other format restored while a process has the environment open: that
-/// process keeps its map of the old file).
+/// Replaces the data file of `env` with the one of `other`. This is a
+/// backup of the other format restored while a process has the environment
+/// open. That process keeps its map of the old file.
 fn swap_data_file(env: &TestEnv, other: &TestEnv) {
     let tmp = env.data_file().with_extension("new");
     std::fs::copy(other.data_file(), &tmp).expect("copy data file");
@@ -328,7 +336,7 @@ fn rust_attaches_to_c10_lock_file() {
     assert_eq!(rust.format(), Format::V10);
     let info = rust.info().unwrap();
     assert_eq!(info.last_txnid, last as usize);
-    // The table size is C's, not what we asked for: we attached to C's
+    // The table size is C's, not what we asked for. We attached to C's
     // table instead of initialising our own.
     assert_eq!(info.max_readers, DEFAULT_READERS);
     let h = assert_v2_header(&env, &a, last);
@@ -375,7 +383,7 @@ fn c10_attaches_to_rust_lock_file() {
     let lock_path = env.lock_file();
     std::fs::remove_file(&lock_path).unwrap();
 
-    // We are the only user: rlmdb creates and initialises the table, then
+    // We are the only user. rlmdb creates and initialises the table, then
     // publishes the last txnid and lets others in.
     let a = Attached::new(&env, 50);
     let rust = &a.env;
@@ -451,13 +459,16 @@ fn c10_attaches_to_rust_lock_file() {
     );
 }
 
-/// Lock files of the two versions refuse each other while held. rlmdb
-/// meets a held table of the other version when the data file was replaced
-/// under a live process (its sniff then picks the other version): it fails
-/// with `MDB_VERSION_MISMATCH` and leaves the table alone, for C 0.9's
-/// version 1 table and for C 1.0's version 2 table. C 1.0 refuses rlmdb's
-/// version 1 table (C 0.9 refusing rlmdb's version 2 table is in
-/// `c10_attaches_to_rust_lock_file`).
+/// Lock files of the two versions refuse each other while held.
+///
+/// rlmdb meets a held table of the other version when the data file was
+/// replaced under a live process: its sniff then picks the other version.
+/// It fails with `MDB_VERSION_MISMATCH` and leaves the table alone. That
+/// holds for the version 1 table of C 0.9 and for the version 2 table of
+/// C 1.0.
+///
+/// C 1.0 refuses the version 1 table of rlmdb. C 0.9 refusing the
+/// version 2 table of rlmdb is in `c10_attaches_to_rust_lock_file`.
 #[test]
 fn lock_versions_refuse_each_other() {
     let env09 = TestEnv::new().unwrap();
@@ -469,8 +480,8 @@ fn lock_versions_refuse_each_other() {
     let env10 = TestEnv::new().unwrap().with_format(Format::V10);
     new_env10(&env10);
     // Windows does not let a data file be replaced while a process has it
-    // open (C and rlmdb open it without FILE_SHARE_DELETE), so the held table
-    // of the other version cannot arise there.
+    // open: C and rlmdb open it without FILE_SHARE_DELETE. So the held
+    // table of the other version cannot arise there.
     let swaps: &[_] = if cfg!(windows) {
         interop::skipped("lock_versions_refuse_each_other: the data file of an open environment cannot be replaced on Windows");
         &[]
@@ -481,8 +492,8 @@ fn lock_versions_refuse_each_other() {
         ]
     };
     for &(env, other, c, lock) in swaps {
-        // A copy of `env` that the C peer of its release holds open (on the
-        // disk, as every copy target: `TestEnv::derived_on_disk`).
+        // A copy of `env` that the C peer of its release holds open. It is
+        // on the disk, as every copy target (`TestEnv::derived_on_disk`).
         interop::register_target_tmpdir(option_env!("CARGO_TARGET_TMPDIR"));
         let held = env.derived_on_disk("held").expect("copy target");
         c.on("copy", env).arg(held.path()).run().expect("copy");
@@ -510,10 +521,10 @@ fn lock_versions_refuse_each_other() {
     assert_eq!(a.header().format, LOCK_V09.lock_format);
 }
 
-/// Nobody holds it: an exclusive opener of either implementation
-/// re-initialises a stale lock file of the other version in the version of
-/// its data file (a lock file left behind by the other format's
-/// environment).
+/// Nobody holds the lock file. An exclusive opener of either
+/// implementation re-initialises a stale lock file of the other version in
+/// the version of its data file. Such a lock file is one left behind by
+/// the environment of the other format.
 #[test]
 fn stale_lock_files_of_the_other_version_are_reinitialised() {
     let env09 = TestEnv::new().unwrap();

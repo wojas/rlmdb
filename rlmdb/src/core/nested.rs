@@ -1,51 +1,68 @@
-//! Nested write transactions: `mdb_txn_begin` with a parent (mdb.c line
-//! 2912), the nested branch of `mdb_txn_commit` (line 3594), `mdb_txn_end`
-//! for a child (line 3064), `mdb_cursor_shadow` (line 2622) and
-//! `mdb_cursors_close` (line 2665).
+//! Nested write transactions. The module corresponds to these parts of
+//! `mdb.c`:
 //!
-//! A child sees everything its parent did, and its own changes; when it
-//! commits they become the parent's, when it aborts they vanish. Nothing is
-//! written to the data file at a nested commit (except pages a transaction
-//! spills, see `super::spill`).
+//! * `mdb_txn_begin` with a parent (line 2912),
+//! * the nested branch of `mdb_txn_commit` (line 3594),
+//! * `mdb_txn_end` for a child (line 3064),
+//! * `mdb_cursor_shadow` (line 2622),
+//! * `mdb_cursors_close` (line 2665).
+//!
+//! A child sees everything its parent did, and its own changes. When it
+//! commits, its changes become the parent's. When it aborts, they vanish.
+//! A nested commit writes nothing to the data file. The exception is
+//! pages that a transaction spills, see `super::spill`.
 //!
 //! # How the state moves
 //!
-//! In C the child points at its parent (`mt_parent`) and the parent may not
-//! be used until the child ends (`MDB_TXN_HAS_CHILD`). Here the child
+//! In C the child points at its parent (`mt_parent`), and the parent may
+//! not be used until the child ends (`MDB_TXN_HAS_CHILD`). Here the child
 //! borrows the parent mutably, which enforces the same rule at compile
-//! time, and takes the parent's state with it for its lifetime:
+//! time. The child takes the state of the parent with it for its
+//! lifetime:
 //!
-//! * the parent's dirty and spilled pages become the child's first
-//!   ancestor [`Layer`]; reads walk the child's own pages, then the layers
-//!   (`mdb_page_get`), and a write to a page dirty in an ancestor first
-//!   copies it into the child's dirty list under the same page number
-//!   (`mdb_page_touch`); the spare page buffers (`me_dpages`) go to the
-//!   child's dirty list too;
-//! * the parent's cursor arena moves to the child, so the child's page
-//!   moves, splits and merges keep the parent's cursors up to date as C's
-//!   fixup loops do on the shadowed cursors; a copy of their state
-//!   (`mc_backup`) is kept to restore them if the child aborts;
-//! * the DB table, `mt_next_pgno`, `mt_dirty_room`, the flags, the count
-//!   of allocations (`TxnCore::walk_limit`) and a copy of the reclaimed
-//!   free pages (`me_pghead`, saved in C's `MDB_ntxn`) are copied; the
-//!   child starts with an empty free list and no loose pages.
+//! * **Pages.** The dirty and spilled pages of the parent become the
+//!   first ancestor [`Layer`] of the child. Reads walk the child's own
+//!   pages, then the layers (`mdb_page_get`). A write to a page that is
+//!   dirty in an ancestor first copies the page into the dirty list of
+//!   the child, under the same page number (`mdb_page_touch`). The spare
+//!   page buffers (`me_dpages`) go to the dirty list of the child too.
+//! * **Cursors.** The cursor arena of the parent moves to the child. The
+//!   page moves, splits and merges of the child therefore keep the
+//!   cursors of the parent up to date, as C's fixup loops do on the
+//!   shadowed cursors. A copy of their state (`mc_backup`) is kept, to
+//!   restore them if the child aborts.
+//! * **Copied state.** These are copied: the DB table, `mt_next_pgno`,
+//!   `mt_dirty_room`, the flags, the count of allocations
+//!   (`TxnCore::walk_limit`) and the reclaimed free pages. C saves the
+//!   reclaimed free pages (`me_pghead`) in its `MDB_ntxn`. The child
+//!   starts with an empty free list and no loose pages.
 //!
-//! When the child ends, everything goes back. A commit merges: the free
-//! list is appended to the parent's, the child's dirty pages replace the
-//! parent's (and leave the parent's spill list), pages the child spilled
-//! leave the parent's dirty list and join its spill list, loose pages are
-//! appended, the DB table, next page number, allocation count, dirty
-//! room, flags and free-page state replace the parent's (keeping the
-//! parent's `DB_NEW` marks). An abort restores the parent's cursors and
-//! closes the handles of databases the child created (`mdb_dbis_update`),
-//! and of those that do not exist in the parent's state
-//! (`RwTxn::close_vanished_handles`, KNOWN_C_BUGS.md row 19).
+//! When the child ends, everything goes back.
+//!
+//! **A commit merges:**
+//!
+//! * The free list is appended to the parent's.
+//! * The dirty pages of the child replace the parent's, and leave the
+//!   spill list of the parent.
+//! * Pages that the child spilled leave the dirty list of the parent and
+//!   join its spill list.
+//! * Loose pages are appended.
+//! * The DB table, the next page number, the allocation count, the dirty
+//!   room, the flags and the free-page state replace the parent's. The
+//!   `DB_NEW` marks of the parent are kept.
+//!
+//! **An abort** restores the cursors of the parent. It closes the handles
+//! of databases that the child created (`mdb_dbis_update`). It also
+//! closes the handles of databases that do not exist in the state of the
+//! parent (`RwTxn::close_vanished_handles`, KNOWN_C_BUGS.md row 19).
+//!
+//! # A leaked child
 //!
 //! A child leaked with `mem::forget` never gives the state back. Its
-//! parent keeps `TXN_HAS_CHILD`, so it refuses every operation and cannot
-//! commit; ending the parent (if it is nested itself) passes that on to
-//! its own parent, up to the top-level transaction, which can then only
-//! abort.
+//! parent keeps `TXN_HAS_CHILD`, so the parent refuses every operation
+//! and cannot commit. If the parent is nested itself, ending it passes
+//! that on to its own parent, and so on up to the top-level transaction.
+//! That transaction can then only abort.
 
 use std::sync::Arc;
 
@@ -62,8 +79,8 @@ use crate::idl::Idl;
 pub(crate) struct Nested<'p> {
     /// The parent (`mt_parent`), borrowed for the child's whole life.
     parent: &'p mut (dyn NestedParent + 'p),
-    /// The parent's cursors as they were when the child began (`mc_backup`
-    /// of every shadowed cursor).
+    /// The cursors of the parent as they were when the child began. In C
+    /// this is the `mc_backup` of every shadowed cursor.
     cursor_backup: Vec<(usize, Slot)>,
 }
 
@@ -74,14 +91,14 @@ pub(crate) enum End {
     Commit,
     /// `mdb_txn_abort`: discard.
     Abort,
-    /// `mdb_txn_commit` of a failed child: discard, and the parent fails
-    /// too (`parent->mt_flags |= MDB_TXN_ERROR`).
+    /// `mdb_txn_commit` of a failed child: discard. The parent fails too
+    /// (`parent->mt_flags |= MDB_TXN_ERROR`).
     Failed,
 }
 
-/// The parts of a parent transaction a child takes over and gives back.
-/// (A trait object, because the child's type cannot name the parent's
-/// lifetime.)
+/// The parts of a parent transaction that a child takes over and gives
+/// back. It is used as a trait object, because the type of the child
+/// cannot name the lifetime of the parent.
 pub(crate) trait NestedParent {
     fn parts(&mut self) -> ParentParts<'_>;
 }
@@ -113,41 +130,60 @@ impl NestedParent for RwTxn<'_> {
 
 impl<'env> RwTxn<'env> {
     /// `mdb_txn_begin(env, parent, 0)`: begin a transaction nested in this
-    /// one. It sees all of this transaction's changes; its own become part
-    /// of this transaction when it [commits](RwTxn::commit) and are
-    /// discarded when it aborts or is dropped. The parent cannot be used
-    /// while the child exists (it is borrowed), nor can the parent's
-    /// [`RwCursor`](crate::core::RwCursor)s.
+    /// one.
+    ///
+    /// The child sees all changes of this transaction. Its own changes
+    /// become part of this transaction when it [commits](RwTxn::commit).
+    /// They are discarded when it aborts or is dropped. The parent cannot
+    /// be used while the child exists, because it is borrowed. The same
+    /// holds for the [`RwCursor`](crate::core::RwCursor)s of the parent.
+    ///
+    /// Children can be nested further.
+    ///
+    /// # Cursors
     ///
     /// Handle-based cursors ([`CursorId`](crate::core::CursorId)) behave
-    /// as C's cursors do across `mdb_txn_begin` with a parent: the
-    /// parent's (and further ancestors') handles can be used through the
-    /// child with all of `cursor_get`, `cursor_put`, `cursor_del`,
-    /// `cursor_count`, … and then work on the child's data; the child's
-    /// changes move them along as they move the child's own cursors. When
-    /// the child commits, they keep the position they have then; when it
-    /// aborts, they are restored to the position they had when it began
-    /// (`mc_backup`). [`RwTxn::close_cursor`] on such a handle in the child
-    /// does nothing. Cursors opened in the child are closed when it ends
-    /// (their handles become invalid, `EINVAL`).
+    /// as C's cursors do across `mdb_txn_begin` with a parent:
     ///
-    /// Children can be nested further. `MdbError::BadTxn` if this
-    /// transaction has failed, and in an environment opened with
-    /// [`WRITE_MAP`](crate::EnvironmentFlags::WRITE_MAP): C refuses nested
-    /// transactions there (`lmdb.h`: "Incompatible with nested
-    /// transactions"; 0.9's `mdb_txn_begin` returns `MDB_BAD_TXN`, 1.0's
-    /// `EINVAL`), so a program that uses the flag behaves as it would with
-    /// C, although this implementation does not use a writable map. The
-    /// refusal changes nothing: this transaction stays usable.
+    /// * The handles of the parent and of further ancestors can be used
+    ///   through the child, with all of `cursor_get`, `cursor_put`,
+    ///   `cursor_del`, `cursor_count`, …. They then work on the data of
+    ///   the child.
+    /// * The changes of the child move them along, as they move the
+    ///   child's own cursors.
+    /// * When the child commits, they keep the position they have then.
+    /// * When the child aborts, they are restored to the position they
+    ///   had when it began (`mc_backup`).
+    /// * [`RwTxn::close_cursor`] on such a handle in the child does
+    ///   nothing.
     ///
-    /// The child takes this transaction's state (and that of its
-    /// ancestors) until it ends. If it is leaked with `mem::forget`
-    /// instead, that state is lost: this transaction and every ancestor
-    /// then fail every operation and their commit with `MdbError::BadTxn`
-    /// and can only be aborted, so none of their changes are written.
+    /// Cursors opened in the child are closed when it ends. Their handles
+    /// become invalid, and using one returns `EINVAL`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MdbError::BadTxn` if this transaction has failed.
+    ///
+    /// Returns `MdbError::BadTxn` in an environment opened with
+    /// [`WRITE_MAP`](crate::EnvironmentFlags::WRITE_MAP) too. C refuses
+    /// nested transactions there. `lmdb.h` says "Incompatible with nested
+    /// transactions". 0.9's `mdb_txn_begin` returns `MDB_BAD_TXN`, and
+    /// 1.0's returns `EINVAL`. So a program that uses the flag behaves as
+    /// it would with C, although this implementation does not use a
+    /// writable map. The refusal changes nothing, and this transaction
+    /// stays usable.
+    ///
+    /// # A leaked child
+    ///
+    /// The child takes the state of this transaction, and that of its
+    /// ancestors, until it ends. If the child is leaked with `mem::forget`
+    /// instead, that state is lost. This transaction and every ancestor
+    /// then fail every operation, and their commit, with
+    /// `MdbError::BadTxn`. They can only be aborted, so none of their
+    /// changes are written.
     pub fn begin_nested_txn(&mut self) -> Result<RwTxn<'_>> {
         // C ORs the environment's MDB_WRITEMAP into every transaction's
-        // flags and refuses a child for it as for a blocked parent; the
+        // flags and refuses a child for it as for a blocked parent. The
         // flag cannot change while the environment is open.
         if self.core.env.raw_flags() & MDB_WRITEMAP != 0 {
             return Err(MdbError::BadTxn.into());
@@ -191,8 +227,8 @@ impl<'env> RwTxn<'env> {
             free_pgs: Idl::new(),
             loose: Vec::new(),
             dirty_room: self.w.dirty_room,
-            // The child works on a copy of the reclaimed pages; the
-            // parent's stay as they are in case the child aborts.
+            // The child works on a copy of the reclaimed pages. The
+            // parent's stay as they are, in case the child aborts.
             pghead: self.w.pghead.clone(),
             pglast: self.w.pglast,
             pg_oldest: self.w.pg_oldest,
@@ -221,21 +257,23 @@ impl<'env> RwTxn<'env> {
         self.nested.is_some()
     }
 
-    /// Ends a nested transaction: merge into the parent or discard (see the
-    /// module documentation).
+    /// Ends a nested transaction. Its state is merged into the parent or
+    /// discarded, see "How the state moves" in the module documentation.
     pub(crate) fn end_nested(&mut self, how: End) {
         let Some(nested) = self.nested.take() else {
             return;
         };
         if self.w.flags & TXN_HAS_CHILD != 0 {
             // A nested transaction of this one was leaked (`mem::forget`).
-            // It took this transaction's pages and cursors, and with the
-            // layers those of every ancestor, so nothing can be merged into
-            // the parent or given back to it, whether this is a commit or
-            // an abort. The parent keeps `TXN_HAS_CHILD`: it stays blocked
-            // and passes this on when it ends, up to the top-level
-            // transaction, which can only abort (and closes the handles of
-            // the databases created below it, `RwTxn::end`).
+            // It took the pages and cursors of this transaction. With the
+            // layers it also took those of every ancestor. So nothing can
+            // be merged into the parent or given back to it, whether this
+            // is a commit or an abort.
+            //
+            // The parent keeps `TXN_HAS_CHILD`. It stays blocked and passes
+            // this on when it ends, up to the top-level transaction. That
+            // one can only abort. Its abort closes the handles of the
+            // databases created below it (`RwTxn::end`).
             self.w.flags = TXN_FINISHED;
             return;
         }
@@ -245,7 +283,8 @@ impl<'env> RwTxn<'env> {
         } = nested;
         let p = parent.parts();
         if how != End::Commit {
-            // Reads now see the parent's state: drop our own pages first.
+            // Reads now see the parent's state, so drop our own pages
+            // first.
             self.core.dirty.clear();
             self.core.spilled.clear();
             let main = p.dbs[MAIN_DBI as usize].db;
@@ -294,8 +333,8 @@ impl<'env> RwTxn<'env> {
                     p_spilled.remove(&pgno);
                 }
             }
-            // Remove anything in our spill list from parent's dirty list:
-            // our newer version is on disk.
+            // Remove anything in our spill list from parent's dirty list.
+            // Our newer version is on disk.
             if !child_spilled.is_empty() {
                 p_dirty.retain(|pgno, _| !child_spilled.contains(&pgno));
             }
@@ -304,9 +343,9 @@ impl<'env> RwTxn<'env> {
             p.w.dirty_room = self.w.dirty_room;
             p_spilled.extend(child_spilled);
 
-            // Append our loose page list to parent's. (C's list is popped
-            // from its head, ours from the end of the vector: the child's
-            // pages come after the parent's in C's order.)
+            // Append our loose page list to parent's. C's list is popped
+            // from its head, and ours from the end of the vector. So the
+            // child's pages come after the parent's in C's order.
             let mut loose = std::mem::take(&mut self.w.loose);
             loose.append(&mut p.w.loose);
             p.w.loose = loose;
@@ -324,14 +363,14 @@ impl<'env> RwTxn<'env> {
                     registry.finish_new(i, false, e.db.flags);
                 }
             }
-            // Reopen the handles the child closed with drop_db: the drop is
-            // undone, and C would leave the parent unable to commit its
-            // changes to that DB (KNOWN_C_BUGS.md row 20).
+            // Reopen the handles that the child closed with drop_db,
+            // because the drop is undone. C would leave the parent unable
+            // to commit its changes to that DB (KNOWN_C_BUGS.md row 20).
             for (i, mut slot, _) in std::mem::take(&mut self.w.dropped) {
                 let pe = &mut p.dbs[i];
-                // Only a handle of the database the parent has a view of
-                // (the first drop of that name: later ones are of databases
-                // the child created again).
+                // Only a handle of the database that the parent has a view
+                // of. That is the first drop of that name. Later drops are
+                // of databases that the child created again.
                 let same = slot.name.as_deref().map(name_id) == Some(pe.name_id);
                 if pe.state & DB_VALID == 0 || !same {
                     continue;
@@ -353,14 +392,15 @@ impl<'env> RwTxn<'env> {
                         .is_some_and(|n| name_id(&n) == pe.name_id)
                 {
                     // The child opened the parent's database again in a
-                    // new generation of the slot (after dropping it, say);
-                    // as in C, where it bumped the sequence number in its
-                    // parent's `mt_dbiseqs`, the handle stays usable.
+                    // new generation of the slot, for example after
+                    // dropping it. The handle stays usable, as in C. There
+                    // the child bumped the sequence number in the
+                    // `mt_dbiseqs` of its parent.
                     pe.seq = seq;
                 } else if ce.state != 0 && ce.seq == pe.seq {
-                    // Comparators set during the child are environment-wide
-                    // in C (`mdb_set_compare` writes `me_dbxs`) and survive
-                    // the abort.
+                    // Comparators set during the child are
+                    // environment-wide in C, because `mdb_set_compare`
+                    // writes `me_dbxs`. They survive the abort.
                     pe.key_cmp = ce.key_cmp;
                     pe.dup_cmp = ce.dup_cmp;
                 }
@@ -371,8 +411,8 @@ impl<'env> RwTxn<'env> {
             }
         }
         p.w.scratch = std::mem::take(&mut self.w.scratch);
-        // me_pgoldest lives in the environment in C; the child's view of the
-        // oldest reader stays.
+        // In C, me_pgoldest lives in the environment. So the child's view
+        // of the oldest reader stays.
         p.w.pg_oldest = self.w.pg_oldest;
         p.w.pbuf_pad = self.w.pbuf_pad;
         p.w.flags &= !TXN_HAS_CHILD;

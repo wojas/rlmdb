@@ -1,26 +1,27 @@
 //! Incremental backups of LMDB 1.0 environments across C 1.0 and rlmdb
 //! (`mdb_env_incr_dumpfd`, `mdb_env_incr_loadfd`; `mdb_dump -i`,
-//! `mdb_load -i`):
+//! `mdb_load -i`).
 //!
-//! * dumps of one environment, written in turns by the C 1.0 and the Rust
-//!   peer, at several txnids and at 256 B, 1 KiB, the OS page size and
-//!   64 KiB pages: `mdb_dump10 -i`, rlmdb's `mdb_dump -i` and
-//!   `Environment::incr_dump` write the same bytes where no freed overflow
-//!   run is involved;
-//! * a chain (a plain copy, then two increments) loaded by rlmdb and by C
-//!   1.0 into copies of the copy: both give the source's data file, byte
-//!   for byte, which the C 1.0 page audit and `cpeer10 verify` accept;
-//! * C's walk over free pages (`KNOWN_C_BUGS.md` row 72): after a freed
-//!   overflow run is partly reused C dumps its stale pages (rlmdb's load
-//!   refuses them) or fails, and steps over a live run under a stale
-//!   header; rlmdb's dump holds neither, and C 1.0's `mdb_load -i` restores
-//!   the source from it;
-//! * what rlmdb's load checks that C's does not (row 65): a C 1.0 reader
-//!   makes it fail with `EBUSY`, a C 1.0 writer makes it wait, and a C 1.0
-//!   process that has the environment open afterwards reads the loaded
-//!   snapshot (rlmdb publishes it in the lock file).
+//! * Dumps of one environment. The C 1.0 and the Rust peer write it in
+//!   turns. The dumps are taken at several txnids and at 256 B, 1 KiB, the
+//!   OS page size and 64 KiB pages. `mdb_dump10 -i`, rlmdb's `mdb_dump -i`
+//!   and `Environment::incr_dump` write the same bytes where no freed
+//!   overflow run is involved.
+//! * A chain of a plain copy and two increments, loaded by rlmdb and by
+//!   C 1.0 into copies of the copy. Both give the data file of the source,
+//!   byte for byte. The C 1.0 page audit and `cpeer10 verify` accept it.
+//! * C's walk over free pages (`KNOWN_C_BUGS.md` row 72). After a freed
+//!   overflow run is partly reused, C dumps its stale pages, which the
+//!   load of rlmdb refuses, or fails. C also steps over a live run under a
+//!   stale header. The dump of rlmdb holds neither, and C 1.0's
+//!   `mdb_load -i` restores the source from it.
+//! * What the load of rlmdb checks and that of C does not (row 65). A
+//!   C 1.0 reader makes it fail with `EBUSY`, and a C 1.0 writer makes it
+//!   wait. A C 1.0 process that has the environment open afterwards reads
+//!   the loaded snapshot, because rlmdb publishes it in the lock file.
 //!
-//! The tools' options and messages against C 1.0's are in `tools10.rs`.
+//! The options and messages of the tools against those of C 1.0 are in
+//! `tools10.rs`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -90,10 +91,12 @@ fn s(p: &Path) -> &str {
 }
 
 /// Whether two data files hold the same pages: the same bytes as far as
-/// both go, and only zeros past the shorter one's end. On Windows a 1.0
-/// writer grows the file by whole OS pages as it takes pages from the end
-/// of the map (`VirtualAlloc(MEM_COMMIT)`), so with pages smaller than the
-/// OS's a source can end in zeros past its last page, which no dump holds.
+/// both go, and only zeros past the end of the shorter one.
+///
+/// On Windows a 1.0 writer grows the file by whole OS pages as it takes
+/// pages from the end of the map (`VirtualAlloc(MEM_COMMIT)`). With pages
+/// smaller than those of the OS, a source can therefore end in zeros past
+/// its last page, which no dump holds.
 fn same_pages(a: &[u8], b: &[u8]) -> bool {
     let n = a.len().min(b.len());
     a[..n] == b[..n] && a[n..].iter().chain(&b[n..]).all(|&x| x == 0)
@@ -107,8 +110,8 @@ fn same_files(a: &TestEnv, b: &TestEnv) -> bool {
     )
 }
 
-/// rlmdb's `mdb_dump -i txnid env`, which must write what
-/// `Environment::incr_dump` writes; returns it.
+/// rlmdb's `mdb_dump -i txnid env`. It must write what
+/// `Environment::incr_dump` writes. Returns the dump.
 fn dump_rust(env: &Path, txnid: u64) -> Vec<u8> {
     let t = txnid.to_string();
     let r = ok(rust("mdb_dump", &["-i", &t, s(env)], b""), "mdb_dump -i");
@@ -126,9 +129,10 @@ fn dump_rust(env: &Path, txnid: u64) -> Vec<u8> {
     r
 }
 
-/// `mdb_dump10 -i txnid env` and rlmdb's `mdb_dump -i` and
-/// `Environment::incr_dump` must write the same bytes (environments where
-/// no stale page is involved, row 72); returns them.
+/// `mdb_dump10 -i txnid env`, rlmdb's `mdb_dump -i` and
+/// `Environment::incr_dump` must write the same bytes. This is for
+/// environments where no stale page is involved (row 72). Returns the
+/// bytes.
 fn dump_both(env: &Path, txnid: u64) -> Vec<u8> {
     let t = txnid.to_string();
     let c = ok(
@@ -143,8 +147,8 @@ fn dump_both(env: &Path, txnid: u64) -> Vec<u8> {
 }
 
 /// The data pages of a dump of `ps`-byte pages come in file order, each
-/// where the one before ends: the walk read no stale page as a header
-/// (row 72), so the dump restores what the source holds.
+/// where the one before ends. That shows that the walk read no stale page
+/// as a header (row 72), so the dump restores what the source holds.
 fn sane(dump: &[u8], ps: usize) -> bool {
     let (mut off, mut next) = (0, 2u64);
     while off < dump.len() {
@@ -185,16 +189,16 @@ fn page_size(env: &Path) -> usize {
     e.page_size()
 }
 
-/// A plain copy of `env` by C 1.0 (by rlmdb where C's fails on Windows)
-/// into the new directory `name` next to it.
+/// A plain copy of `env` into the new directory `name` next to it. C 1.0
+/// makes it, or rlmdb where C's fails on Windows.
 fn copy10(env: &TestEnv, name: &str) -> TestEnv {
     let dst = env.derived(name);
     std::fs::create_dir(dst.path()).unwrap();
     let args = [s(env.path()), s(dst.path())];
     let c = run(bins::mdb_copy10(), "mdb_copy", &args, b"");
     // On Windows C opens the copy target unbuffered, and writes of pages
-    // smaller than the disk's sectors fail (KNOWN_C_BUGS.md row 34):
-    // rlmdb's mdb_copy makes the base then.
+    // smaller than the sectors of the disk fail (KNOWN_C_BUGS.md row 34).
+    // The mdb_copy of rlmdb makes the base then.
     if cfg!(windows) && c.code != 0 && c.stderr.contains("copying failed, error 87 ") {
         eprintln!(
             "SKIPPED: C 1.0's mdb_copy cannot write {}-byte pages unbuffered \
@@ -210,7 +214,7 @@ fn copy10(env: &TestEnv, name: &str) -> TestEnv {
     dst
 }
 
-/// A copy of the copy `base`'s data file in the new directory `name`.
+/// A copy of the data file of the copy `base` in the new directory `name`.
 fn copy_of(base: &TestEnv, name: &str) -> TestEnv {
     let dst = base.derived(name);
     std::fs::create_dir(dst.path()).unwrap();
@@ -239,7 +243,8 @@ fn data_sets(big: &str) -> Vec<(&'static str, &'static str, &'static str, Vec<St
 
 /// One step of the history of [`history`]: the C 1.0 and the Rust peer in
 /// turns, `per_txn` records per transaction. Big values are only ever
-/// added (a freed overflow run makes the dump read stale pages, row 72).
+/// added, because a freed overflow run makes the dump read stale pages
+/// (row 72).
 fn history(env: &TestEnv, step: usize, big: &str, per_txn: &str) {
     let (c, r) = (Peer::C10, Peer::Rust);
     let txn = ["--per-txn", per_txn];
@@ -280,10 +285,11 @@ fn history(env: &TestEnv, step: usize, big: &str, per_txn: &str) {
     }
 }
 
-/// Loads `dumps` into `target`, each with `mdb_load -i` (C 1.0's or
-/// rlmdb's) from standard input, a pipe (C 1.0's takes the end of a pipe
-/// for the end of the input on Windows only with the oracle's patch 0003,
-/// `KNOWN_C_BUGS.md` row 66).
+/// Loads `dumps` into `target`, each with `mdb_load -i` from standard
+/// input, which is a pipe. The tool is that of C 1.0 or of rlmdb.
+///
+/// On Windows C 1.0's takes the end of a pipe for the end of the input
+/// only with the patch 0003 of the oracle (`KNOWN_C_BUGS.md` row 66).
 fn load_chain(c_loads: bool, target: &TestEnv, dumps: &[&[u8]]) {
     for d in dumps {
         let r = if c_loads {
@@ -302,7 +308,7 @@ fn load_chain(c_loads: bool, target: &TestEnv, dumps: &[&[u8]]) {
     }
 }
 
-/// `target` is the source byte for byte; C 1.0 audits it and reads the
+/// `target` is the source byte for byte. C 1.0 audits it and reads the
 /// data sets in it.
 fn assert_restored(target: &TestEnv, src: &TestEnv, big: &str, what: &str) {
     let (a, b) = (
@@ -332,9 +338,9 @@ fn chain(ps: Option<u32>) {
     peer(Peer::C10, "create", &env, &["67108864", "8"]);
     let psize = page_size(env.path());
     let big = (2 * psize + 100).to_string();
-    // Few records per transaction on small pages: a transaction that frees
-    // many pages stores its free-list record on overflow pages, and once
-    // that is freed the walk reads its stale pages (row 72).
+    // Few records per transaction on small pages. A transaction that frees
+    // many pages stores its free-list record on overflow pages. Once that
+    // record is freed, the walk reads its stale pages (row 72).
     let per_txn = if psize < 1024 { "2" } else { "10" };
     let what = format!("page size {psize}");
 
@@ -348,8 +354,8 @@ fn chain(ps: Option<u32>) {
     let t2 = last_txnid(env.path());
     let inc2 = dump_both(env.path(), t1);
     assert!(sane(&inc1, psize) && sane(&inc2, psize), "{what}: row 72");
-    // More txnids: the first commit's, one before the last, the last and
-    // beyond (nothing), and SIZE_MAX.
+    // More txnids: that of the first commit, one before the last, the
+    // last, beyond the last (which gives nothing), and SIZE_MAX.
     for t in [1, t0 + 1, t2 - 1] {
         dump_both(env.path(), t);
     }
@@ -357,8 +363,8 @@ fn chain(ps: Option<u32>) {
         assert!(dump_both(env.path(), t).is_empty(), "{what}: since {t}");
     }
 
-    // C's chain loaded by rlmdb, and rlmdb's by C (the dumps are the same
-    // bytes).
+    // C's chain loaded by rlmdb, and the chain of rlmdb loaded by C. The
+    // dumps are the same bytes.
     for c_loads in [false, true] {
         let target = copy_of(&base, if c_loads { "c-loads" } else { "r-loads" });
         load_chain(c_loads, &target, &[&inc1, &inc2]);
@@ -386,16 +392,21 @@ fn chain_at_64k_pages() {
     chain(Some(65536));
 }
 
-/// Row 72: C 1.0's tools build the environment (4 KiB pages, a 25-page
-/// value in a named database, dropped, then four small commits that reuse
-/// the run's first pages). C's dump takes the rest of the old value for
-/// headers: records of page 0x6161616161616161 with 'a's, which rlmdb's
-/// load refuses (`MDB_CORRUPTED`) as C's fails at them (`EFBIG` where the
-/// file system refuses such an offset); with 'e's, whose bytes set
-/// `P_OVERFLOW`, a "run" past the file and `EFAULT` (`ERROR_NOACCESS` on
-/// Windows). rlmdb's dump holds
-/// the reused pages and nothing of the old value, and C 1.0's
-/// `mdb_load -i` makes the copy the source with it.
+/// Row 72: a freed overflow run that is partly reused.
+///
+/// The tools of C 1.0 build the environment: 4 KiB pages, a 25-page value
+/// in a named database, which is dropped, then four small commits that
+/// reuse the first pages of the run. The dump of C takes the rest of the
+/// old value for headers:
+///
+/// * With 'a's it writes records of page 0x6161616161616161. The load of
+///   rlmdb refuses them (`MDB_CORRUPTED`), as the load of C fails at them
+///   (`EFBIG` where the file system refuses such an offset).
+/// * With 'e's, whose bytes set `P_OVERFLOW`, it takes them for a "run"
+///   past the file and fails with `EFAULT` (`ERROR_NOACCESS` on Windows).
+///
+/// The dump of rlmdb holds the reused pages and nothing of the old value.
+/// C 1.0's `mdb_load -i` makes the copy the source with it.
 #[test]
 fn c10_restores_the_source_from_rlmdbs_dump_of_a_freed_run() {
     for byte in *b"ae" {
@@ -459,8 +470,8 @@ fn c10_restores_the_source_from_rlmdbs_dump_of_a_freed_run() {
             );
         } else {
             assert_eq!(c.code, 1);
-            // The write from the map past its end: EFAULT, on Windows
-            // ERROR_NOACCESS.
+            // The write from the map past its end fails with EFAULT, or
+            // with ERROR_NOACCESS on Windows.
             let error = if cfg!(windows) { 998 } else { 14 };
             assert!(
                 c.stderr
@@ -469,10 +480,10 @@ fn c10_restores_the_source_from_rlmdbs_dump_of_a_freed_run() {
                 c.stderr
             );
             // Before the stale "run" C wrote what rlmdb writes. A `write`
-            // copies the run's bytes up to the end of the map first;
-            // Windows's `WriteFile` fails without writing any, and so does
-            // `write` under QEMU user emulation, which checks the whole
-            // buffer first (`$INTEROP_NO_PARTIAL_WRITE`).
+            // copies the bytes of the run up to the end of the map first.
+            // The `WriteFile` of Windows fails without writing any. So
+            // does `write` under QEMU user emulation, which checks the
+            // whole buffer first (`$INTEROP_NO_PARTIAL_WRITE`).
             let all_or_nothing =
                 cfg!(windows) || std::env::var_os("INTEROP_NO_PARTIAL_WRITE").is_some();
             let stale = 0x6565_6565_6565_6565u64.to_ne_bytes();
@@ -513,13 +524,15 @@ fn free_pages(env: &Path) -> std::collections::BTreeSet<u64> {
     free
 }
 
-/// Row 72's other half: a free page whose stale overflow header, older
-/// than the copy, covers a live run written after it (a freed run's head
-/// left over while the run's pages were reused; written into the file
-/// here). C's walk steps over the live run, so C's own chain restores a
-/// file without it; rlmdb's walk goes on page by page, and C 1.0's
-/// `mdb_load -i` of rlmdb's dump restores the source (but for the stale
-/// page, which is free and no record), which C 1.0 audits and verifies.
+/// The other half of row 72: a free page whose stale overflow header,
+/// older than the copy, covers a live run written after it.
+///
+/// Such a page is the head of a freed run that was left over while the
+/// pages of the run were reused. The test writes it into the file. C's
+/// walk steps over the live run, so C's own chain restores a file without
+/// it. The walk of rlmdb goes on page by page. C 1.0's `mdb_load -i` of
+/// the dump of rlmdb restores the source, which C 1.0 audits and verifies.
+/// Only the stale page differs: it is free and no record holds it.
 #[test]
 fn c10_restores_a_live_run_c10s_dump_steps_over() {
     let env = TestEnv::new()
@@ -638,11 +651,13 @@ fn ready_txnid(line: &str) -> u64 {
         .unwrap_or_else(|| panic!("no txnid in {line:?}"))
 }
 
-/// Row 65: a reader of another process (C 1.0) pinning a snapshot makes
-/// rlmdb's load fail with `EBUSY`, changing nothing; a process that only
-/// has the environment open does not. That process's next read
-/// transaction reads the loaded snapshot: rlmdb published it in the lock
-/// file, which that process keeps from being set up anew.
+/// Row 65: a reader of another process (C 1.0) that pins a snapshot makes
+/// the load of rlmdb fail with `EBUSY`, and the load changes nothing. A
+/// process that only has the environment open does not.
+///
+/// The next read transaction of that process reads the loaded snapshot.
+/// rlmdb published it in the lock file, and that process keeps the lock
+/// file from being set up anew.
 #[test]
 fn a_c10_reader_keeps_the_load_out_and_then_sees_its_result() {
     let (src, base, dump, t1) = source_copy_and_dump();
@@ -715,11 +730,11 @@ fn the_load_waits_for_a_c10_writer() {
     assert!(same_files(&target, &src));
 }
 
-/// Row 65 with `MDB_PREVSNAPSHOT`: rlmdb opens the copy with the flag,
-/// which holds the lock file exclusively (no other process can open the
-/// environment), and loads the dump, which ends the flag as a commit does:
-/// a C 1.0 reader can then open the environment while rlmdb's handle is
-/// still open, and reads the loaded snapshot.
+/// Row 65 with `MDB_PREVSNAPSHOT`. rlmdb opens the copy with the flag,
+/// which holds the lock file exclusively: no other process can open the
+/// environment. It loads the dump, which ends the flag as a commit does.
+/// A C 1.0 reader can then open the environment while the handle of rlmdb
+/// is still open, and reads the loaded snapshot.
 #[test]
 fn a_load_ends_prev_snapshot_for_other_processes() {
     let (src, base, dump, t1) = source_copy_and_dump();

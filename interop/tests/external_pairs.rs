@@ -1,11 +1,16 @@
 //! Every interop scenario on LMDB 0.9 environments with an external peer
-//! ([`interop::Peer::External`]) in a pair: it writes and C reads, C writes
-//! and it reads, it and Rust both ways, and it on both sides. C (`cpeer`)
-//! verifies and audits as the reference, as in every 0.9 pair.
+//! ([`interop::Peer::External`]) in a pair:
 //!
-//! Skipped (`[interop] SKIPPED`) unless `INTEROP_PEER` names the peer's
-//! executable (README.md, "External peers"). Test names are
-//! `<pair>::<scenario>`, e.g.
+//! * it writes and C reads,
+//! * C writes and it reads,
+//! * it and Rust, both ways,
+//! * it on both sides.
+//!
+//! C (`cpeer`) verifies and audits as the reference, as in every 0.9 pair.
+//!
+//! The tests are skipped (`[interop] SKIPPED`) unless `INTEROP_PEER` names
+//! the executable of the peer (README.md, "External peers"). Test names
+//! are `<pair>::<scenario>`, e.g.
 //! `external_writes_c_reads::concurrent_writers_readers`.
 
 mod external_writes_c_reads {

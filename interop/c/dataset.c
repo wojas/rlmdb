@@ -1,9 +1,9 @@
 /* dataset.c - the deterministic data set shared by fill, verify and delete.
  *
- * Everything here is a pure function of (seed, i, d) so that any peer, in
+ * Everything here is a pure function of (seed, i, d), so that any peer, in
  * any process, can regenerate the exact bytes another peer wrote. The
- * definitions are documented in README.md ("Deterministic data set"); keep
- * the two in sync, the Rust peer implements the README.
+ * definitions are documented in README.md ("Deterministic data set"). Keep
+ * the two in sync: the Rust peer implements the README.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -72,7 +72,7 @@ ds_finish(struct dataset *ds)
 	return NULL;
 }
 
-/* Per-key hash; the bijection makes keys unique for i < 2^32. */
+/* Per-key hash. The bijection makes keys unique for i < 2^32. */
 static uint32_t
 key_hash(const struct dataset *ds, uint32_t i)
 {
@@ -100,8 +100,8 @@ ds_ndups(const struct dataset *ds, uint32_t i)
 	return 1 + fmix32(i ^ (ds->seed * 0x85ebca6bu)) % ds->dups;
 }
 
-/* Distinct for distinct d (XOR with d is a bijection), so the values of one
- * key never collide; it is also the sort prefix of the value. */
+/* Distinct for distinct d, because XOR with d is a bijection. So the values
+ * of one key never collide. It is also the sort prefix of the value. */
 static uint32_t
 value_tag(const struct dataset *ds, uint32_t i, uint32_t d)
 {
@@ -139,8 +139,8 @@ ds_value(const struct dataset *ds, uint32_t i, uint32_t d,
 		}
 		return;
 	}
-	/* DUPFIXED values under 4 bytes: the low bytes of the tag, big-endian
-	 * (distinct, as d only changes them: --dups is limited to fit). */
+	/* DUPFIXED values under 4 bytes: the low bytes of the tag, big-endian.
+	 * They are distinct, as d only changes them: --dups is limited to fit. */
 	if ((ds->dbflags & MDB_DUPFIXED) && len < 4) {
 		for (off = 0; off < len; off++)
 			buf[off] = (unsigned char)(tag >> (8 * (len - 1 - off)));
@@ -207,7 +207,7 @@ cmp_memnr(const MDB_val *a, const MDB_val *b)
 }
 
 /* mdb_cmp_int / mdb_cmp_cint / mdb_cmp_long: native unsigned integers of
- * 4 or 8 bytes (both sides have the same size in our data sets). */
+ * 4 or 8 bytes. Both sides have the same size in our data sets. */
 static int
 cmp_uint(const MDB_val *a, const MDB_val *b)
 {
@@ -240,7 +240,7 @@ ds_dup_cmp(unsigned int f)
 
 /* ---- The expected model ------------------------------------------------- */
 
-/* qsort() has no context argument; the model is built single-threaded. */
+/* qsort() has no context argument. The model is built single-threaded. */
 static MDB_cmp_func *sort_cmp;
 
 static int

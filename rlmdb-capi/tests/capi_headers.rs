@@ -1,12 +1,20 @@
-//! The headers: `include/lmdb.h` (LMDB 1.0's) and `include/rlmdb.h`
-//! after it, `rlmdb.h` alone, and `rlmdb.h` after LMDB 0.9's `lmdb.h`
-//! (`tests/lmdb-c/0.9`, first on the include path), as a program written
-//! for LMDB 0.9 that uses rlmdb's functions is built: `tests/c/capi_headers.c`,
-//! compiled with warnings as errors as C and as C++ each way, and linked
-//! against `librlmdb`. `rlmdb.h` needs nothing either `lmdb.h` lacks and
-//! defines nothing either defines; with `include` alone, a program has
-//! LMDB 1.0's types, constants and the 13 functions 1.0 adds. No C
-//! oracle: C LMDB has no `rlmdb.h`.
+//! The headers. `tests/c/capi_headers.c` is built in three ways:
+//!
+//! * with `include/lmdb.h`, which is that of LMDB 1.0, and
+//!   `include/rlmdb.h` after it,
+//! * with `rlmdb.h` alone,
+//! * with `rlmdb.h` after the `lmdb.h` of LMDB 0.9 (`tests/lmdb-c/0.9`,
+//!   first on the include path). That is how a program written for LMDB
+//!   0.9 that uses the functions of rlmdb is built.
+//!
+//! Each way it is compiled with warnings as errors, as C and as C++, and
+//! linked against `librlmdb`.
+//!
+//! `rlmdb.h` needs nothing that either `lmdb.h` lacks and defines nothing
+//! that either defines. With `include` alone, a program has the types and
+//! constants of LMDB 1.0 and the 13 functions that 1.0 adds.
+//!
+//! There is no C oracle, because C LMDB has no `rlmdb.h`.
 
 mod common;
 

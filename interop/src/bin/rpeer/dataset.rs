@@ -2,13 +2,13 @@
 //! (a port of `c/dataset.c`).
 //!
 //! Everything here is a pure function of `(seed, i, d)`, so any peer in any
-//! process can regenerate the exact bytes another peer wrote. The
-//! definitions are in README.md ("Deterministic data set") and must stay
-//! byte-for-byte equal to the C peer's; the `gen_vectors` scenario and
-//! `tests/rpeer.rs` compare both.
+//! process can regenerate the exact bytes that another peer wrote. The
+//! definitions are in README.md ("Deterministic data set"). They must stay
+//! byte-for-byte equal to those of the C peer. The `gen_vectors` scenario
+//! and `tests/rpeer.rs` compare both.
 //!
 //! All arithmetic is on `u32`/`u64` with wrap-around, as in C. The
-//! comparators at the end sort the *expected* model; they are written out
+//! comparators at the end sort the *expected* model. They are written out
 //! here instead of using `rlmdb::cmp`, so that the model does not depend on
 //! the code under test.
 
@@ -38,9 +38,9 @@ pub fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Fills `buf` with SplitMix64 words from `state`, each written
-/// little-endian, the last one truncated (the filler of `ds_value`,
-/// `wl_value` and nested-test's big value).
+/// Fills `buf` with SplitMix64 words from `state`. Each word is written
+/// little-endian, and the last one is truncated. This is the filler of
+/// `ds_value`, `wl_value` and the big value of nested-test.
 pub fn splitmix_fill(state: &mut u64, buf: &mut [u8]) {
     for chunk in buf.chunks_mut(8) {
         let word = splitmix64(state).to_le_bytes();
@@ -59,19 +59,21 @@ pub struct DataSet {
     pub seed: u32,
     /// `MDB_DUPSORT`, `MDB_INTEGERKEY`, ... (C bit values).
     pub flags: u32,
-    /// Value size (max size for DUPSORT); 0 until [`DataSet::finish`].
+    /// Value size, or the maximum size for DUPSORT. It is 0 until
+    /// [`DataSet::finish`].
     pub valsize: u32,
     /// If > 0: items with `i % 3 == 0` get values of this size.
     pub big: u32,
-    /// Max number of values per key (DUPSORT); 0 until [`DataSet::finish`].
+    /// Maximum number of values per key, for DUPSORT. It is 0 until
+    /// [`DataSet::finish`].
     pub dups: u32,
     /// 0, or the `--every N` of a prior `delete`.
     pub deleted_every: u32,
 }
 
 impl DataSet {
-    /// `ds_finish`: fill in the defaults that depend on the flags and reject
-    /// impossible combinations (the message is a usage error).
+    /// `ds_finish`: fills in the defaults that depend on the flags and
+    /// rejects impossible combinations. The message is a usage error.
     pub fn finish(&mut self) -> Result<(), &'static str> {
         let mut f = self.flags;
         if f & MDB_INTEGERDUP != 0 {
@@ -129,14 +131,14 @@ impl DataSet {
         self.db.as_deref().unwrap_or("-")
     }
 
-    /// Per-key hash; the bijection makes keys unique for `i < 2^32`.
+    /// Per-key hash. The bijection makes keys unique for `i < 2^32`.
     fn key_hash(&self, i: u32) -> u32 {
         fmix32(i.wrapping_add(self.seed.wrapping_mul(0x9e37_79b9)))
     }
 
-    /// `ds_key`: `"%08x.%u"` (10 to 19 bytes, sorts by the hash), or with
-    /// `--intkey` a native-endian `u64` with the hash in the high half and
-    /// `i` in the low half.
+    /// `ds_key`: `"%08x.%u"`, which has 10 to 19 bytes and sorts by the
+    /// hash. With `--intkey` it is a native-endian `u64` with the hash in
+    /// the high half and `i` in the low half.
     pub fn key(&self, i: u32) -> Vec<u8> {
         if self.flags & MDB_INTEGERKEY != 0 {
             let k = (u64::from(self.key_hash(i)) << 32) | u64::from(i);
@@ -153,8 +155,9 @@ impl DataSet {
         1 + fmix32(i ^ self.seed.wrapping_mul(0x85eb_ca6b)) % self.dups
     }
 
-    /// `value_tag`: distinct for distinct `d` (XOR with `d` is a bijection),
-    /// so the values of one key never collide; also the value's sort prefix.
+    /// `value_tag`: distinct for distinct `d`, because XOR with `d` is a
+    /// bijection. So the values of one key never collide. It is also the
+    /// sort prefix of the value.
     fn value_tag(&self, i: u32, d: u32) -> u32 {
         fmix32(i.wrapping_mul(0x9e37_79b9).wrapping_add(self.seed)) ^ d
     }
@@ -176,12 +179,14 @@ impl DataSet {
 
     /// `ds_value`: value `d` of key `i` (`vlen(i, d)` bytes).
     ///
-    /// `--intdup`: a native `u64` `tag << 32 | d`, or the native `u32` tag.
-    /// `MDB_DUPFIXED` values under 4 bytes: the low bytes of the tag,
-    /// big-endian (distinct: `d` only changes those, and `--dups` is
-    /// limited to fit). Otherwise the tag as 4 big-endian bytes (truncated
-    /// if shorter), then SplitMix64 words from
-    /// `seed * 0x9e3779b97f4a7c15 ^ i << 16 ^ d`.
+    /// * `--intdup`: a native `u64` `tag << 32 | d`, or the native `u32`
+    ///   tag.
+    /// * `MDB_DUPFIXED` values under 4 bytes: the low bytes of the tag,
+    ///   big-endian. They are distinct: `d` only changes those bytes, and
+    ///   `--dups` is limited to fit.
+    /// * Otherwise: the tag as 4 big-endian bytes, truncated if the value
+    ///   is shorter, then SplitMix64 words from
+    ///   `seed * 0x9e3779b97f4a7c15 ^ i << 16 ^ d`.
     pub fn value(&self, i: u32, d: u32) -> Vec<u8> {
         let len = self.vlen(i, d);
         let tag = self.value_tag(i, d);
@@ -230,7 +235,7 @@ pub fn delete_dup(ds: &DataSet, every: u32, i: u32, d: u32) -> bool {
 /// A comparison function over keys or values.
 pub type CmpFn = fn(&[u8], &[u8]) -> Ordering;
 
-/// `mdb_cmp_memn`: bytes, then shorter first (slice order is exactly that).
+/// `mdb_cmp_memn`: bytes, then shorter first. Slice order is exactly that.
 fn cmp_memn(a: &[u8], b: &[u8]) -> Ordering {
     a.cmp(b)
 }
@@ -243,7 +248,7 @@ fn cmp_memnr(a: &[u8], b: &[u8]) -> Ordering {
 }
 
 /// `mdb_cmp_int`/`mdb_cmp_cint`/`mdb_cmp_long`: native unsigned integers of
-/// 4 or 8 bytes (both sides have the same size in our data sets).
+/// 4 or 8 bytes. Both sides have the same size in our data sets.
 fn cmp_uint(a: &[u8], b: &[u8]) -> Ordering {
     fn num(v: &[u8]) -> u64 {
         match v.len() {

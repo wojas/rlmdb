@@ -154,10 +154,10 @@ fn errors_and_usage() {
     }
 }
 
-/// A reader that closes the pipe early: C gets `SIGPIPE`, stops after the
-/// current record and reports "Interrupted system call"; Rust sees `EPIPE`
+/// A reader that closes the pipe early. C gets `SIGPIPE`, stops after the
+/// current record and reports "Interrupted system call". Rust sees `EPIPE`
 /// and does the same. Windows has no `SIGPIPE`: C writes on, its writes
-/// failing, and exits 0 without a word; so does Rust.
+/// fail, and it exits 0 without a word. So does Rust.
 #[test]
 fn closed_pipe() {
     let dir = tempdir();
@@ -175,9 +175,9 @@ fn closed_pipe() {
         stdout.read_exact(&mut first).unwrap();
         drop(stdout);
         let out = child.wait_with_output().unwrap();
-        // On illumos and Solaris C's `signal` handler lasts for one signal,
-        // so C dies of the next SIGPIPE (13); the Rust tool exits with 1
-        // (KNOWN_C_BUGS.md row 77).
+        // On illumos and Solaris the `signal` handler of C lasts for one
+        // signal, so C dies of the next SIGPIPE (13). The Rust tool exits
+        // with 1 (KNOWN_C_BUGS.md row 77).
         #[cfg(any(target_os = "illumos", target_os = "solaris"))]
         let code = if imp == Impl::C {
             use std::os::unix::process::ExitStatusExt;
@@ -200,7 +200,7 @@ fn closed_pipe() {
     assert!(msg.ends_with(": Interrupted system call\n"), "{msg}");
 }
 
-/// Write errors (here: a full device) are reported; C ignores them and
+/// Write errors, here a full device, are reported. C ignores them and
 /// exits with 0 (see README.md).
 #[cfg(target_os = "linux")]
 #[test]
@@ -245,8 +245,8 @@ fn write_errors() {
 }
 
 /// A data file whose main or free DB (`free`) is a damaged tree of 20
-/// branch levels over one leaf, every branch page naming the page below
-/// four times: 24 pages that a walk crosses 4^20 times.
+/// branch levels over one leaf. Every branch page names the page below
+/// four times. These are 24 pages that a walk crosses 4^20 times.
 fn shared_children_file(layout: &'static rlmdb::format::Layout, free: bool) -> Vec<u8> {
     use rlmdb::format::page::{NodeData, P_BRANCH, P_LEAF};
     use rlmdb::format::{Db, Meta, PageMut};
@@ -322,8 +322,8 @@ fn shared_children_file(layout: &'static rlmdb::format::Layout, free: bool) -> V
     file
 }
 
-/// Runs the Rust `tool` on `env`, killing it and failing if it takes more
-/// than a minute.
+/// Runs the Rust `tool` on `env`. It kills the tool and fails if it takes
+/// more than a minute.
 fn run_bounded(tool: &str, argv: &[&str], env: &Path) -> Run {
     let mut child = command_as(&bin(Impl::Rust, tool), tool)
         .args(argv)
@@ -361,13 +361,14 @@ fn run_bounded(tool: &str, argv: &[&str], env: &Path) -> Run {
     }
 }
 
-/// Trees whose branch pages share their children: C's `mdb_dump` prints
-/// the main DB's record 4^20 times and `mdb_stat -f` reads the free DB's
-/// as often, hours for a 24-page file. The library stops a walk that steps
-/// onto more leaves than the file has pages (`KNOWN_C_BUGS.md` row 50), so
-/// `mdb_dump` fails with `MDB_CORRUPTED` after a few copies of the record
-/// and `mdb_stat -f`, which ends its walk at an error as C does, reports
-/// what it read.
+/// Trees whose branch pages share their children.
+///
+/// C's `mdb_dump` prints the record of the main DB 4^20 times, and
+/// `mdb_stat -f` reads that of the free DB as often. That takes hours for
+/// a 24-page file. The library stops a walk that steps onto more leaves
+/// than the file has pages (`KNOWN_C_BUGS.md` row 50). So `mdb_dump` fails
+/// with `MDB_CORRUPTED` after a few copies of the record. `mdb_stat -f`,
+/// which ends its walk at an error as C does, reports what it read.
 #[test]
 fn walks_over_shared_children_stop() {
     use rlmdb::format::layout::{V09, V10};
@@ -383,8 +384,8 @@ fn walks_over_shared_children_stop() {
         let r = run_bounded("mdb_dump", &[], &main);
         assert_eq!(r.code, 1, "{what}: {r:?}");
         assert!(r.stderr_str().contains("MDB_CORRUPTED"), "{what}: {r:?}");
-        // One copy per leaf step; the walk stops at the file's page count
-        // (24 pages).
+        // One copy per leaf step. The walk stops at the page count of the
+        // file, 24 pages.
         let copies = r.stdout_text().matches("\n 6b6579\n").count();
         assert!((2..=25).contains(&copies), "{what}: {copies} copies");
         let r = run_bounded("mdb_stat", &["-f"], &free);

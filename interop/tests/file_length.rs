@@ -1,10 +1,16 @@
-//! The length of an LMDB 0.9 data file on Windows, which a writable
-//! environment makes as long as its map (`mdb_env_map`'s `SetEndOfFile`).
-//! A writable opener with a smaller map than the file: C 0.9 cuts the file
-//! to its map size, or fails to open while another process maps more;
-//! rlmdb (the Rust peer, and the C peer on rlmdb) leaves the file as it is
-//! (`KNOWN_C_BUGS.md` row 57). Elsewhere a map may reach past the end of the
-//! file, and no opener changes its length.
+//! The length of an LMDB 0.9 data file on Windows. A writable environment
+//! makes the file as long as its map there (the `SetEndOfFile` of
+//! `mdb_env_map`).
+//!
+//! The tests open the file writable with a smaller map than the file:
+//!
+//! * C 0.9 cuts the file to its map size, or fails to open while another
+//!   process maps more.
+//! * rlmdb, in the Rust peer and in the C peer on rlmdb, leaves the file
+//!   as it is (`KNOWN_C_BUGS.md` row 57).
+//!
+//! Elsewhere a map may reach past the end of the file, and no opener
+//! changes its length.
 #![cfg(windows)]
 
 use interop::scenarios::{self, DataSet};
@@ -30,7 +36,7 @@ fn file_len(env: &TestEnv) -> interop::Result<u64> {
     Ok(std::fs::metadata(env.data_file())?.len())
 }
 
-/// A write by `peer` with a 32 MiB map (one item in another DB).
+/// A write by `peer` with a 32 MiB map: one item in another DB.
 fn small_write(peer: Peer, env: &TestEnv) -> interop::Result<interop::Output> {
     peer.on("fill", env)
         .args(["e", "1", "99", "--mapsize", SMALL])
@@ -44,7 +50,7 @@ fn smaller_map_and_no_other_view() -> interop::Result<()> {
         let (env, ds) = big_env()?;
         assert_eq!(file_len(&env)?, BIG);
         small_write(peer, &env)?.ok()?;
-        // C cuts the file to its map; nothing was committed past it here.
+        // C cuts the file to its map. Nothing was committed past it here.
         let want = if peer == Peer::C { 32 << 20 } else { BIG };
         assert_eq!(file_len(&env)?, want, "{peer}");
         ds.verify(Peer::C, &env)?;

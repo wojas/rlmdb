@@ -1,10 +1,13 @@
-//! Link options of the LMDB 1.0 stub (`liblmdb10.so`, installed under its
-//! SONAME): SONAME `liblmdb.so` (upstream's Makefile sets none, and no
-//! distribution ships C LMDB 1.0 yet), or the value of
-//! `RLMDB_LMDB10_SONAME` at build time, for a system whose C LMDB 1.0
-//! has another one (`liblmdb.so.1`, say); install name
-//! `@rpath/liblmdb.dylib` (the variable is for ELF systems only);
-//! `-z nodelete` (see `../link.rs`).
+//! Link options of the LMDB 1.0 stub, which is built as `liblmdb10.so` and
+//! installed under its SONAME. See `../link.rs`.
+//!
+//! * SONAME: `liblmdb.so`, or the value of `RLMDB_LMDB10_SONAME` at build
+//!   time. Upstream's Makefile sets no SONAME, and at the time of writing
+//!   no distribution ships C LMDB 1.0. The variable is for a system whose
+//!   C LMDB 1.0 has another SONAME, for example `liblmdb.so.1`.
+//! * Install name: `@rpath/liblmdb.dylib`. The variable is for ELF
+//!   systems only.
+//! * `-z nodelete`.
 
 include!("../link.rs");
 

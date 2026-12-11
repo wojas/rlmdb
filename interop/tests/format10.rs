@@ -1,21 +1,22 @@
 //! The LMDB 1.0 format across processes: rlmdb and the C 1.0 oracle
 //! (`mdb_load10`, `mdb_dump10`, `mdb_stat10`, `mdb_copy10`, `mtest*10`,
-//! `writeops10`, `cpeer10`) reading and writing each other's files.
+//! `writeops10`, `cpeer10`) read and write each other's files.
 //!
-//! * read side: environments C 1.0 writes at 512 B … 64 KiB pages read by
-//!   rlmdb (cursor walks both ways, point lookups, statistics), compared
-//!   with `mdb_dump10` and `mdb_stat10`;
+//! * The read side. rlmdb reads environments that C 1.0 writes at 512 B …
+//!   64 KiB pages: cursor walks both ways, point lookups, statistics. The
+//!   results are compared with `mdb_dump10` and `mdb_stat10`.
 //! * `mdb_load10` of a dump against rlmdb loading the same records the way
-//!   `mdb_load` does: the same file, page for page;
-//! * `mdb_copy10` and `mdb_copy10 -c` against rlmdb's plain and compacting
-//!   copies: byte for byte the same file;
-//! * C 1.0 and rlmdb taking turns on one environment (each writes with the
-//!   other's pages under it, then the C page audit and the contents).
+//!   `mdb_load` does. The result is the same file, page for page.
+//! * `mdb_copy10` and `mdb_copy10 -c` against the plain and compacting
+//!   copies of rlmdb. The result is byte for byte the same file.
+//! * C 1.0 and rlmdb taking turns on one environment. Each writes with the
+//!   pages of the other under it. Then come the C page audit and a check
+//!   of the contents.
 //!
-//! The scenarios at the end have both sides open at once: rlmdb writes
-//! 1.0's version 2 lock file (`interop/tests/lockfile10.rs` checks its
-//! layout), so a C 1.0 reader pins pages against an rlmdb writer and the
-//! reverse, and both see each other's reader slots.
+//! The scenarios at the end have both sides open at once. rlmdb writes the
+//! version 2 lock file of 1.0, whose layout `interop/tests/lockfile10.rs`
+//! checks. So a C 1.0 reader pins pages against an rlmdb writer and the
+//! reverse, and both see the reader slots of each other.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -26,9 +27,9 @@ use interop::bins;
 use interop::tools::parse_dump;
 use rlmdb::{DatabaseFlags, Environment, EnvironmentFlags, Format, RwTxn, Transaction, WriteFlags};
 
-/// A new temporary directory: under `$RLMDB_TEST_SCRATCH` if set (CI
-/// points it at a file system in memory), else in the system's temporary
-/// directory. Copies go to [`disk_tmp`].
+/// A new temporary directory. It is under `$RLMDB_TEST_SCRATCH` if set,
+/// which CI points at a file system in memory, else in the temporary
+/// directory of the system. Copies go to [`disk_tmp`].
 fn tmp() -> tempfile::TempDir {
     let mut b = tempfile::Builder::new();
     b.prefix("interop-v10-");
@@ -42,10 +43,11 @@ fn tmp() -> tempfile::TempDir {
 }
 
 /// A new temporary directory under `target/tmp`, on the disk, whatever
-/// `$RLMDB_TEST_SCRATCH` says, for the targets of copies: C and rlmdb
-/// write them with `O_DIRECT` on Linux, which a disk file system honours
-/// (writes aligned to its logical block size) and tmpfs ignores
-/// (`interop::TestEnv::derived_on_disk`).
+/// `$RLMDB_TEST_SCRATCH` says. It is for the targets of copies.
+///
+/// C and rlmdb write them with `O_DIRECT` on Linux. A disk file system
+/// honours that, with writes aligned to its logical block size, and tmpfs
+/// ignores it (`interop::TestEnv::derived_on_disk`).
 fn disk_tmp() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("interop-v10-")
@@ -53,13 +55,13 @@ fn disk_tmp() -> tempfile::TempDir {
         .unwrap()
 }
 
-/// `cmd`'s output ([`Command::output`]); a program that hangs is killed
-/// and fails the test with its command line.
+/// The output of `cmd` ([`Command::output`]). A program that hangs is
+/// killed and fails the test with its command line.
 fn output(cmd: Command) -> std::process::Output {
     interop::command_output(cmd).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Runs a C program (with `stdin` as input), requires success, returns
+/// Runs a C program with `stdin` as input, requires success and returns
 /// stdout.
 fn run(prog: &Path, args: &[&str], dir: Option<&Path>, stdin: Option<&str>) -> String {
     let mut cmd = Command::new(prog);
@@ -111,10 +113,14 @@ struct Db {
     records: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
-/// A deterministic data set for page size `ps`: a main DB with small and
-/// overflow values and odd key sizes, a DUPSORT DB whose keys hold a few
-/// (sub-page) or many (sub-DB) duplicates, and a DUPFIXED DB. Keys stay
-/// within the key size limit of `ps`.
+/// A deterministic data set for page size `ps`:
+///
+/// * a main DB with small and overflow values and odd key sizes,
+/// * a DUPSORT DB whose keys hold a few duplicates (a sub-page) or many
+///   (a sub-DB),
+/// * a DUPFIXED DB.
+///
+/// Keys stay within the key size limit of `ps`.
 fn data_set(ps: usize, seed: u64) -> Vec<Db> {
     let mut st = seed;
     let mut rnd = |n: u64| {
@@ -174,8 +180,8 @@ fn data_set(ps: usize, seed: u64) -> Vec<Db> {
     ]
 }
 
-/// `mdb_load` input for `dbs` with `db_pagesize=ps` (which makes
-/// `mdb_load10` call `mdb_env_set_pagesize`).
+/// `mdb_load` input for `dbs` with `db_pagesize=ps`. That line makes
+/// `mdb_load10` call `mdb_env_set_pagesize`.
 fn dump_text(dbs: &[Db], ps: usize) -> String {
     let mut s = String::new();
     for db in dbs {
@@ -286,7 +292,7 @@ fn expected(db: &Db) -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 /// The `label: number` lines of section `Status of <name>` of `mdb_stat`
-/// output (1.0 also prints the page size there).
+/// output. 1.0 also prints the page size there.
 fn stat10_section(text: &str, name: &str) -> BTreeMap<String, u64> {
     let head = format!("Status of {name}");
     text.lines()
@@ -340,7 +346,7 @@ fn rlmdb_reads_c10_files_at_every_page_size() {
             Some(&dump_text(&dbs, ps)),
         );
         audit10(dir.path());
-        // NO_LOCK: a read-only look at the file; the C tools below open
+        // NO_LOCK: a read-only look at the file. The C tools below open
         // the environment while this handle exists.
         let env = Environment::builder()
             .max_dbs(4)
@@ -351,8 +357,8 @@ fn rlmdb_reads_c10_files_at_every_page_size() {
         for db in &dbs {
             let mut got = rust_records(&env, db.name);
             if db.name.is_none() {
-                // The main DB also holds the named DBs' records (keys with
-                // their NUL in 1.0).
+                // The main DB also holds the records of the named DBs. In
+                // 1.0 their keys have their NUL.
                 got.retain(|(k, _)| k.last() != Some(&0));
             }
             assert_eq!(got, expected(db), "page size {ps}, {:?}", db.name);
@@ -373,8 +379,8 @@ fn rlmdb_reads_c10_files_at_every_page_size() {
     }
 }
 
-/// C 1.0's own test programs write 1 KiB-page environments
-/// (`mdb_env_set_pagesize(env, 1024)` in `mtest.c`); rlmdb reads what
+/// The test programs of C 1.0 itself write 1 KiB-page environments
+/// (`mdb_env_set_pagesize(env, 1024)` in `mtest.c`). rlmdb reads what
 /// they leave like `mdb_dump10` does.
 #[test]
 fn rlmdb_reads_mtest10_environments() {
@@ -391,8 +397,8 @@ fn rlmdb_reads_mtest10_environments() {
             .open(&env_path)
             .unwrap();
         assert_eq!(env.format(), Format::V10, "{name}");
-        // The main DB (its raw records, named DBs' included), and every
-        // named DB if there are any (`-a` fails otherwise).
+        // The main DB with its raw records, those of named DBs included,
+        // and every named DB if there are any. `-a` fails otherwise.
         let text = run(bins::mdb_dump10(), &[path_str(&env_path)], None, None);
         let mut dumped = parse_dump(&text).unwrap();
         let mut all = Command::new(bins::mdb_dump10());
@@ -444,8 +450,8 @@ fn rlmdb_loads_what_mdb_load10_loads() {
     }
 }
 
-/// Runs `writeops10` (C 1.0) on `dir` with `script`, database `t` with
-/// `flags`, pages of `ps` bytes (for a new environment).
+/// Runs `writeops10` (C 1.0) on `dir` with `script`, on database `t` with
+/// `flags`. A new environment gets pages of `ps` bytes.
 fn writeops10(dir: &Path, flags: u32, ps: usize, script: &str) {
     let out = run(
         bins::writeops10(),
@@ -567,8 +573,8 @@ fn c10_and_rlmdb_take_turns() {
                 rust_turn(&env, round * 400, (round + 1) * 400, ps);
                 drop(env);
                 audit10(dir.path());
-                // C 1.0 writes on top: it must treat rlmdb's pages as clean
-                // pages of committed snapshots (mp_txnid).
+                // C 1.0 writes on top. It must treat the pages of rlmdb as
+                // clean pages of committed snapshots (mp_txnid).
                 writeops10(dir.path(), 0, ps, &script(11 + u64::from(round), ps / 4));
                 audit10(dir.path());
             }
@@ -585,10 +591,12 @@ fn c10_and_rlmdb_take_turns() {
     }
 }
 
-/// `hold-reader` of a peer on `env`, with `dataset` (`<db> <count>
-/// <seed>` of the peer's `fill`, verified in the snapshot when the reader
-/// is released: a failure is the process's exit status): the process and
-/// its snapshot's txnid.
+/// `hold-reader` of a peer on `env`, with `dataset`. Returns the process
+/// and the txnid of its snapshot.
+///
+/// `dataset` is the `<db> <count> <seed>` of the `fill` of the peer. It is
+/// verified in the snapshot when the reader is released. A failure is the
+/// exit status of the process.
 fn hold_reader(peer: &Path, env: &Path, dataset: &[&str]) -> (std::process::Child, u64) {
     let mut child = Command::new(peer)
         .args(["hold-reader", path_str(env), "60", "--until-stdin"])
@@ -609,16 +617,16 @@ fn hold_reader(peer: &Path, env: &Path, dataset: &[&str]) -> (std::process::Chil
     (child, txnid)
 }
 
-/// A C 1.0 reader holds a snapshot while rlmdb writes: rlmdb must see the
-/// reader slot in the (version 2) lock file and not reuse the snapshot's
-/// pages; afterwards the snapshot C held is intact.
+/// A C 1.0 reader holds a snapshot while rlmdb writes. rlmdb must see the
+/// reader slot in the version 2 lock file and must not reuse the pages of
+/// the snapshot. Afterwards the snapshot that C held is intact.
 #[test]
 fn c10_reader_pins_pages_against_rlmdb_writer() {
     let ps = 4096;
     let dir = tmp();
     writeops10(dir.path(), 0, ps, &script(5, 100));
-    // A dataset the C reader verifies in its snapshot when released; rlmdb
-    // rewrites that database underneath it.
+    // A dataset that the C reader verifies in its snapshot when released.
+    // rlmdb rewrites that database underneath it.
     let dataset = ["held", "2000", "7"];
     let mut fill = Command::new(bins::cpeer10());
     fill.args(["fill", path_str(dir.path())]).args(dataset);
@@ -692,8 +700,8 @@ fn c10_reader_pins_pages_against_rlmdb_writer() {
     );
 }
 
-/// rlmdb holds a read transaction while C 1.0 writes: C must honour
-/// rlmdb's reader slot, and rlmdb's snapshot stays readable.
+/// rlmdb holds a read transaction while C 1.0 writes. C must honour the
+/// reader slot of rlmdb, and the snapshot of rlmdb stays readable.
 #[test]
 fn rlmdb_reader_pins_pages_against_c10_writer() {
     let ps = 4096;
@@ -718,7 +726,8 @@ fn rlmdb_reader_pins_pages_against_c10_writer() {
 }
 
 /// C 1.0 and rlmdb write the same environment in turns while both keep it
-/// open (C's `hold-env` keeps its environment open across rlmdb's commits).
+/// open. C's `hold-env` keeps its environment open across the commits of
+/// rlmdb.
 #[test]
 fn c10_and_rlmdb_share_an_open_environment() {
     let ps = 4096;
@@ -749,9 +758,9 @@ fn c10_and_rlmdb_share_an_open_environment() {
     audit10(dir.path());
 }
 
-/// `rpeer check-freelist` (the Rust port of the page audit, decoding with
-/// `rlmdb::format`) prints exactly what `cpeer10 check-freelist` prints on
-/// 1.0 environments written by C 1.0 and by rlmdb.
+/// `rpeer check-freelist` prints exactly what `cpeer10 check-freelist`
+/// prints on 1.0 environments written by C 1.0 and by rlmdb. It is the
+/// Rust port of the page audit and decodes with `rlmdb::format`.
 #[test]
 fn rpeer_audits_1_0_files_like_cpeer10() {
     let rpeer = interop::Peer::Rust.bin().unwrap();

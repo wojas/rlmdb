@@ -1,23 +1,30 @@
 /* Several threads of one process each load the LMDB library with dlopen
  * and open the same environment with their own handle, read-only and
- * without a lock file, all at the same time: the pattern of a program with
- * several embedded interpreters (each loading LMDB through its binding).
+ * without a lock file, all at the same time. This is the pattern of a
+ * program with several embedded interpreters, each loading LMDB through
+ * its binding.
  *
  *   capi_dlopen <shared-library> <environment-dir>
  *
- * The program links no LMDB: it takes every mdb_* function from the
- * library it is given with dlsym (lmdb.h only for types and constants),
- * so the same binary runs against the C library and the Rust one. Half
- * of the threads use RTLD_LOCAL, half RTLD_GLOBAL; the dynamic linker
- * hands them one copy of the library. Each thread opens, reads, closes and
- * calls dlclose; then the library is loaded and unloaded again several
- * times, and the threads run once more on the reloaded library.
+ * The program links no LMDB. It takes every mdb_* function from the
+ * library that it is given with dlsym, and uses lmdb.h only for types
+ * and constants. So the same binary runs against the C library and the
+ * Rust one.
  *
- * Output: "T ..." lines, which must be identical for both libraries, and
- * "U <loaded|unloaded>" lines saying whether the library was still loaded
- * after the last dlclose of each round (dlopen with RTLD_NOLOAD), which
- * may differ. Prints "capi_dlopen: N checks, F failures" and exits 1 on
- * failures.
+ * Half of the threads use RTLD_LOCAL, half RTLD_GLOBAL. The dynamic
+ * linker hands them one copy of the library. Each thread opens, reads,
+ * closes and calls dlclose. Then the library is loaded and unloaded
+ * again several times, and the threads run once more on the reloaded
+ * library.
+ *
+ * Output:
+ *
+ * - "T ..." lines, which must be identical for both libraries.
+ * - "U <loaded|unloaded>" lines. They say whether the library was still
+ *   loaded after the last dlclose of each round (dlopen with
+ *   RTLD_NOLOAD). They may differ.
+ *
+ * Prints "capi_dlopen: N checks, F failures" and exits 1 on failures.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -155,8 +162,8 @@ static void scan(struct lmdb *l, MDB_txn *txn, struct result *r)
 }
 
 /* Opens the environment read-only without a lock file and reads it. With
- * `sync`, every thread has its handle open, then a read transaction, at
- * the same time. */
+ * `sync`, every thread has its handle open at the same time, and then a
+ * read transaction at the same time. */
 static void read_env(struct lmdb *l, struct result *r, int sync)
 {
 	MDB_env *env;

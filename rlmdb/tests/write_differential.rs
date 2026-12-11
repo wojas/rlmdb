@@ -1,12 +1,15 @@
-//! Differential tests of the write path against C LMDB 0.9: the same script
-//! of puts, deletes and cursor moves on several cursors of one write
-//! transaction runs in C (`tests/c/writeops.c`) and in Rust (the
-//! handle-based cursor API), each in a fresh environment. After every step
-//! the position of every cursor must agree, which checks the cursor fixups
-//! after splits, merges, rebalances, sub-page growth and sub-DB promotion;
-//! the committed databases must be identical and pass the C page audit.
+//! Differential tests of the write path against C LMDB 0.9.
 //!
-//! The harness is `common/differential.rs`; `interop` runs it against C
+//! The same script of puts, deletes and cursor moves on several cursors of
+//! one write transaction runs in C (`tests/c/writeops.c`) and in Rust (the
+//! handle-based cursor API). Each runs in a fresh environment.
+//!
+//! * After every step the position of every cursor must agree. That checks
+//!   the cursor fixups after splits, merges, rebalances, sub-page growth
+//!   and sub-DB promotion.
+//! * The committed databases must be identical and pass the C page audit.
+//!
+//! The harness is `common/differential.rs`. `interop` runs it against C
 //! LMDB 1.0 (`interop/tests/write_differential10.rs`).
 
 mod common;
@@ -25,11 +28,11 @@ use rlmdb::Format;
 struct C09 {
     tools: &'static CTools,
     writeops: PathBuf,
-    /// With `Some(ps)`: both sides start from an empty data file of
-    /// `ps`-byte pages ([`empty_data_file`]), and after a round the files
-    /// must also agree page for page ([`C09::same_pages`]).
+    /// With `Some(ps)`, both sides start from an empty data file of
+    /// `ps`-byte pages ([`empty_data_file`]). After a round the files must
+    /// then also agree page for page ([`C09::same_pages`]).
     file_page_size: Option<usize>,
-    /// Rust side's dirty-page limit ([`Oracle::dirty_limit`]).
+    /// The dirty-page limit of the Rust side ([`Oracle::dirty_limit`]).
     dirty_limit: Option<usize>,
 }
 
@@ -43,10 +46,11 @@ impl C09 {
         }
     }
 
-    /// C 0.9 on environments of `ps`-byte pages. 0.9 creates environments
-    /// with the OS page size only, but opens a file of any page size
-    /// (`mdb_env_open2` takes `mm_psize`), and so does rlmdb from 2 KiB on
-    /// (`Layout::min_pagesize`).
+    /// C 0.9 on environments of `ps`-byte pages.
+    ///
+    /// 0.9 creates environments with the OS page size only. But it opens a
+    /// file of any page size, because `mdb_env_open2` takes `mm_psize`.
+    /// So does rlmdb, from 2 KiB on (`Layout::min_pagesize`).
     fn with_page_size(tools: &'static CTools, ps: usize) -> C09 {
         C09 {
             file_page_size: Some(ps),
@@ -54,11 +58,14 @@ impl C09 {
         }
     }
 
-    /// The files C and Rust committed hold the same pages:
-    /// `mdb_stat -e -f -ff -a` (last page, page counts, the free pages by
-    /// number) prints the same but for the reader count, and every page is
-    /// the same in its [`canonical09`] form, which leaves out only the bytes
-    /// C 0.9 does not initialise.
+    /// Checks that the files that C and Rust committed hold the same
+    /// pages.
+    ///
+    /// * `mdb_stat -e -f -ff -a` prints the same but for the reader count.
+    ///   It prints the last page, the page counts and the free pages by
+    ///   number.
+    /// * Every page is the same in its [`canonical09`] form, which leaves
+    ///   out only the bytes that C 0.9 does not initialise.
     fn same_pages(&self, c_env: &Path, rust_env: &Path, tag: &str) {
         let stat = |env: &Path| {
             self.tools
@@ -82,15 +89,25 @@ impl C09 {
     }
 }
 
-/// A 0.9 page (or a sub-page, `sub`) without the bytes C does not
-/// initialise: C 0.9 hands out a page buffer it freed earlier in the
-/// transaction as it is (`mdb_page_malloc`, `me_dpages`; 1.0 clears it),
-/// and leaves stale bytes where nodes were deleted or moved and in the
-/// padding of odd-sized nodes. So the form is the header (without
-/// `mp_pad` of an ordinary branch or leaf page, which nothing reads there),
-/// the node pointers, every node's header, key and data (an overflow
-/// reference's page number, a sub-page in this form), the packed keys of
-/// a `P_LEAF2` page, and every byte of other pages (meta, overflow, free).
+/// A 0.9 page, or a sub-page with `sub`, without the bytes that C does not
+/// initialise.
+///
+/// C 0.9 leaves such bytes in these ways:
+///
+/// * It hands out a page buffer that it freed earlier in the transaction
+///   as it is (`mdb_page_malloc`, `me_dpages`). 1.0 clears it.
+/// * It leaves stale bytes where nodes were deleted or moved.
+/// * It leaves stale bytes in the padding of odd-sized nodes.
+///
+/// So the form holds:
+///
+/// * the header, without `mp_pad` of an ordinary branch or leaf page,
+///   which nothing reads there,
+/// * the node pointers,
+/// * the header, key and data of every node. Of an overflow reference the
+///   data is its page number, and a sub-page is in this form.
+/// * the packed keys of a `P_LEAF2` page,
+/// * every byte of other pages (meta, overflow, free).
 fn canonical09(page: &[u8], sub: bool) -> Vec<u8> {
     use rlmdb::format::layout::{NODE_HI, NODE_LO};
     use rlmdb::format::node::{F_BIGDATA, F_DUPDATA, F_SUBDATA};
@@ -109,8 +126,8 @@ fn canonical09(page: &[u8], sub: bool) -> Vec<u8> {
         out.extend_from_slice(page.get(16..16 + nkeys * ksize).unwrap_or(page));
         return out;
     }
-    // Not a header where the pointers end past the page: the data of an
-    // overflow page after the first.
+    // Not a header where the pointers end past the page. This is the data
+    // of an overflow page after the first.
     let Some(ptrs) = page.get(16..usize::from(lower)) else {
         return page.to_vec();
     };
@@ -151,8 +168,8 @@ fn canonical09(page: &[u8], sub: bool) -> Vec<u8> {
     out
 }
 
-/// A new 0.9 environment's data file with `ps`-byte pages: the two meta
-/// pages `mdb_env_init_meta` writes.
+/// The data file of a new 0.9 environment with `ps`-byte pages. It holds
+/// the two meta pages that `mdb_env_init_meta` writes.
 fn empty_data_file(ps: usize) -> Vec<u8> {
     let mut file = vec![0u8; 2 * ps];
     Meta::new_env(ps as u32, 64 << 20, 0).write_initial_pages(&mut file, ps);
@@ -276,13 +293,16 @@ fn diff_intdup() {
     run_profile(p, 0xd7, 10, 800);
 }
 
-/// `MDB_DUPFIXED` items of 1 byte, and of 2 and 3 bytes as neighbours. A
-/// `P_LEAF2` page counts its items in `mp_lower`/`mp_upper`, `mp_upper`
-/// dropping by `ksize - sizeof(indx_t)` per item: unsigned in C, so for
-/// 1-byte items it grows past the page end. rlmdb refused the first such
-/// insert with `MDB_PAGE_FULL`. With pages of 4 KiB and more the 256
-/// possible 1-byte values stay on sub-pages (growing, shrinking, the C
-/// audit of their sizes); 1.0's small pages also take them to sub-DBs and
+/// `MDB_DUPFIXED` items of 1 byte, and of 2 and 3 bytes as neighbours.
+///
+/// A `P_LEAF2` page counts its items in `mp_lower`/`mp_upper`. `mp_upper`
+/// drops by `ksize - sizeof(indx_t)` per item. That is unsigned in C, so
+/// for 1-byte items `mp_upper` grows past the page end. rlmdb once
+/// refused the first such insert with `MDB_PAGE_FULL`.
+///
+/// With pages of 4 KiB and more the 256 possible 1-byte values stay on
+/// sub-pages. The test covers their growing and shrinking and the C audit
+/// of their sizes. The small pages of 1.0 also take them to sub-DBs and
 /// split them (`interop/tests/write_differential10.rs`).
 #[test]
 fn diff_dupfixed_small_items() {
@@ -306,16 +326,20 @@ fn diff_dupfixed_1byte_script() {
     assert_eq!(run_round(c, &p, 2, Ops::List(ops), "1byte"), Round::Same);
 }
 
-/// The 0.9 side of `diff10_dupfixed_1byte_upper_wraps`
-/// (`interop/tests/write_differential10.rs`, where a `P_LEAF2` page's
-/// stored `mp_upper` wraps past 2^16 and C's 16-bit `SIZELEFT` stays
-/// exact): its script, 1-byte items 0..99 and then
-/// [`differential::dupfixed_1byte_script_for`], with a key of 0.9's
-/// largest size (511 bytes). No 0.9 page can wrap: `mp_upper` of a
-/// `P_LEAF2` page starts at the page size, at most 32 KiB, and grows by
-/// one per 1-byte item, of which a page holds at most `page size - 16`,
-/// so it stays at most 65,520; and at the OS page sizes this oracle uses
-/// (4 and 16 KiB) the 256 possible values even stay on a sub-page.
+/// The 0.9 side of `diff10_dupfixed_1byte_upper_wraps` in
+/// `interop/tests/write_differential10.rs`. There the stored `mp_upper` of
+/// a `P_LEAF2` page wraps past 2^16, and C's 16-bit `SIZELEFT` stays
+/// exact.
+///
+/// This test runs the script of that test: 1-byte items 0..99 and then
+/// [`differential::dupfixed_1byte_script_for`], with a key of the largest
+/// size of 0.9 (511 bytes).
+///
+/// No 0.9 page can wrap. `mp_upper` of a `P_LEAF2` page starts at the page
+/// size, which is at most 32 KiB. It grows by one per 1-byte item, and a
+/// page holds at most `page size - 16` of those. So it stays at most
+/// 65,520. And at the OS page sizes that this oracle uses (4 and 16 KiB)
+/// the 256 possible values even stay on a sub-page.
 #[test]
 fn diff_dupfixed_1byte_max_key() {
     let c = require_c!();
@@ -351,15 +375,18 @@ fn nodemax09(ps: usize) -> usize {
     (((ps - 16) / 2) & !1) - 2
 }
 
-/// `MDB_CURRENT` replacing a key's only item in an `MDB_DUPSORT` DB
-/// ([`differential::current_single_item_script`], keys of 500 bytes). At
-/// the OS page size every 0.9 item fits a node with any key (both are at
-/// most 511 bytes, `me_nodemax` is at least 2038): both sides replace in
-/// place. With 2 KiB pages, a file C 0.9 does not create but opens, the
-/// larger items do not fit: C's `MDB_CURRENT` would store them on overflow
-/// pages, rlmdb's deletes and inserts (`KNOWN_C_BUGS.md` row 38) and must
-/// leave the file C's `mdb_cursor_del` + `mdb_cursor_put` leave, page for
-/// page but for the bytes C 0.9 leaves uninitialised
+/// `MDB_CURRENT` replacing the only item of a key in an `MDB_DUPSORT` DB
+/// ([`differential::current_single_item_script`], keys of 500 bytes).
+///
+/// At the OS page size every 0.9 item fits a node with any key: both are
+/// at most 511 bytes, and `me_nodemax` is at least 2038. Both sides
+/// replace in place.
+///
+/// With 2 KiB pages the larger items do not fit. C 0.9 does not create
+/// such a file but opens it. C's `MDB_CURRENT` would store the items on
+/// overflow pages. rlmdb deletes and inserts (`KNOWN_C_BUGS.md` row 38).
+/// It must leave the file that C's `mdb_cursor_del` + `mdb_cursor_put`
+/// leave, page for page but for the bytes that C 0.9 leaves uninitialised
 /// ([`C09::same_pages`]).
 #[test]
 fn diff_current_single_item() {
@@ -376,17 +403,22 @@ fn diff_current_single_item() {
     assert_eq!(r, Round::Same);
 }
 
-/// `KNOWN_C_BUGS.md` row 56: `MDB_CURRENT` replacing a duplicate in a sub-DB
-/// tree where C's in-place replacement leaves the new item in a leaf
-/// searches do not look in
-/// ([`differential::current_dup_outside_leaf_script`], 320 items of up to
-/// 510 bytes, a 24th of the page). rlmdb deletes and inserts there and must
-/// leave the file C's `mdb_cursor_del` + `mdb_cursor_put` leave; every
-/// other replacement is C's `MDB_CURRENT` in place. At the OS page size,
-/// page for page but for the bytes C 0.9 leaves uninitialised
-/// ([`C09::same_pages`]), in an `MDB_DUPSORT` and an `MDB_DUPFIXED` DB,
-/// also with a dirty limit of 16 pages on the Rust side (spilling must not
-/// change what is written).
+/// `KNOWN_C_BUGS.md` row 56: `MDB_CURRENT` replacing a duplicate in a
+/// sub-DB tree where the in-place replacement of C leaves the new item in
+/// a leaf that searches do not look in.
+///
+/// The script is [`differential::current_dup_outside_leaf_script`]: 320
+/// items of up to 510 bytes, a 24th of the page.
+///
+/// rlmdb deletes and inserts there. It must leave the file that C's
+/// `mdb_cursor_del` + `mdb_cursor_put` leave. Every other replacement is
+/// C's `MDB_CURRENT` in place.
+///
+/// The test runs at the OS page size, and compares page for page but for
+/// the bytes that C 0.9 leaves uninitialised ([`C09::same_pages`]). It
+/// runs in an `MDB_DUPSORT` and an `MDB_DUPFIXED` DB, also with a dirty
+/// limit of 16 pages on the Rust side. Spilling must not change what is
+/// written.
 #[test]
 fn diff_current_dup_outside_leaf() {
     let c = require_c!();
@@ -415,16 +447,20 @@ fn diff_current_dup_outside_leaf() {
     }
 }
 
-/// `KNOWN_C_BUGS.md` row 58: `MDB_CURRENT` with a key that is not the
-/// cursor's ([`differential::current_other_key_script`]). Where C keeps the
-/// old key (data of the same size, overflow pages overwritten in place,
-/// duplicates) both sides put with the other key; where C would write it
-/// over the node, C puts with the cursor's key and Rust with the other
-/// one: rlmdb keeps the cursor's key and must leave the file C leaves for
-/// the right key. At the OS page size, page for page but for the bytes C
-/// 0.9 leaves uninitialised ([`C09::same_pages`]), in a plain, an
-/// `MDB_DUPSORT` and an `MDB_DUPFIXED` DB, also with a dirty limit of 16
-/// pages on the Rust side.
+/// `KNOWN_C_BUGS.md` row 58: `MDB_CURRENT` with a key that is not the key
+/// of the cursor ([`differential::current_other_key_script`]).
+///
+/// * Where C keeps the old key, both sides put with the other key. C keeps
+///   it for data of the same size, for overflow pages overwritten in place
+///   and for duplicates.
+/// * Where C would write the other key over the node, C puts with the key
+///   of the cursor and Rust with the other one. rlmdb keeps the key of the
+///   cursor, and must leave the file that C leaves for the right key.
+///
+/// The test runs at the OS page size, and compares page for page but for
+/// the bytes that C 0.9 leaves uninitialised ([`C09::same_pages`]). It
+/// runs in a plain, an `MDB_DUPSORT` and an `MDB_DUPFIXED` DB, also with a
+/// dirty limit of 16 pages on the Rust side.
 #[test]
 fn diff_current_other_key() {
     let c = require_c!();
@@ -468,10 +504,12 @@ fn diff_current_other_key() {
 }
 
 /// The 0.9 side of `KNOWN_C_BUGS.md` row 38
-/// ([`differential::single_item_on_overflow_pages`]): with 2 KiB pages C
-/// 0.9's `MDB_CURRENT` leaves a key's only item (511 bytes, the key 500)
-/// on overflow pages; rlmdb converts, replaces and deletes it correctly,
-/// in a `MDB_DUPSORT` and a `MDB_DUPFIXED` DB.
+/// ([`differential::single_item_on_overflow_pages`]).
+///
+/// With 2 KiB pages the `MDB_CURRENT` of C 0.9 leaves the only item of a
+/// key on overflow pages. The item has 511 bytes and the key 500. rlmdb
+/// converts, replaces and deletes it correctly, in a `MDB_DUPSORT` and a
+/// `MDB_DUPFIXED` DB.
 #[test]
 fn c_single_item_on_overflow_pages() {
     let c = require_c!();
@@ -511,9 +549,10 @@ fn diff_deep_dupfixed() {
 }
 
 /// Replays a dumped script (`WRITEOPS_REPLAY=<file>`, written with
-/// `WRITEOPS_DUMP=<dir>`). `WRITEOPS_DEBUG=1` also prints every step where
-/// C's and Rust's duplicate counts differ (C's go stale, KNOWN_C_BUGS.md
-/// row 14).
+/// `WRITEOPS_DUMP=<dir>`).
+///
+/// `WRITEOPS_DEBUG=1` also prints every step where the duplicate counts of
+/// C and Rust differ. C's go stale (KNOWN_C_BUGS.md row 14).
 #[test]
 #[ignore]
 fn replay() {
@@ -540,10 +579,13 @@ fn replay() {
     eprintln!("{r:?}");
 }
 
-/// Nested transactions (begin, commit, abort, up to 3 deep) mixed into
-/// the random ops: every cursor of the current transaction must agree with
-/// C after every step, including a parent's cursors after its child
-/// commits (moved along by the child's changes) or aborts (restored).
+/// Nested transactions mixed into the random ops: begin, commit and abort,
+/// up to 3 deep.
+///
+/// Every cursor of the current transaction must agree with C after every
+/// step. That includes the cursors of a parent after its child commits or
+/// aborts. A commit leaves them moved along by the changes of the child.
+/// An abort restores them.
 #[test]
 fn diff_nested_plain() {
     let p = Profile {
@@ -588,10 +630,12 @@ fn diff_nested_deep() {
     run_profile(p, 0xe4, 3, 3000);
 }
 
-/// A parent's cursors used through its children (cursors 2 and 3 in the
-/// child are the parent's 0 and 1, in the grandchild 4 and 5): moves,
-/// puts and deletes through them, then commit or abort; after that the
-/// parent's cursors must be where C has them.
+/// The cursors of a parent used through its children. Cursors 2 and 3 in
+/// the child are 0 and 1 of the parent, and in the grandchild they are 4
+/// and 5.
+///
+/// The test moves, puts and deletes through them, then commits or aborts.
+/// After that the cursors of the parent must be where C has them.
 #[test]
 fn diff_parent_cursors_in_children() {
     let c = require_c!();
@@ -692,16 +736,22 @@ fn diff_nested_script() {
 }
 
 /// Transactions that dirty more pages than a dirty list holds
-/// (`MDB_IDL_UM_MAX`), in lock step with C, so that both spill: a bulk
-/// load of one-page overflow values in the top-level transaction, a nested
-/// transaction that changes some of the (spilled) pages, overwrites and
-/// deletes. Both must agree after every step, and afterwards page for
-/// page: `mdb_stat -a -f` (page counts, free pages) must be equal, which
-/// requires the same pages to have been spilled.
+/// (`MDB_IDL_UM_MAX`), in lock step with C, so that both spill.
 ///
-/// Ignored by default: each side writes about 0.7 GiB with 4 KiB pages
-/// and 2.6 GiB with 16 KiB pages (and holds up to 0.5 / 2 GiB of dirty
-/// pages in memory, as C does). Runs in about a minute.
+/// The script:
+///
+/// * a bulk load of one-page overflow values in the top-level transaction,
+/// * a nested transaction that changes some of the pages, which are
+///   spilled,
+/// * overwrites and deletes.
+///
+/// Both must agree after every step, and afterwards page for page:
+/// `mdb_stat -a -f` (page counts, free pages) must be equal. That requires
+/// the same pages to have been spilled.
+///
+/// Ignored by default. Each side writes about 0.7 GiB with 4 KiB pages and
+/// 2.6 GiB with 16 KiB pages. It also holds up to 0.5 / 2 GiB of dirty
+/// pages in memory, as C does. The test runs in about a minute.
 #[test]
 #[ignore]
 fn diff_spill_full_size() {
@@ -710,8 +760,8 @@ fn diff_spill_full_size() {
     let len = ps - 100; // one overflow page per value
     let n = MDB_IDL_UM_MAX + 20_000;
     let key = |seed: u64, i: usize| {
-        // The i-th key bulk_put draws for `seed` (one word per key, then
-        // ceil(len / 8) words per value).
+        // The i-th key that bulk_put draws for `seed`. It draws one word
+        // per key, then ceil(len / 8) words per value.
         let mut st = seed;
         let words_per_item = 1 + len.div_ceil(8);
         for _ in 0..i * words_per_item {
@@ -742,12 +792,16 @@ fn diff_spill_full_size() {
     eprintln!("spill differential took {:?}", started.elapsed());
 }
 
-/// LMDB 1.0's two-phase commit on 0.9 files, against C 0.9's plain
-/// commits: transactions ended by `tp` (prepare, then commit) leave the
-/// pages C 0.9's `mdb_txn_commit` leaves (compared page by page at every
-/// `tp`), and the file between the two phases is the committed one with
-/// the meta pages from before (`differential::check_between`). Also when
-/// the Rust side spills.
+/// LMDB 1.0's two-phase commit on 0.9 files, against the plain commits of
+/// C 0.9.
+///
+/// * Transactions ended by `tp` (prepare, then commit) leave the pages
+///   that `mdb_txn_commit` of C 0.9 leaves. They are compared page by page
+///   at every `tp`.
+/// * The file between the two phases is the committed one with the meta
+///   pages from before (`differential::check_between`).
+///
+/// Both also hold when the Rust side spills.
 #[test]
 fn diff_two_phase_commit() {
     let c = require_c!();

@@ -1,49 +1,63 @@
 //! Builds the C side of the interop test bed.
 //!
-//! * `liblmdb` objects from `../tests/lmdb-c/0.9/{mdb,midl}.c` (the vendored
-//!   LMDB 0.9 sources, `tests/lmdb-c/README.md`), compiled
-//!   like the upstream `Makefile` does (`-pthread -O2 -g -W -Wall
-//!   -Wno-unused-parameter`, platform-default lock mode, no `MDB_DEBUG`), so
-//!   the data and lock files are the ones a normal `make` build produces.
+//! * `liblmdb` objects from `../tests/lmdb-c/0.9/{mdb,midl}.c`, the
+//!   vendored LMDB 0.9 sources (`tests/lmdb-c/README.md`). They are
+//!   compiled like the upstream `Makefile` does: `-pthread -O2 -g -W -Wall
+//!   -Wno-unused-parameter`, the default lock mode of the platform, and no
+//!   `MDB_DEBUG`. So the data and lock files are the ones that a normal
+//!   `make` build produces.
 //! * `cpeer`: the C implementation of the peer command protocol (`c/cpeer*.c`).
 //! * The cpeer objects once more, compiled as a program written for LMDB
 //!   0.9 that uses rlmdb's functions: against the vendored 0.9 `lmdb.h`
 //!   and rlmdb's `rlmdb.h` (`../rlmdb-capi/include`). At test time they
 //!   are linked with the Rust `librlmdb.a` into `cpeer_capi`, the third
 //!   peer (`Peer::COnRust`, see `src/bins.rs`). That link cannot happen
-//!   here: the build script runs before cargo builds `librlmdb.a`.
-//! * `layout_dump`: prints `sizeof`/`offsetof` of the internal structs; it
-//!   `#include`s `mdb.c` to see the static definitions.
+//!   here, because the build script runs before cargo builds `librlmdb.a`.
+//! * `layout_dump`: prints `sizeof` and `offsetof` of the internal
+//!   structs. It `#include`s `mdb.c` to see the static definitions.
 //! * The upstream tools (`mdb_stat`, `mdb_dump`, `mdb_load`, `mdb_copy`) and
 //!   the `mtest*` programs.
 //! * `writeops`: the script runner of the write-path differential tests
 //!   (`../rlmdb/tests/c/writeops.c`, see `rlmdb/tests/common/differential.rs`).
-//! * The LMDB 1.0 oracle: from the vendored 1.0 sources in
-//!   `../tests/lmdb-c/1.0` (or `$LMDB10_DIR`, see [`lmdb10_dir`]), the
-//!   library, the tools, the `mtest*` programs, `layout_dump`, `cpeer` and
-//!   `writeops` are built once more, with the same flags, under names ending
-//!   in `10` (`mdb_stat10`, `mtest2_10`, see [`name10`]), and `writeops`
-//!   also against a 1.0 library built with `-DNDEBUG` (`writeops10_ndebug`).
+//! * The LMDB 1.0 oracle. The library, the tools, the `mtest*` programs,
+//!   `layout_dump`, `cpeer` and `writeops` are built once more from the
+//!   vendored 1.0 sources in `../tests/lmdb-c/1.0`, or from `$LMDB10_DIR`
+//!   (see [`lmdb10_dir`]). They get the same flags, and names ending in
+//!   `10` (`mdb_stat10`, `mtest2_10`, see [`name10`]). `writeops` is also
+//!   built against a 1.0 library built with `-DNDEBUG`
+//!   (`writeops10_ndebug`).
 //!
-//! Executables go to `$OUT_DIR/bin/` and their paths are exported to the crate
-//! as `INTEROP_<NAME>` compile-time environment variables (see `src/bins.rs`).
+//! # Outputs
 //!
-//! On Windows the same programs are built with MinGW's `gcc` (the GNU
-//! toolchain; `-D__USE_MINGW_ANSI_STDIO=1` for C99 `printf`, no `-pthread`,
-//! which C LMDB does not use there) or with MSVC's `cl` (`/W3`, the
-//! headers MSVC lacks from `tests/compat/msvc`: `unistd.h` for the tools'
-//! `getopt` and `ssize_t`, `sys/param.h` for `chacha8.c`'s byte order; and
-//! `advapi32.lib`, which C LMDB needs for its mutexes); executables get
-//! `.exe`.
+//! Executables go to `$OUT_DIR/bin/`. Their paths are exported to the
+//! crate as `INTEROP_<NAME>` compile-time environment variables (see
+//! `src/bins.rs`).
+//!
 //! The recipe for linking `cpeer_capi` (compiler, flags, objects) goes to
 //! `$OUT_DIR/cpeer_capi.link`, exported as `INTEROP_CPEER_CAPI_LINK`.
-//! Nothing is linked into the Rust crate itself: the C programs run as
+//!
+//! Nothing is linked into the Rust crate itself. The C programs run as
 //! separate processes, which is the point of the exercise.
 //!
+//! # Windows
+//!
+//! On Windows the same programs are built with one of two compilers, and
+//! executables get `.exe`:
+//!
+//! * MinGW's `gcc`, the GNU toolchain. It gets
+//!   `-D__USE_MINGW_ANSI_STDIO=1` for C99 `printf`, and no `-pthread`,
+//!   which C LMDB does not use there.
+//! * MSVC's `cl`, with `/W3`. It gets the headers that MSVC lacks from
+//!   `tests/compat/msvc`: `unistd.h` for the `getopt` and `ssize_t` of the
+//!   tools, and `sys/param.h` for the byte order of `chacha8.c`. It also
+//!   gets `advapi32.lib`, which C LMDB needs for its mutexes.
+//!
+//! # Skipping the C build
+//!
 //! With `RLMDB_SKIP_C_BUILD=1` ([`SKIP_C_VAR`]) nothing is compiled or
-//! linked and the exported paths name programs that do not exist: for
-//! `cargo check` of a target without a C toolchain (CI checks the BSD
-//! targets this way). The tests of such a build cannot run.
+//! linked, and the exported paths name programs that do not exist. This is
+//! for `cargo check` of a target without a C toolchain. CI checks the BSD
+//! targets this way. The tests of such a build cannot run.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -51,9 +65,13 @@ use std::process::Command;
 
 /// Upstream programs built from `tests/lmdb-c/0.9/<name>.c`.
 ///
-/// Not built: `mdb_drop` (not part of LMDB 0.9; the tool only exists on the
-/// 1.0 branch) and `mtest6` (it calls `mdb_dkey()`, which exists only in
-/// `MDB_DEBUG` builds; the upstream Makefile leaves it out of `PROGS` too).
+/// Not built:
+///
+/// * `mdb_drop`, which is not part of LMDB 0.9. The tool only exists on
+///   the 1.0 branch.
+/// * `mtest6`, which calls `mdb_dkey()`. That function exists only in
+///   `MDB_DEBUG` builds, and the upstream Makefile leaves the program out
+///   of `PROGS` too.
 const UPSTREAM_PROGRAMS: &[&str] = &[
     "mdb_stat", "mdb_dump", "mdb_load", "mdb_copy", "mtest", "mtest2", "mtest3", "mtest4", "mtest5",
 ];
@@ -68,19 +86,22 @@ const CPEER_SOURCES: &[&str] = &[
     "dataset.c",
 ];
 
-/// Environment variable naming another directory with the LMDB 1.0 sources
-/// (an absolute path, for example `libraries/liblmdb` of an upstream
-/// checkout), used instead of `tests/lmdb-c/1.0` to test against another
-/// 1.0 commit. The directory must hold [`LMDB10_LIB_FILES`] and the sources
-/// of [`UPSTREAM10_PROGRAMS`].
+/// Environment variable that names another directory with the LMDB 1.0
+/// sources. It is used instead of `tests/lmdb-c/1.0`, to test against
+/// another 1.0 commit.
+///
+/// The value is an absolute path, for example `libraries/liblmdb` of an
+/// upstream checkout. The directory must hold [`LMDB10_LIB_FILES`] and the
+/// sources of [`UPSTREAM10_PROGRAMS`].
 const LMDB10_DIR_VAR: &str = "LMDB10_DIR";
 
-/// Files of the LMDB 1.0 sources besides the programs: the library (1.0's
-/// `liblmdb.a` also holds `module.o`, the loader of crypto modules) and
-/// `chacha8.[ch]` for the encryption tests. With the sources of
-/// [`UPSTREAM10_PROGRAMS`], this is the list of files that
-/// `scripts/update-c-sources.sh` vendors into `tests/lmdb-c/1.0` from the
-/// pinned `mdb.RE/1.0` commit (`tests/lmdb-c/README.md`).
+/// Files of the LMDB 1.0 sources besides the programs: the library, and
+/// `chacha8.[ch]` for the encryption tests. The `liblmdb.a` of 1.0 also
+/// holds `module.o`, the loader of crypto modules.
+///
+/// With the sources of [`UPSTREAM10_PROGRAMS`], this is the list of files
+/// that `scripts/update-c-sources.sh` vendors into `tests/lmdb-c/1.0` from
+/// the pinned `mdb.RE/1.0` commit (`tests/lmdb-c/README.md`).
 const LMDB10_LIB_FILES: &[&str] = &[
     "mdb.c",
     "midl.c",
@@ -95,10 +116,13 @@ const LMDB10_LIB_FILES: &[&str] = &[
 /// `IPROGS`, its `mtest`…`mtest5`, and the `mtest_*` programs that need no
 /// external module.
 ///
-/// Not built: `mtest6` (needs `MDB_DEBUG`, as in 0.9), `mtest_enc2` and
-/// `mtest_enc4` (they `mdb_modload()` the libsodium module `crypto.lm`,
-/// which needs libsodium), and `mplay` (not a test, it replays recorded
-/// operations from a log).
+/// Not built:
+///
+/// * `mtest6`, which needs `MDB_DEBUG`, as in 0.9.
+/// * `mtest_enc2` and `mtest_enc4`. They `mdb_modload()` the libsodium
+///   module `crypto.lm`, which needs libsodium.
+/// * `mplay`, which is not a test. It replays recorded operations from a
+///   log.
 const UPSTREAM10_PROGRAMS: &[&str] = &[
     "mdb_stat",
     "mdb_dump",
@@ -117,12 +141,12 @@ const UPSTREAM10_PROGRAMS: &[&str] = &[
     "mtest_enc3",
 ];
 
-/// Upstream 1.0 programs that link `chacha8.o` (the upstream Makefile lists
-/// it for `mtest_enc`; `mtest_enc3` calls it too).
+/// Upstream 1.0 programs that link `chacha8.o`. The upstream Makefile
+/// lists it for `mtest_enc`, and `mtest_enc3` calls it too.
 const CHACHA8_PROGRAMS: &[&str] = &["mtest_enc", "mtest_enc3"];
 
-/// Environment variable that skips the C build (see the crate docs): set
-/// and neither empty nor `0`.
+/// Environment variable that skips the C build, see the crate docs. It
+/// does when it is set and neither empty nor `0`.
 const SKIP_C_VAR: &str = "RLMDB_SKIP_C_BUILD";
 
 /// `true` if [`SKIP_C_VAR`] asks to skip the C build.
@@ -130,9 +154,9 @@ fn skip_c() -> bool {
     env::var_os(SKIP_C_VAR).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-/// `path.canonicalize()`, without Windows' verbatim prefix (`\\?\C:\...`
-/// becomes `C:\...`), which MinGW's `gcc` does not understand; `path`
-/// itself if it cannot be resolved.
+/// `path.canonicalize()`, without the verbatim prefix of Windows:
+/// `\\?\C:\...` becomes `C:\...`. MinGW's `gcc` does not understand the
+/// prefix. Returns `path` itself if it cannot be resolved.
 fn canonical(path: PathBuf) -> PathBuf {
     let Ok(c) = path.canonicalize() else {
         return path;
@@ -202,10 +226,10 @@ fn main() {
         link(&bin_dir, "writeops", &objs, &lib_objs),
     ));
 
-    // cpeer for the Rust library, linked at test time: LMDB 0.9's lmdb.h
-    // (the peer is a 0.9 program: its MDB_VERSION_MAJOR decides), then
-    // rlmdb.h, which `LMDB_RUST` lets it use (`--format`, both page
-    // layouts).
+    // cpeer for the Rust library, linked at test time. It is compiled
+    // against LMDB 0.9's lmdb.h, because the peer is a 0.9 program: its
+    // MDB_VERSION_MAJOR decides. rlmdb.h comes after it. `LMDB_RUST` lets
+    // the peer use it, for `--format` and both page layouts.
     let capi_include = manifest_dir.join("../rlmdb-capi/include");
     let capi_include = canonical(capi_include);
     println!(
@@ -265,8 +289,8 @@ fn main() {
 }
 
 /// The name of the 1.0 build of program `name`: `10` appended, after an
-/// underscore when `name` ends in a digit (`mdb_stat10`, `mtest10`,
-/// `mtest2_10`, `layout_dump10`).
+/// underscore when `name` ends in a digit. Examples are `mdb_stat10`,
+/// `mtest10`, `mtest2_10` and `layout_dump10`.
 fn name10(name: &str) -> String {
     if name.ends_with(|c: char| c.is_ascii_digit()) {
         format!("{name}_10")
@@ -287,8 +311,9 @@ fn build_lmdb10(
     bin_dir: &Path,
 ) -> Vec<(String, PathBuf)> {
     let src = |f: &str| lmdb10_dir.join(f);
-    // 1.0's liblmdb.a: mdb.o, midl.o, module.o; programs link `-ldl` for
-    // module.o's dlopen() where that is a library of its own (`dl_libs`).
+    // 1.0's liblmdb.a has mdb.o, midl.o and module.o. Programs link `-ldl`
+    // for the dlopen() of module.o where that is a library of its own
+    // (`dl_libs`).
     let midl_obj = compile(out_dir, "lmdb10_midl", lmdb10_dir, &[src("midl.c")]);
     let module_obj = compile(out_dir, "lmdb10_module", lmdb10_dir, &[src("module.c")]);
     let mdb_obj = compile(out_dir, "lmdb10_mdb", lmdb10_dir, &[src("mdb.c")]);
@@ -321,8 +346,8 @@ fn build_lmdb10(
     let exe = link_with(bin_dir, &name, &objs, &lib_objs, dl_libs());
     exported.push((name, exe));
 
-    // writeops against 1.0 (it sets the page size with 1.0's
-    // mdb_env_set_pagesize).
+    // writeops against 1.0. It sets the page size with 1.0's
+    // mdb_env_set_pagesize.
     let objs = compile(
         out_dir,
         "lmdb10_writeops",
@@ -334,11 +359,11 @@ fn build_lmdb10(
     exported.push((name, exe));
 
     // The same against a 1.0 library built with -DNDEBUG, for scripts that
-    // reach an assertion C's arithmetic does not need: `mdb_node_add`
-    // asserts `MP_UPPER(mp) >= MP_LOWER(mp)`, which a `P_LEAF2` page of
-    // 1-byte items breaks on 64 KiB pages, where `mp_upper` wraps (the
-    // page is fine; release builds of C go on, see
-    // `interop/tests/write_differential10.rs`).
+    // reach an assertion that C's arithmetic does not need. `mdb_node_add`
+    // asserts `MP_UPPER(mp) >= MP_LOWER(mp)`. A `P_LEAF2` page of 1-byte
+    // items breaks that on 64 KiB pages, where `mp_upper` wraps. The page
+    // is fine, and release builds of C go on, see
+    // `interop/tests/write_differential10.rs`.
     let ndebug_mdb_obj = compile_with(
         out_dir,
         "lmdb10_mdb_ndebug",
@@ -370,8 +395,10 @@ fn build_lmdb10(
 }
 
 /// The directory with the LMDB 1.0 sources: `$LMDB10_DIR` if set, else the
-/// vendored `../tests/lmdb-c/1.0`. Registers every source file for
-/// `rerun-if-changed`; fails the build with a message when one is missing.
+/// vendored `../tests/lmdb-c/1.0`.
+///
+/// Registers every source file for `rerun-if-changed`. Fails the build
+/// with a message when one is missing.
 fn lmdb10_dir(manifest_dir: &Path) -> PathBuf {
     println!("cargo:rerun-if-env-changed={LMDB10_DIR_VAR}");
     let dir = match env::var_os(LMDB10_DIR_VAR) {
@@ -397,15 +424,18 @@ fn lmdb10_dir(manifest_dir: &Path) -> PathBuf {
     dir
 }
 
-/// `true` when building for Windows (the build script runs on the host).
+/// `true` when building for Windows. The build script itself runs on the
+/// host.
 fn target_windows() -> bool {
     env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
 }
 
-/// The linker arguments that give C 1.0's `module.c` its `dlopen`: `-ldl`
-/// where `dlopen` lives in a library of its own (Linux, macOS, FreeBSD,
-/// DragonFly), nothing on OpenBSD and NetBSD, which have no libdl (`dlopen`
-/// is in libc and `-ldl` fails the link).
+/// The linker arguments that give the `module.c` of C 1.0 its `dlopen`:
+///
+/// * `-ldl` where `dlopen` lives in a library of its own: Linux, macOS,
+///   FreeBSD, DragonFly.
+/// * Nothing on OpenBSD and NetBSD, which have no libdl. `dlopen` is in
+///   libc there, and `-ldl` fails the link.
 fn dl_libs() -> &'static [&'static str] {
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("openbsd") | Ok("netbsd") => &[],
@@ -428,8 +458,8 @@ fn compat_dir() -> PathBuf {
     manifest_dir.join("../tests/compat")
 }
 
-/// A `cc::Build` with the upstream Makefile's flags (on Windows, see the
-/// module documentation).
+/// A `cc::Build` with the flags of the upstream Makefile. For Windows see
+/// the module documentation.
 fn c_build(lmdb_dir: &Path) -> cc::Build {
     let mut b = cc::Build::new();
     b.include(lmdb_dir)
@@ -447,9 +477,9 @@ fn c_build(lmdb_dir: &Path) -> cc::Build {
     if !target_windows() {
         b.flag("-pthread");
     }
-    // On Android, define `ANDROID`, as Android's build systems do: C 0.9
-    // tests it to build without robust mutexes (bionic has none; mdb.c line
-    // 297).
+    // On Android, define `ANDROID`, as the build systems of Android do.
+    // C 0.9 tests it to build without robust mutexes, which bionic does
+    // not have (mdb.c line 297).
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         b.define("ANDROID", None);
     }
@@ -488,10 +518,11 @@ fn compile_with(
     for d in defines {
         b.define(d, None);
     }
-    // Our programs (not the upstream ones) on Windows: tests/compat on the
-    // include path (writeops.c includes posix_compat.h from there), and with
-    // MinGW C99 printf (`%zu`). The upstream programs keep the C runtime's
-    // printf, as on any Windows system.
+    // Our programs, not the upstream ones, get two things on Windows.
+    // tests/compat is on the include path, because writeops.c includes
+    // posix_compat.h from there. With MinGW they get C99 printf (`%zu`).
+    // The upstream programs keep the printf of the C runtime, as on any
+    // Windows system.
     if target_windows() && srcs.iter().any(|s| !s.starts_with(lmdb_dir)) {
         b.include(compat_dir());
         if !target_msvc() {
@@ -503,10 +534,15 @@ fn compile_with(
 }
 
 /// Writes the recipe for linking `cpeer_capi` at test time, one item per
-/// line: `out <executable>`, `cc <compiler>`, `arg <compiler argument>`
-/// (the flags `cc` would use, e.g. `-arch`), `env <name>=<value>` (the
-/// environment the compiler needs: MSVC's `PATH`, `LIB`, …), `obj <object
-/// file>`.
+/// line:
+///
+/// * `out <executable>`,
+/// * `cc <compiler>`,
+/// * `arg <compiler argument>`: the flags that `cc` would use, e.g.
+///   `-arch`,
+/// * `env <name>=<value>`: the environment that the compiler needs
+///   (MSVC's `PATH`, `LIB`, …),
+/// * `obj <object file>`.
 fn write_link_recipe(recipe: &Path, exe: &Path, objs: &[PathBuf]) {
     let exe = exe_path(exe);
     if skip_c() {
@@ -548,9 +584,9 @@ fn exe_path(path: &Path) -> PathBuf {
     }
 }
 
-/// [`link`] with extra linker arguments after the objects (e.g. `-ldl`,
-/// which Windows does not need: C 1.0's module loader uses `LoadLibrary`
-/// there).
+/// [`link`] with extra linker arguments after the objects, e.g. `-ldl`.
+/// Windows does not need that one: the module loader of C 1.0 uses
+/// `LoadLibrary` there.
 fn link_with(
     bin_dir: &Path,
     name: &str,

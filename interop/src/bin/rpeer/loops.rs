@@ -4,8 +4,9 @@
 //! * `hold-reader` pins a snapshot (a read transaction) for a while: MVCC.
 //! * `hold-env` keeps the environment open without a read transaction.
 //! * `hold-writer` holds the writer lock: an open write transaction.
-//! * `prepare` holds a transaction between the two phases of LMDB 1.0's
-//!   two-phase commit, `rollback` takes a commit back.
+//! * `prepare` holds a transaction between the two phases of the two-phase
+//!   commit of LMDB 1.0.
+//! * `rollback` takes a commit back.
 //! * `reader-loop` repeatedly opens read transactions and checks invariants
 //!   that every committed state of `writer-loop` satisfies.
 //! * `writer-loop` commits many small random write transactions, with
@@ -44,11 +45,12 @@ use crate::dataset::{fmix32, splitmix64, splitmix_fill};
 
 // ---- hold-reader ---------------------------------------------------------------------
 
-/// `wait_stdin`: wait until `deadline` (in [`now_seconds`] time), or until a
-/// line or EOF arrives on stdin.
+/// `wait_stdin`: waits until `deadline` (in [`now_seconds`] time), or until
+/// a line or EOF arrives on stdin.
 ///
-/// The blocking read happens on a helper thread; if the deadline passes
-/// first, the thread is simply left behind (the process exits soon after).
+/// The blocking read happens on a helper thread. If the deadline passes
+/// first, the thread is simply left behind, because the process exits soon
+/// after.
 fn wait_stdin(deadline: f64) {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -61,9 +63,12 @@ fn wait_stdin(deadline: f64) {
 }
 
 /// `hold-reader <env> <seconds> [--until-stdin] [<db|-> <count> <seed>
-/// [data options]]`: begin a read txn, print `READY txnid=.. pid=..`, wait,
-/// then verify the data set (if given) *in the held snapshot* and print
-/// `released txnid=.. held=..`.
+/// [data options]]`: holds a read transaction.
+///
+/// 1. Begins a read txn and prints `READY txnid=.. pid=..`.
+/// 2. Waits.
+/// 3. Verifies the data set, if one is given, *in the held snapshot*.
+/// 4. Prints `released txnid=.. held=..`.
 pub fn cmd_hold_reader(o: &mut Opts) -> CmdResult {
     let secs = parse_seconds(o.pos.get(1).map(String::as_str))?;
     if o.pos.len() != 2 && o.pos.len() != 5 {
@@ -101,11 +106,13 @@ pub fn cmd_hold_reader(o: &mut Opts) -> CmdResult {
 
 // ---- hold-env ------------------------------------------------------------------------
 
-/// `hold-env <env> <seconds> [--until-stdin]`: keep the environment open
-/// (read-only) without a read transaction, printing `READY pid=..` and then
-/// `released held=..`. While this process holds its shared lock on the lock
-/// file, later openers are not exclusive and do not reset the reader table,
-/// so the slots of dead processes stay until a reader check clears them.
+/// `hold-env <env> <seconds> [--until-stdin]`: keeps the environment open,
+/// read-only, without a read transaction. It prints `READY pid=..` and
+/// then `released held=..`.
+///
+/// While this process holds its shared lock on the lock file, later
+/// openers are not exclusive and do not reset the reader table. So the
+/// slots of dead processes stay until a reader check clears them.
 pub fn cmd_hold_env(o: &mut Opts) -> CmdResult {
     let secs = parse_seconds(o.pos.get(1).map(String::as_str))?;
     let env = o.open_env(true)?;
@@ -123,11 +130,14 @@ pub fn cmd_hold_env(o: &mut Opts) -> CmdResult {
 
 // ---- hold-writer -----------------------------------------------------------------------
 
-/// `hold-writer <env> <seconds> [--until-stdin]`: begin a write
-/// transaction, put `#held` = `<pid>` into the main DB (not committed),
-/// print `READY txnid=.. pid=..`, wait, then abort and print `released
-/// txnid=.. held=..`. Tests kill it with SIGKILL while it holds the writer
-/// lock.
+/// `hold-writer <env> <seconds> [--until-stdin]`: holds the writer lock.
+///
+/// 1. Begins a write transaction and puts `#held` = `<pid>` into the main
+///    DB. This is not committed.
+/// 2. Prints `READY txnid=.. pid=..` and waits.
+/// 3. Aborts and prints `released txnid=.. held=..`.
+///
+/// Tests kill it with SIGKILL while it holds the writer lock.
 pub fn cmd_hold_writer(o: &mut Opts) -> CmdResult {
     let secs = parse_seconds(o.pos.get(1).map(String::as_str))?;
     let env = o.open_env(false)?;
@@ -162,11 +172,17 @@ pub fn cmd_hold_writer(o: &mut Opts) -> CmdResult {
 // ---- prepare, rollback (two-phase commit) ----------------------------------------------
 
 /// `prepare <env> <seconds> <db|-> <count> <seed> [data options]
-/// [--until-stdin] [--abort]`: put the data set into `<db>` in one write
-/// transaction, prepare it ([`RwTxn::prepare`]: its pages are written, the
-/// meta page is not), print `READY txnid=.. pid=..`, wait like
-/// `hold-writer`, then commit it (`committed txnid=..`), or with `--abort`
-/// abort it (`aborted txnid=..`). Tests kill it between the phases.
+/// [--until-stdin] [--abort]`: holds a transaction between the phases of a
+/// two-phase commit.
+///
+/// 1. Puts the data set into `<db>` in one write transaction.
+/// 2. Prepares it with [`RwTxn::prepare`]: its pages are written, the meta
+///    page is not.
+/// 3. Prints `READY txnid=.. pid=..` and waits like `hold-writer`.
+/// 4. Commits it and prints `committed txnid=..`. With `--abort` it aborts
+///    it and prints `aborted txnid=..`.
+///
+/// Tests kill it between the phases.
 pub fn cmd_prepare(o: &mut Opts) -> CmdResult {
     let secs = parse_seconds(o.pos.get(1).map(String::as_str))?;
     let ds = o.dataset(2)?;
@@ -197,7 +213,7 @@ pub fn cmd_prepare(o: &mut Opts) -> CmdResult {
 }
 
 /// `rollback <env> <txnid|last>`: [`Environment::rollback`] of `<txnid>`,
-/// or of the last committed transaction; prints `rolled-back txnid=..`.
+/// or of the last committed transaction. Prints `rolled-back txnid=..`.
 pub fn cmd_rollback(o: &mut Opts) -> CmdResult {
     let env = o.open_env(false)?;
     let id = match o.pos.get(1).map(String::as_str) {
@@ -211,7 +227,8 @@ pub fn cmd_rollback(o: &mut Opts) -> CmdResult {
 
 // ---- shared writer-loop data -----------------------------------------------------------
 
-/// The occasional value forcing overflow pages; the longest value.
+/// The size of the occasional value that forces overflow pages. It is the
+/// longest value.
 const WL_BIG: usize = 20000;
 
 /// `dups_db_name`: the DUPSORT DB that goes with `db`.
@@ -222,9 +239,9 @@ fn dups_db_name(db: Option<&str>) -> String {
     }
 }
 
-/// `wl_value`: `"r:v:len:"` followed by SplitMix64 filler (seeded with
-/// `r << 32 ^ v`), `len` bytes in total. As C's `snprintf`, a header that
-/// does not fit is truncated and NUL-terminated.
+/// `wl_value`: `"r:v:len:"` followed by SplitMix64 filler, `len` bytes in
+/// total. The filler is seeded with `r << 32 ^ v`. As with C's `snprintf`,
+/// a header that does not fit is truncated and NUL-terminated.
 fn wl_value(r: u32, v: u64, len: usize) -> Vec<u8> {
     let mut buf = vec![0u8; len];
     let head = format!("{r}:{v}:{len}:");
@@ -283,8 +300,8 @@ const DUP_KEYS: u32 = 64;
 struct WriterLoop {
     main: Dbi,
     dups: Dbi,
-    /// SplitMix64 state: the whole loop is a function of the seed (and of
-    /// what other writers committed in between).
+    /// SplitMix64 state. The whole loop is a function of the seed, and of
+    /// what other writers committed in between.
     rng: u64,
     keys: u32,
 }
@@ -295,9 +312,10 @@ impl WriterLoop {
         (splitmix64(&mut self.rng) % u64::from(n)) as u32
     }
 
-    /// `wl_ops`: a random batch of puts and deletes in `txn` (top-level or
-    /// nested); the counters are updated in the same transaction, so they
-    /// stay consistent with the data whether it commits or aborts.
+    /// `wl_ops`: a random batch of puts and deletes in `txn`, which is
+    /// top-level or nested. The counters are updated in the same
+    /// transaction, so they stay consistent with the data whether it
+    /// commits or aborts.
     fn ops(&mut self, txn: &mut RwTxn<'_>, version: u64) -> CmdResult {
         let mut count = get_counter(txn, self.main, "#count")?;
         let mut ndups = get_counter(txn, self.main, "#dups")?;
@@ -400,10 +418,14 @@ impl std::fmt::Display for WriterStats {
 }
 
 /// `writer-loop <env> <db|-> <seconds> <seed> [--keys N] [--max-commits N]`:
-/// commit small random write transactions until `<seconds>` pass (at least
-/// one) or `N` commits. Each: read the counters, 1-8 random operations,
-/// write the counters; one in 6 adds a nested transaction doing the same
-/// (committed or aborted at random); one in 10 (after the first) aborts.
+/// commits small random write transactions until `<seconds>` pass or `N`
+/// commits are made. It commits at least one.
+///
+/// Each transaction reads the counters, does 1-8 random operations and
+/// writes the counters. One in 6 adds a nested transaction that does the
+/// same, and that is committed or aborted at random. One in 10, after the
+/// first commit, aborts.
+///
 /// Prints `READY` after the first commit, then `commits=.. aborts=..
 /// nested_commits=.. nested_aborts=.. last_commit=..`.
 pub fn cmd_writer_loop(o: &mut Opts) -> CmdResult {
@@ -416,8 +438,9 @@ pub fn cmd_writer_loop(o: &mut Opts) -> CmdResult {
     Ok(())
 }
 
-/// The loop of `writer-loop` on `env` until `deadline` (at least one
-/// commit) or `--max-commits`; `first_commit` runs after the first commit.
+/// The loop of `writer-loop` on `env`, until `deadline` or
+/// `--max-commits`. It commits at least once. `first_commit` runs after
+/// the first commit.
 fn writer_loop(
     env: &Environment,
     db: Option<&str>,
@@ -499,8 +522,10 @@ fn rl_fail(msg: impl std::fmt::Display) -> Fail {
 }
 
 /// `key_number`: the number in a key `<prefix><digits>` of exactly `len`
-/// bytes. (Stricter than C's `strtoul`, which would also accept a sign or
-/// leading blanks; writer-loop never writes those.)
+/// bytes.
+///
+/// This is stricter than C's `strtoul`, which would also accept a sign or
+/// leading blanks. writer-loop never writes those.
 fn key_number(key: &[u8], prefix: u8, len: usize) -> Option<u32> {
     if key.len() != len || key.first() != Some(&prefix) {
         return None;
@@ -512,8 +537,8 @@ fn key_number(key: &[u8], prefix: u8, len: usize) -> Option<u32> {
     std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
-/// The `"%u:%llu:%zu:"` header of a `w` value, as `sscanf` reads it (the
-/// trailing `:` is not needed for three conversions).
+/// The `"%u:%llu:%zu:"` header of a `w` value, as `sscanf` reads it. The
+/// trailing `:` is not needed for three conversions.
 fn parse_wheader(data: &[u8]) -> Option<(u32, u64, usize)> {
     let head = &data[..data.len().min(63)];
     let mut fields = head.splitn(4, |&b| b == b':');
@@ -561,8 +586,8 @@ fn check_wvalue(key: &[u8], data: &[u8]) -> CmdResult {
     Ok(())
 }
 
-/// `check_snapshot`: all invariants in one snapshot; walks the main DB
-/// backwards if `reverse`. Returns the snapshot's `#commits`.
+/// `check_snapshot`: checks all invariants in one snapshot. It walks the
+/// main DB backwards if `reverse`. Returns the `#commits` of the snapshot.
 fn check_snapshot(txn: &RoTxn<'_>, mdbi: Dbi, ddbi: Dbi, reverse: bool) -> CmdResult<u64> {
     let commits = get_counter(txn, mdbi, "#commits")?;
     let count = get_counter(txn, mdbi, "#count")?;
@@ -636,7 +661,7 @@ fn check_snapshot(txn: &RoTxn<'_>, mdbi: Dbi, ddbi: Dbi, reverse: bool) -> CmdRe
     Ok(commits)
 }
 
-/// Wait for writer-loop to create its DBs; returns their handles, which
+/// Waits for writer-loop to create its DBs. Returns their handles, which
 /// stay valid in later transactions.
 fn wait_for_dbs(env: &Environment, db: Option<&str>, deadline: f64) -> CmdResult<(Dbi, Dbi)> {
     let dname = dups_db_name(db);
@@ -664,15 +689,17 @@ fn wait_for_dbs(env: &Environment, db: Option<&str>, deadline: f64) -> CmdResult
     }
 }
 
-/// `reader-loop <env> <db|-> <seconds>`: check snapshot after snapshot
-/// (alternating reset/renew and abort/begin; every third one walks the main
-/// DB backwards) until `<seconds>` pass; at least one. Prints `READY` after
-/// the first, then `reads=.. first_commit=.. last_commit=.. meta_races=0`.
+/// `reader-loop <env> <db|-> <seconds>`: checks snapshot after snapshot
+/// until `<seconds>` pass. It checks at least one.
 ///
-/// Unlike `cpeer`, which tolerates C LMDB's reader meta race
-/// (`KNOWN_C_BUGS.md` row 31) and counts it in `meta_races`, this fails on any
-/// step back of `#commits`: `rlmdb` re-checks `mti_txnid` after copying the
-/// meta page, so its snapshots cannot go back.
+/// The loop alternates between reset/renew and abort/begin. Every third
+/// snapshot walks the main DB backwards. It prints `READY` after the first
+/// snapshot, then `reads=.. first_commit=.. last_commit=.. meta_races=0`.
+///
+/// `cpeer` tolerates the reader meta race of C LMDB (`KNOWN_C_BUGS.md`
+/// row 31) and counts it in `meta_races`. This command fails on any step
+/// back of `#commits` instead. `rlmdb` re-checks `mti_txnid` after copying
+/// the meta page, so its snapshots cannot go back.
 pub fn cmd_reader_loop(o: &mut Opts) -> CmdResult {
     let db = Some(o.pos[1].as_str()).filter(|d| *d != "-");
     let deadline = now_seconds() + parse_seconds(o.pos.get(2).map(String::as_str))?;
@@ -715,7 +742,7 @@ pub fn cmd_reader_loop(o: &mut Opts) -> CmdResult {
 // ---- formats-loop ----------------------------------------------------------------------
 
 /// What the snapshot checks of `formats-loop` saw in one environment: the
-/// counts of `reader-loop`'s last line.
+/// counts of the last line of `reader-loop`.
 #[derive(Debug, Default)]
 struct ReaderStats {
     reads: u64,
@@ -724,18 +751,26 @@ struct ReaderStats {
 }
 
 /// `formats-loop <env 0.9> <env 1.0> <db|-> <seconds> <seed> [--keys N]
-/// [--max-commits N]` (rpeer only): both data-file formats in one process.
-/// Opens the first environment as LMDB 0.9 and the second as LMDB 1.0 (each
-/// must be in that format, or not exist yet) and keeps both open; runs the
-/// loop of `writer-loop` on each in a thread of its own (seeds `seed` and
-/// `seed + 1`), while the main thread checks snapshots of both in turn as
-/// `reader-loop` does (also that `#commits` never goes back), until
-/// `<seconds>` pass. Prints `READY` once both writers have committed, then
-/// per environment `writer format=<f> commits=.. aborts=.. nested_commits=..
-/// nested_aborts=.. last_commit=..` and `reader format=<f> reads=..
-/// first_commit=.. last_commit=.. meta_races=0`.
+/// [--max-commits N]`: both data-file formats in one process. Only rpeer
+/// has it.
 ///
-/// The C peers cannot do this (each C library has one format), so they
+/// 1. Opens the first environment as LMDB 0.9 and the second as LMDB 1.0,
+///    and keeps both open. Each must be in that format, or not exist yet.
+/// 2. Runs the loop of `writer-loop` on each, in a thread of its own, with
+///    the seeds `seed` and `seed + 1`.
+/// 3. Meanwhile the main thread checks snapshots of both in turn, as
+///    `reader-loop` does, until `<seconds>` pass. It also checks that
+///    `#commits` never goes back.
+///
+/// Prints `READY` once both writers have committed. Then it prints two
+/// lines per environment:
+///
+/// * `writer format=<f> commits=.. aborts=.. nested_commits=..
+///   nested_aborts=.. last_commit=..`
+/// * `reader format=<f> reads=.. first_commit=.. last_commit=..
+///   meta_races=0`
+///
+/// The C peers cannot do this, because each C library has one format. They
 /// list the command as not implemented.
 pub fn cmd_formats_loop(o: &mut Opts) -> CmdResult {
     if o.format.is_some() {
@@ -794,9 +829,9 @@ pub fn cmd_formats_loop(o: &mut Opts) -> CmdResult {
     Ok(())
 }
 
-/// The main thread of `formats-loop`: once both writers have committed
-/// (`committed[k]`), check snapshots of `envs` in turn until `deadline`;
-/// at least one of each.
+/// The main thread of `formats-loop`. Once both writers have committed
+/// (`committed[k]`), it checks snapshots of `envs` in turn until
+/// `deadline`, and at least one of each.
 fn formats_reader<T>(
     envs: &[Environment; 2],
     db: Option<&str>,
@@ -805,7 +840,7 @@ fn formats_reader<T>(
     writers: &[std::thread::ScopedJoinHandle<'_, T>],
 ) -> CmdResult<[ReaderStats; 2]> {
     while !committed.iter().all(|c| c.load(Ordering::SeqCst)) {
-        // A writer only stops before its first commit if it failed; its
+        // A writer only stops before its first commit if it failed. Its
         // error is reported when it is joined.
         let failed = committed
             .iter()

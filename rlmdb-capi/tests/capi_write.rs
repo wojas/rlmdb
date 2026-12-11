@@ -1,12 +1,18 @@
 //! `tests/c/capi_write.c` exercises every write-side function of the C API
-//! and its error codes. It runs against the C library first (the oracle:
-//! the expectations hold for C LMDB 0.9.37) and then against the Rust
-//! library; both must report no failures, and the traces they print (`T
-//! ...` lines: statistics, counts, keys and values they observe) must be
-//! identical. Known gaps of the Rust implementation are printed by the
-//! Rust build (see DETAILS.md). Every environment the two runs leave behind
-//! (including the copies) must pass the C peer's page audit
-//! (`check-freelist`).
+//! and its error codes.
+//!
+//! It runs against the C library first. That is the oracle: the
+//! expectations hold for C LMDB 0.9.37. Then it runs against the Rust
+//! library.
+//!
+//! * Both must report no failures.
+//! * The traces that they print must be identical. Those are the `T ...`
+//!   lines: statistics, counts, keys and values that they observe.
+//! * Every environment that the two runs leave behind, the copies
+//!   included, must pass the page audit of the C peer (`check-freelist`).
+//!
+//! Known gaps of the Rust implementation are printed by the Rust build
+//! (see DETAILS.md).
 
 mod common;
 
@@ -17,8 +23,8 @@ use common::*;
 fn run_capi_write(lib: Lib) -> String {
     let b = builder();
     let exe = b.test_program("capi_write", lib);
-    // The program writes copies into it (`mdb_env_copy`): on the disk, see
-    // `Builder::disk_scratch`.
+    // The program writes copies into it (`mdb_env_copy`), so it is on the
+    // disk, see `Builder::disk_scratch`.
     let scratch = b.disk_scratch(&format!("write-{}", lib.name()));
     let out = run_in(lib, &exe, &scratch);
     check_environments(&scratch);

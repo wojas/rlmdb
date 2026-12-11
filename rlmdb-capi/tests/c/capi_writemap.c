@@ -4,24 +4,30 @@
  *
  * Built against C LMDB 0.9 and C LMDB 1.0 (the oracles, each with its
  * lmdb.h) and against the Rust libraries (-DLMDB_RUST): librlmdb with
- * 0.9's lmdb.h and with its own headers, and the LMDB 1.0 stub. rlmdb
- * does not use a writable map, but what the flag changes through the API
- * is C's: mdb_env_get_flags reports it, mdb_env_set_flags cannot change
- * it, a read-only open drops it, and nested write transactions are
- * refused (MDB_BAD_TXN, C 0.9's code; C 1.0 returns EINVAL there, and
- * also allows read-only children, which rlmdb does not have: C10_RC()
- * marks what only C 1.0 returns).
+ * the lmdb.h of 0.9 and with its own headers, and the LMDB 1.0 stub.
+ *
+ * rlmdb does not use a writable map. But what the flag changes through
+ * the API is that of C:
+ *
+ * - mdb_env_get_flags reports it.
+ * - mdb_env_set_flags cannot change it.
+ * - A read-only open drops it.
+ * - Nested write transactions are refused with MDB_BAD_TXN, the code of
+ *   C 0.9. C 1.0 returns EINVAL there. It also allows read-only
+ *   children, which rlmdb does not have. C10_RC() marks what only C 1.0
+ *   returns.
  *
  * Every build prints the same trace ("T ..." lines). The same writes run
  * in <scratch>/writemap (with MDB_WRITEMAP) and in <scratch>/plain
- * (without), each followed by a compacting copy (<name>-copy); the test
- * compares the files the Rust builds leave in the two. Their trace lines
- * start with the environment's name.
+ * (without). Each is followed by a compacting copy (<name>-copy). The
+ * test compares the files that the Rust builds leave in the two. Their
+ * trace lines start with the name of the environment.
  *
  * On OpenBSD the Rust builds refuse MDB_WRITEMAP for an open for writing
- * (ENOTSUP; rlmdb/src/os/mod.rs): there the writemap environment's
- * trace is the single line "T writemap: open refused" (WRITEMAP_REFUSED).
- * A read-only open with the flag works everywhere (it drops the flag).
+ * (ENOTSUP, rlmdb/src/os/mod.rs). There the trace of the writemap
+ * environment is the single line "T writemap: open refused"
+ * (WRITEMAP_REFUSED). A read-only open with the flag works everywhere,
+ * because it drops the flag.
  *
  * Prints "capi_writemap: N checks, F failures" and exits 1 on failures.
  */
@@ -48,9 +54,9 @@ static int checks, failures;
 	} } while (0)
 #define OK(expr) RC(expr, 0)
 
-/* C LMDB 1.0 itself (its lmdb.h, not a Rust build): C10_RC(c10, other)
- * is c10 there, other everywhere else (C 0.9 and the Rust builds, whose
- * return codes stay 0.9's). */
+/* C LMDB 1.0 itself: its lmdb.h, not a Rust build. C10_RC(c10, other)
+ * is c10 there, and other everywhere else. Everywhere else is C 0.9 and
+ * the Rust builds, whose return codes stay those of 0.9. */
 #if MDB_VERSION_MAJOR >= 1 && !defined(LMDB_RUST)
 #define C10_RC(c10, other) (c10)
 #else
@@ -58,7 +64,7 @@ static int checks, failures;
 #endif
 
 /* rlmdb refuses MDB_WRITEMAP for an open for writing on OpenBSD, which
- * keeps a file's maps apart from its descriptors; C accepts it. */
+ * keeps the maps of a file apart from its descriptors. C accepts it. */
 #if defined(LMDB_RUST) && defined(__OpenBSD__)
 #define WRITEMAP_REFUSED 1
 #else
@@ -72,7 +78,8 @@ static int checks, failures;
 /* The same in writes(), after the environment's name. */
 #define NTRC(what, expr) T("%s: %s: %d", name, what, (expr))
 
-/* The flags this program sets; mdb_env_get_flags is traced through it. */
+/* The flags that this program sets. mdb_env_get_flags is traced through
+ * it. */
 #define FLAG_MASK (MDB_WRITEMAP | MDB_RDONLY | MDB_NOTLS | MDB_MAPASYNC | MDB_NOSYNC)
 
 static char scratch[1024];
@@ -92,8 +99,8 @@ static void env_path(char *path, size_t size, const char *name)
 	mkdir(path, 0775);
 }
 
-/* A new environment handle of the format asked for: the 1.0 libraries
- * create 1.0 environments, librlmdb is told which. */
+/* A new environment handle of the format asked for. The 1.0 libraries
+ * create 1.0 environments, and librlmdb is told which. */
 static MDB_env *create_env(void)
 {
 	MDB_env *env;
@@ -104,7 +111,7 @@ static MDB_env *create_env(void)
 	return env;
 }
 
-/* The environment <scratch>/<name>, opened with flags; NULL where the
+/* The environment <scratch>/<name>, opened with flags. NULL where the
  * open is refused (WRITEMAP_REFUSED). */
 static MDB_env *open_env(const char *name, unsigned int flags)
 {
@@ -139,8 +146,9 @@ static void put(MDB_txn *txn, MDB_dbi dbi, const char *k, const char *d)
 	OK(mdb_put(txn, dbi, &key, &data, 0));
 }
 
-/* The value of k in txn (at most 20 bytes of it), "-" if there is none
- * (in one of four buffers, so that a trace line can show several). */
+/* The value of k in txn, at most 20 bytes of it, or "-" if there is
+ * none. It is in one of four buffers, so that a trace line can show
+ * several. */
 static const char *get(MDB_txn *txn, MDB_dbi dbi, const char *k)
 {
 	static char bufs[4][32];
@@ -154,10 +162,10 @@ static const char *get(MDB_txn *txn, MDB_dbi dbi, const char *k)
 	return buf;
 }
 
-/* With MDB_WRITEMAP: a nested write transaction is refused (MDB_BAD_TXN;
- * C 1.0: EINVAL), a read-only one too (C 1.0 allows it), and neither
- * changes the parent. Without it: nothing (the writes must stay the
- * same in both environments). */
+/* With MDB_WRITEMAP a nested write transaction is refused (MDB_BAD_TXN;
+ * C 1.0: EINVAL). A read-only one is refused too, which C 1.0 allows.
+ * Neither changes the parent. Without MDB_WRITEMAP this does nothing:
+ * the writes must stay the same in both environments. */
 static void try_children(MDB_txn *txn, int writemap)
 {
 	MDB_txn *child = NULL;
@@ -261,8 +269,8 @@ static void writes(const char *name, unsigned int flags)
 	NTRC("copy2(COMPACT)", mdb_env_copy2(env, path, MDB_CP_COMPACT));
 	mdb_env_close(env);
 
-	/* A read-only open drops MDB_WRITEMAP (also where an open for
-	 * writing with it is refused). */
+	/* A read-only open drops MDB_WRITEMAP, also where an open for
+	 * writing with it is refused. */
 	env = open_env(name, MDB_WRITEMAP | MDB_RDONLY);
 	T("%s: read-only: flags %#x", name, env_flags(env));
 	RC(mdb_txn_begin(env, NULL, 0, &txn), C10_RC(MDB_IS_READONLY, EACCES));

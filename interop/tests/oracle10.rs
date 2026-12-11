@@ -1,11 +1,15 @@
 //! The LMDB 1.0 oracle: the C library, tools and `mtest*` programs that
 //! `build.rs` builds from the pinned `mdb.RE/1.0` commit (see `README.md`).
 //!
-//! The tests check that the 1.0 build is what it claims to be (version, data
-//! and lock formats), pin the 1.0 layout numbers the Rust implementation of
-//! the 1.0 format will have to reproduce (page header, `MDB_ovpage`, lock-file
-//! header, `MDB_LOCK_FORMAT`, maximum key size), and show how the two C
-//! versions refuse each other's environments.
+//! The tests do three things:
+//!
+//! * They check that the 1.0 build is what it claims to be: version, data
+//!   and lock formats.
+//! * They pin the 1.0 layout numbers that the Rust implementation of the
+//!   1.0 format must reproduce: page header, `MDB_ovpage`, lock-file
+//!   header, `MDB_LOCK_FORMAT`, maximum key size.
+//! * They show how the two C versions refuse the environments of each
+//!   other.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -30,8 +34,8 @@ fn run(bin: &Path, args: &[&OsString], stdin: Option<&[u8]>) -> Output {
 /// One record, `key` = `val`, in `mdb_dump` format.
 const DUMP: &[u8] = b"VERSION=3\nformat=bytevalue\nHEADER=END\n 6b6579\n 76616c\nDATA=END\n";
 
-/// A new environment holding [`DUMP`], written by `mdb_load` (`load`: the
-/// 0.9 or the 1.0 build).
+/// A new environment holding [`DUMP`], written by `mdb_load`. `load` is
+/// the 0.9 or the 1.0 build.
 fn loaded_env(load: &Path) -> TestEnv {
     let env = TestEnv::new().expect("temp env");
     let path = env.path().as_os_str().to_owned();
@@ -128,9 +132,10 @@ fn log2_mod(p2: u64, n: u32) -> u64 {
 }
 
 /// `MDB_LOCK_FORMAT` is the lock version in the low 12 bits plus
-/// `MDB_lock_desc`, which mdb.c computes from the lock type and the sizes
-/// of the lock-file items. Recomputing it from the sizes `layout_dump10`
-/// prints pins the formula a Rust 1.0 lock file must follow.
+/// `MDB_lock_desc`. mdb.c computes `MDB_lock_desc` from the lock type and
+/// the sizes of the lock-file items. Recomputing it from the sizes that
+/// `layout_dump10` prints pins the formula that a Rust 1.0 lock file must
+/// follow.
 #[test]
 fn lock_format() {
     let l = layout10();
@@ -164,9 +169,9 @@ fn lock_format() {
     println!("lock_mode={} MDB_LOCK_FORMAT={format:#x}", l.lock_mode);
 }
 
-/// The lock-file header of 1.0: `mtb_txnid` and `mtb_numreaders` moved in
-/// front of the reader lock, and with named semaphores (macOS) the names are
-/// an 8-byte hash and there is no second cache line for the writer lock.
+/// The lock-file header of 1.0. `mtb_txnid` and `mtb_numreaders` moved in
+/// front of the reader lock. With named semaphores (macOS) the names are
+/// an 8-byte hash, and there is no second cache line for the writer lock.
 #[test]
 fn lock_file_header() {
     let l = layout10();
@@ -210,9 +215,9 @@ fn lock_file_header() {
                 u64::from(!cfg!(target_os = "android"))
             );
         }
-        // System V semaphores (OpenBSD, NetBSD, DragonFly): the set's id
-        // and the reader flag, two `int`s, follow the reader count; the
-        // writer flag has the second cache line (`COMPATIBILITY.md`,
+        // System V semaphores (OpenBSD, NetBSD, DragonFly). The id of the
+        // set and the reader flag, two `int`s, follow the reader count.
+        // The writer flag has the second cache line (`COMPATIBILITY.md`,
         // `format::lockfile::LOCK_V10`).
         "sysv_sem" => {
             assert_eq!(get("offsetof(MDB_txbody.mtb_semid)"), 20);
@@ -229,9 +234,11 @@ fn lock_file_header() {
     assert_eq!(get("offsetof(MDB_txninfo.mti_readers[1])"), readers + 64);
 }
 
-/// 1.0 computes the maximum key size from the page size at open:
-/// `nodemax = (((psize - PAGEHDRSZ) / 2) & !1) - sizeof(indx_t)`, `maxkey =
-/// nodemax - NODESIZE - sizeof(MDB_db)` (mdb10.c `mdb_env_open2`).
+/// 1.0 computes the maximum key size from the page size at open (mdb10.c
+/// `mdb_env_open2`):
+///
+/// * `nodemax = (((psize - PAGEHDRSZ) / 2) & !1) - sizeof(indx_t)`,
+/// * `maxkey = nodemax - NODESIZE - sizeof(MDB_db)`.
 #[test]
 fn max_key_size() {
     let os = get("os_page_size").min(get("MAX_PAGESIZE"));
@@ -286,8 +293,8 @@ fn layout_dumps_line_up() {
             "offsetof(MDB_txninfo.mt2.mt2_wmname)",
             "sizeof(MDB_txninfo.mt2.mt2_wmname)",
         ]),
-        // OpenBSD, NetBSD, DragonFly: 0.9 names its semaphores, 1.0 keeps
-        // the id of a System V set (and has `mt2`, for the writer flag).
+        // OpenBSD, NetBSD, DragonFly: 0.9 names its semaphores. 1.0 keeps
+        // the id of a System V set, and has `mt2` for the writer flag.
         "sysv_sem" => expected09.extend([
             "offsetof(MDB_txbody.mtb_rmname)",
             "sizeof(MDB_txbody.mtb_rmname)",
@@ -329,14 +336,16 @@ fn layout_dumps_line_up() {
 
 /// A C 0.9 process and a C 1.0 process refuse each other's environments.
 ///
-/// On a closed environment the opener is exclusive: it re-initialises the
+/// On a closed environment the opener is exclusive. It re-initialises the
 /// lock file for its own version and then rejects the data file as
-/// `MDB_INVALID`, because the meta page sits after a 16- or 24-byte page
-/// header and the other version's header check fails before it reaches the
+/// `MDB_INVALID`. The meta page sits after a 16- or 24-byte page header,
+/// so the header check of the other version fails before it reaches the
 /// version word. The data file is not touched, and the right version still
-/// reads it. While a process of the other version holds the environment
-/// open, the opener is not exclusive and fails on the lock file's format
-/// word with `MDB_VERSION_MISMATCH`.
+/// reads it.
+///
+/// While a process of the other version holds the environment open, the
+/// opener is not exclusive. It fails on the format word of the lock file
+/// with `MDB_VERSION_MISMATCH`.
 #[test]
 fn versions_refuse_each_other() {
     let wait = OsString::from("60");
@@ -407,13 +416,15 @@ fn cpeer10_fills_and_verifies() {
 }
 
 /// Every 1.0 `mtest*` program that is built runs to completion, and leaves
-/// an environment that the 1.0 `mdb_stat` reads (the encrypted ones need
-/// their key, which `mdb_stat` does not have). Not the `MDB_REMAP_CHUNKS`
-/// programs (`mtest_remap`; `mtest_enc*`, encryption implies the flag) on
-/// OpenBSD: for some of the sequences `rand()` gives them, C 1.0 fails its
-/// own assertions there (`mdb_page_touch`, `mdb_page_dirty`), and
-/// OpenBSD's `rand()` is random unless seeded with `srand_deterministic`,
-/// so every run differs from the fixed sequences of Linux and macOS.
+/// an environment that the 1.0 `mdb_stat` reads. The encrypted ones are
+/// not read: they need their key, which `mdb_stat` does not have.
+///
+/// The `MDB_REMAP_CHUNKS` programs do not run on OpenBSD. Those are
+/// `mtest_remap` and `mtest_enc*`, because encryption implies the flag.
+/// For some of the sequences that `rand()` gives them, C 1.0 fails its own
+/// assertions there (`mdb_page_touch`, `mdb_page_dirty`). The `rand()` of
+/// OpenBSD is random unless seeded with `srand_deterministic`, so every
+/// run differs from the fixed sequences of Linux and macOS.
 #[test]
 fn mtests10_run() {
     for name in bins::MTESTS10.iter().filter(|n| {

@@ -1,19 +1,23 @@
 #!/bin/sh
 # Run a command for the Rust workspace in a Termux container
-# (termux/termux-docker): Android's C library (bionic) and Termux's
-# packages (Rust, clang) on the Docker host's Linux kernel. This is how
-# rlmdb is tested on Android without a device or an emulator. The tests
-# build the C reference libraries with Termux's clang against bionic, as
-# the Rust code is built, so C and Rust share Android's lock file there.
+# (termux/termux-docker). The container has the C library of Android,
+# bionic, and the packages of Termux (Rust, clang). It runs on the Linux
+# kernel of the Docker host. This is how rlmdb is tested on Android
+# without a device or an emulator.
+#
+# The tests build the C reference libraries with the clang of Termux
+# against bionic, as the Rust code is built. So C and Rust share the lock
+# file of Android there.
 #
 # Usage: scripts/termux-test.sh [command...]
 #   default: cargo test --workspace --no-fail-fast
 # Environment:
-#   TERMUX_TEST_IMAGE  image to use (default termux/termux-docker with the
-#                      host's architecture as its tag: x86_64 or aarch64)
-#   TERMUX_TEST_MEMORY memory limit of the container (docker run --memory;
-#                      default 2g, see AGENTS.md section 8; empty or 0 for
-#                      no limit)
+#   TERMUX_TEST_IMAGE  image to use. The default is termux/termux-docker
+#                      with the architecture of the host as its tag,
+#                      x86_64 or aarch64.
+#   TERMUX_TEST_MEMORY memory limit of the container, for docker run
+#                      --memory. The default is 2g, see AGENTS.md section
+#                      8. Empty or 0 means no limit.
 #   TERMUX_TEST_KEEP   1 keeps the container (named rlmdb-termux-<pid>)
 #   RLMDB_TEST_SCOPE   passed on to the tests
 #

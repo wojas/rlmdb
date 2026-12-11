@@ -1,53 +1,78 @@
 //! The lock file and its reader table, and the in-memory reader table of
 //! an environment without a lock file.
 //!
-//! Readers do not lock anything while they read. They advertise the snapshot
-//! they use in a slot of the shared reader table, so that writers know which
-//! freed pages must not be reused yet (`mdb_find_oldest`). The table lives in
-//! the lock file (`lock.mdb` or `<path>-lock`), memory-mapped by every
-//! process using the environment.
+//! # The reader table
 //!
-//! An environment without a lock file (`MDB_NOLOCK`, or read-only on a
-//! read-only file system) has no shared table. C then does not track
-//! readers at all: `mdb_find_oldest` returns the writer's txnid minus one,
-//! so a write transaction may reuse pages a read transaction of the same
-//! process still reads (`lmdb.h` makes that the caller's problem). Here the
-//! environment keeps a `LocalReaders` table instead, which tracks the read
-//! transactions of this process exactly as the lock file's table would; only
-//! other processes are the caller's business, as in C
-//! (`KNOWN_C_BUGS.md` row 35). All `NO_LOCK` handles of one data file in the
-//! process share one table (`registry::LocalShared`). `ReaderTable` is the
-//! environment's choice of the two.
+//! Readers do not lock anything while they read. They advertise the
+//! snapshot they use in a slot of the shared reader table. Writers then
+//! know which freed pages must not be reused yet (`mdb_find_oldest`). The
+//! table lives in the lock file (`lock.mdb` or `<path>-lock`), which
+//! every process that uses the environment maps into memory.
 //!
-//! C counterparts and behaviours kept exactly:
+//! # Without a lock file
 //!
-//! * `LockRegion::open` = `mdb_env_setup_locks` (mdb.c line 4882) with
-//!   `mdb_env_excl_lock` (line 4741): try an exclusive `fcntl` lock on byte 0;
-//!   if we get it nobody else has the environment open, so we (re)initialise
-//!   the table and the shared mutexes; otherwise we wait for a shared lock and
-//!   validate magic and format. The exclusive opener downgrades to shared at
-//!   the end of the open (`LockRegion::downgrade`, `mdb_env_share_locks`),
-//!   publishing the current txnid in `mti_txnid` first. Not kept: where the
-//!   last user removes the semaphores when it closes, an opener that finds
-//!   them gone probes again instead of failing (`KNOWN_C_BUGS.md` row 47).
-//! * The lock file has the version of the environment's data format
-//!   ([`LockLayout`]: version 1 for LMDB 0.9, version 2 for LMDB 1.0,
-//!   `mdb_env_setup_locks` at mdb10.c line 5957). The protocol is the same in
-//!   both; only the offsets, the `mti_format` word and, on macOS, how the
-//!   semaphores are named differ. A table of the other version is
-//!   `MDB_VERSION_MISMATCH` while someone else holds the file, and is
-//!   re-initialised in our version by an exclusive opener, as C does.
-//! * Reader liveness: each process holds an exclusive lock on byte `pid` of
-//!   the lock file once it has started a read transaction
-//!   (`mdb_reader_pid(Pidset)`); `LockRegion::reader_check` probes those
-//!   locks with `F_GETLK` to clear slots of dead processes
-//!   (`mdb_reader_check0`, line 10403). On Windows readers take no such
-//!   lock (`MDB_PIDLOCK` is 0) and the check asks whether the process still
-//!   exists (`os::pid_alive`), as C does there.
-//! * Slot allocation (`LockRegion::acquire_slot`) happens under the reader
-//!   mutex and follows the careful publication order of `mdb_txn_renew0`
-//!   (line 2758): reset the slot, publish it in `mti_numreaders`, then claim
-//!   it by writing our pid.
+//! An environment without a lock file has no shared table. That is one
+//! opened with `MDB_NOLOCK`, or a read-only one on a read-only file
+//! system.
+//!
+//! C then does not track readers at all. `mdb_find_oldest` returns the
+//! txnid of the writer minus one. So a write transaction may reuse pages
+//! that a read transaction of the same process still reads. `lmdb.h`
+//! makes that the problem of the caller.
+//!
+//! Here the environment keeps a `LocalReaders` table instead. It tracks
+//! the read transactions of this process exactly as the table of the
+//! lock file would. Only other processes are the business of the caller,
+//! as in C (`KNOWN_C_BUGS.md` row 35). All `NO_LOCK` handles of one data
+//! file in the process share one table (`registry::LocalShared`).
+//!
+//! `ReaderTable` is the choice of the environment between the two.
+//!
+//! # What follows C exactly
+//!
+//! **Opening.** `LockRegion::open` is `mdb_env_setup_locks` (mdb.c line
+//! 4882) with `mdb_env_excl_lock` (line 4741):
+//!
+//! 1. It tries an exclusive `fcntl` lock on byte 0.
+//! 2. If it gets the lock, nobody else has the environment open. It
+//!    then initialises the table and the shared mutexes, whatever the
+//!    file held.
+//! 3. Otherwise it waits for a shared lock, and validates magic and
+//!    format.
+//!
+//! The exclusive opener downgrades to a shared lock at the end of the
+//! open (`LockRegion::downgrade`, `mdb_env_share_locks`). It publishes
+//! the current txnid in `mti_txnid` first.
+//!
+//! One thing is not kept. Where the last user removes the semaphores
+//! when it closes, an opener that finds them gone probes again and does
+//! not fail (`KNOWN_C_BUGS.md` row 47).
+//!
+//! **The version of the lock file.** The lock file has the version of the
+//! data format of the environment ([`LockLayout`]). That is version 1 for
+//! LMDB 0.9 and version 2 for LMDB 1.0 (`mdb_env_setup_locks` at mdb10.c
+//! line 5957). The protocol is the same in both. Only three things
+//! differ: the offsets, the `mti_format` word and, on macOS, how the
+//! semaphores are named.
+//!
+//! A table of the other version is `MDB_VERSION_MISMATCH` while someone
+//! else holds the file. An exclusive opener initialises it again in our
+//! version, as C does.
+//!
+//! **Reader liveness.** Each process holds an exclusive lock on byte
+//! `pid` of the lock file once it has started a read transaction
+//! (`mdb_reader_pid(Pidset)`). `LockRegion::reader_check` probes those
+//! locks with `F_GETLK`, to clear the slots of dead processes
+//! (`mdb_reader_check0`, line 10403).
+//!
+//! On Windows readers take no such lock (`MDB_PIDLOCK` is 0). The check
+//! asks whether the process still exists (`os::pid_alive`), as C does
+//! there.
+//!
+//! **Slot allocation.** `LockRegion::acquire_slot` runs under the reader
+//! mutex. It follows the careful publication order of `mdb_txn_renew0`
+//! (line 2758): reset the slot, publish it in `mti_numreaders`, then
+//! claim it by writing our pid.
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -93,20 +118,22 @@ pub fn format_reader_list(readers: &[ReaderInfo]) -> String {
 }
 
 /// Where the read transactions of an environment advertise their
-/// snapshots: the lock file's table, shared with other processes, or,
-/// without a lock file, an in-memory table of this process's readers.
+/// snapshots. That is the table of the lock file, which is shared with
+/// other processes. Without a lock file it is an in-memory table of the
+/// readers of this process.
 pub(crate) enum ReaderTable {
     /// The lock file (`me_txns`).
     Shared(LockRegion),
-    /// No lock file (`me_txns == NULL` in C, which tracks no readers then):
-    /// the in-memory table, shared by every `NO_LOCK` handle of the file.
+    /// No lock file. This is the in-memory table, shared by every
+    /// `NO_LOCK` handle of the file. In C `me_txns` is NULL then, and C
+    /// tracks no readers.
     Local(Arc<LocalShared>),
 }
 
 impl ReaderTable {
     /// `mdb_find_oldest`: the oldest snapshot still in use by a reader, or
-    /// `txnid - 1` if there is none older. Without a lock file, the readers
-    /// of this process.
+    /// `txnid - 1` if there is none older. Without a lock file only the
+    /// readers of this process are looked at.
     pub(crate) fn find_oldest(&self, txnid: u64) -> u64 {
         match self {
             ReaderTable::Shared(lock) => lock.find_oldest(txnid),
@@ -114,9 +141,10 @@ impl ReaderTable {
         }
     }
 
-    /// Whether a read transaction uses snapshot `txnid` (for
-    /// [`Environment::rollback`](crate::core::Environment::rollback)).
-    /// Without a lock file, the readers of this process.
+    /// Whether a read transaction uses snapshot `txnid`.
+    /// [`Environment::rollback`](crate::core::Environment::rollback) asks
+    /// this. Without a lock file only the readers of this process are
+    /// looked at.
     pub(crate) fn pins(&self, txnid: u64) -> bool {
         match self {
             ReaderTable::Shared(lock) => lock.pins(txnid),
@@ -137,14 +165,16 @@ enum Attempt {
     LocksRemoved,
 }
 
-/// The open lock file: its mapping, the shared mutexes and our bookkeeping
-/// (`me_lfd`, `me_txns`, `me_rmutex`/`me_wmutex`, `me_live_reader`,
-/// `me_close_readers`).
+/// The open lock file: its mapping, the shared mutexes and our
+/// bookkeeping. In C these are `me_lfd`, `me_txns`, `me_rmutex`,
+/// `me_wmutex`, `me_live_reader` and `me_close_readers`.
 pub(crate) struct LockRegion {
-    /// Shared mutexes; an `Option` only so `Drop` can close them first.
+    /// The shared mutexes. They are in an `Option` only so that `Drop`
+    /// can close them first.
     locks: Option<SharedLocks>,
-    /// The mapped `MDB_txninfo`. Declared before `file` so it is unmapped
-    /// before the descriptor (and with it our record locks) goes away.
+    /// The mapped `MDB_txninfo`. It is declared before `file`, so that it
+    /// is unmapped before the descriptor goes away, and our record locks
+    /// with it.
     map: LockMap,
     file: File,
     /// Where the fields are: the lock-file version of the data format.
@@ -157,51 +187,64 @@ pub(crate) struct LockRegion {
     exclusive: Mutex<bool>,
     /// `me_live_reader`: whether we hold the lock on byte `pid`.
     live_reader: Mutex<bool>,
-    /// `me_close_readers`: highest `mti_numreaders` we have seen, i.e. how
-    /// many slots `Drop` must scan for leftovers of this process.
+    /// `me_close_readers`: the highest `mti_numreaders` we have seen. That
+    /// is how many slots `Drop` must scan for leftovers of this process.
     close_readers: AtomicU32,
 }
 
 impl LockRegion {
-    /// Opens (creating if needed) and maps the lock file at `path`, with
-    /// the layout `layout`, as `mdb_env_setup_locks` does. Returns
-    /// `Ok(None)` for a read-only environment on a read-only file system
-    /// (no lock file is used then).
+    /// Opens the lock file at `path` and maps it, with the layout
+    /// `layout`, as `mdb_env_setup_locks` does. The file is created if
+    /// needed. Returns `Ok(None)` for a read-only environment on a
+    /// read-only file system, where no lock file is used.
+    ///
+    /// # The claim in the registry
     ///
     /// The file is claimed in `registration` before it is locked
-    /// ([`Registration::claim_lock_file`]): if this process has it open as
-    /// the lock file of another handle (under another name), the exclusive
-    /// lock below would be granted (record locks do not conflict within a
-    /// process) and the table re-initialised under that handle's readers.
+    /// ([`Registration::claim_lock_file`]). This process may have the
+    /// file open as the lock file of another handle, under another name.
+    /// The exclusive lock below would then be granted, because record
+    /// locks do not conflict within a process. The table would be
+    /// initialised again under the readers of that handle.
     ///
-    /// The exclusive opener writes a fresh table of `layout`'s version.
-    /// It does so only over a file that may be a lock file
+    /// # Validation
+    ///
+    /// The exclusive opener writes a fresh table of the version of
+    /// `layout`. It does so only over a file that may be a lock file
     /// ([`LockRegion::may_initialise`]). Any other file is refused with
     /// `MDB_INVALID` and is not changed.
     ///
     /// Everyone else validates the table:
     ///
     /// * A wrong magic is `MDB_INVALID`.
-    /// * A `mti_format` other than [`LockLayout::lock_format`] is
+    /// * An `mti_format` other than [`LockLayout::lock_format`] is
     ///   `MDB_VERSION_MISMATCH`. That is the other version, or the same
     ///   version built for another platform.
     ///
-    /// Where the last user of the environment removes the shared locks
-    /// (semaphores, [`LockObjects::removed_by_last_user`]), it does so
-    /// holding byte 0 exclusively, and an opener that failed its exclusive
-    /// probe while that process still held the environment open gets its
-    /// shared lock only after they are gone. (On Windows nobody removes the
-    /// named mutexes, but the kernel destroys them with the last user's
-    /// handles, which it closes before it releases the lock file: the
-    /// same.) C fails the open then
-    /// (`KNOWN_C_BUGS.md` row 47); we close the lock file, which releases the
-    /// shared lock, and start again with the exclusive probe, which then
-    /// either succeeds (we create the locks) or waits for the process that
-    /// does create them to downgrade. Locks are only ever created under the
-    /// exclusive lock, so every process that attaches uses the same ones.
-    /// After [`REMOVED_RETRIES`] tries (a lock file that names locks which
-    /// do not exist while other processes hold it open: damage), the open
-    /// fails with `ENOENT`.
+    /// # Shared locks that were removed
+    ///
+    /// On some systems the last user of the environment removes the
+    /// shared locks, which are semaphores
+    /// ([`LockObjects::removed_by_last_user`]). It does so while it holds
+    /// byte 0 exclusively. An opener may have failed its exclusive probe
+    /// while that process still held the environment open. It gets its
+    /// shared lock only after the semaphores are gone.
+    ///
+    /// On Windows nobody removes the named mutexes. But the kernel
+    /// destroys them with the handles of the last user, and it closes
+    /// those handles before it releases the lock file. The effect is the
+    /// same.
+    ///
+    /// C fails the open then (`KNOWN_C_BUGS.md` row 47). Here the open
+    /// closes the lock file, which releases the shared lock, and starts
+    /// again with the exclusive probe. The probe then either succeeds,
+    /// and we create the locks, or waits for the process that does create
+    /// them to downgrade. Locks are only ever created under the exclusive
+    /// lock, so every process that attaches uses the same ones.
+    ///
+    /// After [`REMOVED_RETRIES`] tries the open fails with `ENOENT`. That
+    /// takes a lock file that names locks which do not exist while other
+    /// processes hold it open, which is damage.
     ///
     /// [`LockObjects::removed_by_last_user`]: crate::format::lockfile::LockObjects::removed_by_last_user
     pub(crate) fn open(
@@ -219,8 +262,8 @@ impl LockRegion {
                 Attempt::LocksRemoved if retries < REMOVED_RETRIES => {
                     retries += 1;
                     // Openers that raced the same closer start again at
-                    // the same time; a pause lets the first one's probe
-                    // find the others gone.
+                    // the same time. A pause lets the probe of the first
+                    // one find the others gone.
                     std::thread::sleep(Duration::from_micros(200 * u64::from(retries.min(10))));
                 }
                 Attempt::LocksRemoved => return Err(Error::errno(libc::ENOENT)),
@@ -280,7 +323,8 @@ impl LockRegion {
 
         let map = LockMap::map(&file, len)?;
         let locks = if exclusive {
-            // Nobody else is using the table: (re)initialise it.
+            // Nobody else is using the table. Initialise it, whatever it
+            // held.
             let locks = SharedLocks::create(&map, &file, mode, layout)?;
             map.store_u32(TXNINFO_MAGIC, MDB_MAGIC);
             map.store_u32(TXNINFO_FORMAT, layout.lock_format);
@@ -297,8 +341,8 @@ impl LockRegion {
             match SharedLocks::attach(&map, layout)? {
                 Some(locks) => locks,
                 None => {
-                    // Dropping `map` and `file` releases our shared lock;
-                    // the next attempt claims the file again.
+                    // Dropping `map` and `file` releases our shared lock.
+                    // The next attempt claims the file again.
                     drop(map);
                     drop(file);
                     registration.release_lock_file();
@@ -345,7 +389,8 @@ impl LockRegion {
         Ok(head.starts_with(&MDB_MAGIC.to_ne_bytes()) || head.iter().all(|&b| b == 0))
     }
 
-    /// `true` if we hold the exclusive lock (we initialised the table).
+    /// `true` if we hold the exclusive lock. We initialised the table
+    /// then.
     pub(crate) fn is_exclusive(&self) -> bool {
         *self.exclusive.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -380,14 +425,18 @@ impl LockRegion {
         self.locks.as_ref().expect("lock region already closed")
     }
 
-    /// Locks the writer mutex (`me_wmutex`) for a write transaction,
-    /// blocking until other writers (threads or processes) are done.
+    /// Locks the writer mutex (`me_wmutex`) for a write transaction. Blocks
+    /// until other writers, threads or processes, are done.
     ///
-    /// If the previous owner died holding it (robust mutexes, Linux), this
-    /// repairs state as `mdb_mutex_failed` (mdb.c line 10463) does for the
-    /// writer: publish the txnid of the newest meta page in `mti_txnid`
-    /// (`newest_txnid`), so the next writer cannot overwrite pages that meta
-    /// refers to, clear dead readers, and mark the mutex consistent.
+    /// The previous owner may have died while it held the mutex. Robust
+    /// mutexes report that, on Linux. The call then repairs the state as
+    /// `mdb_mutex_failed` (mdb.c line 10463) does for the writer:
+    ///
+    /// 1. It publishes the txnid of the newest meta page (`newest_txnid`)
+    ///    in `mti_txnid`, so that the next writer cannot overwrite pages
+    ///    that this meta page refers to.
+    /// 2. It clears dead readers.
+    /// 3. It marks the mutex consistent.
     pub(crate) fn lock_writer(&self, newest_txnid: impl FnOnce() -> Result<u64>) -> Result<()> {
         let m = &self.locks().wmutex;
         match m.lock()? {
@@ -419,12 +468,14 @@ impl LockRegion {
         self.map.load_u64(self.layout.txnid)
     }
 
-    /// Sets `mti_txnid` (writers after commit, and dead-writer recovery).
+    /// Sets `mti_txnid`. Writers do this after a commit, and so does the
+    /// recovery after a dead writer.
     pub(crate) fn set_txnid(&self, txnid: u64) {
         self.map.store_u64(self.layout.txnid, txnid)
     }
 
-    /// `mti_numreaders` as stored (may exceed our slot count if corrupt).
+    /// `mti_numreaders` as stored. A corrupt value may exceed our slot
+    /// count.
     pub(crate) fn raw_num_readers(&self) -> u32 {
         self.map.load_u32(self.layout.num_readers)
     }
@@ -435,10 +486,11 @@ impl LockRegion {
         self.map.load_u32(TXNINFO_FORMAT)
     }
 
-    /// A copy of the header (`mt1` and `mt2`, everything before the reader
-    /// table), read through the mapping. (Reading the file through another
-    /// descriptor would drop this process's record locks when that
-    /// descriptor is closed.)
+    /// Returns a copy of the header, read through the mapping. The header
+    /// is `mt1` and `mt2`, everything before the reader table.
+    ///
+    /// Reading the file through another descriptor would drop the record
+    /// locks of this process when that descriptor is closed.
     #[cfg(test)]
     fn header(&self) -> Option<crate::format::lockfile::TxnInfoSnapshot> {
         crate::format::lockfile::TxnInfoSnapshot::read(
@@ -474,8 +526,8 @@ impl LockRegion {
             .store_u64(self.layout.reader_offset(i) + READER_TXNID, txnid)
     }
 
-    /// `mr_tid`: a `pthread_t` on Unix (8 bytes; 4 on illumos and
-    /// Solaris), a `DWORD` on Windows.
+    /// `mr_tid`. On Unix it is a `pthread_t`, which has 8 bytes, or 4 on
+    /// illumos and Solaris. On Windows it is a `DWORD`.
     fn slot_tid(&self, i: usize) -> u64 {
         let off = self.layout.reader_offset(i) + READER_TID;
         match READER_TID_SIZE {
@@ -494,8 +546,8 @@ impl LockRegion {
 
     // --- the reader mutex ---------------------------------------------------
 
-    /// Locks `me_rmutex`, repairing the table if its previous owner died
-    /// (`LOCK_MUTEX` + `mdb_mutex_failed` for the reader mutex).
+    /// Locks `me_rmutex`, repairing the table if its previous owner died.
+    /// This is `LOCK_MUTEX` and `mdb_mutex_failed` for the reader mutex.
     fn lock_readers(&self) -> Result<ReaderTableGuard<'_>> {
         let m = &self.locks().rmutex;
         match m.lock()? {
@@ -518,8 +570,9 @@ impl LockRegion {
     // --- reader slots -------------------------------------------------------
 
     /// Claims a free reader slot for this process, as `mdb_txn_renew0` does
-    /// for a read transaction without a slot. Returns the slot index; the
-    /// slot's txnid is `!0` (owned, not in a transaction).
+    /// for a read transaction without a slot. Returns the slot index. The
+    /// txnid of the slot is `!0`, which means owned but not in a
+    /// transaction.
     pub(crate) fn acquire_slot(&self) -> Result<usize> {
         {
             let mut live = self.live_reader.lock().unwrap_or_else(|e| e.into_inner());
@@ -554,15 +607,16 @@ impl LockRegion {
         Ok(i)
     }
 
-    /// `true` if slot `i` is still ours and idle (`mr_pid == me_pid` and
-    /// `mr_txnid == !0`); `mdb_txn_renew0` returns `MDB_BAD_RSLOT` otherwise.
+    /// `true` if slot `i` is still ours and idle, that is,
+    /// `mr_pid == me_pid` and `mr_txnid == !0`. `mdb_txn_renew0` returns
+    /// `MDB_BAD_RSLOT` otherwise.
     pub(crate) fn slot_is_idle_and_ours(&self, i: usize) -> bool {
         self.slot_pid(i) == self.pid && self.slot_txnid(i) == !0
     }
 
-    /// Publishes the current `mti_txnid` in slot `i` and returns it,
-    /// re-reading until both agree (ITS#7970: a writer may commit between
-    /// our read and our store).
+    /// Publishes the current `mti_txnid` in slot `i` and returns it. It
+    /// reads again until both agree, because a writer may commit between
+    /// our read and our store (ITS#7970).
     pub(crate) fn publish_current_txnid(&self, i: usize) -> u64 {
         loop {
             let t = self.txnid();
@@ -596,15 +650,16 @@ impl LockRegion {
         oldest
     }
 
-    /// Whether an occupied slot pins snapshot `txnid` (the slots
-    /// [`LockRegion::find_oldest`] looks at).
+    /// Whether an occupied slot pins snapshot `txnid`. It looks at the
+    /// slots that [`LockRegion::find_oldest`] looks at.
     pub(crate) fn pins(&self, txnid: u64) -> bool {
         (0..self.num_readers()).any(|i| self.slot_pid(i) != 0 && self.slot_txnid(i) == txnid)
     }
 
-    /// How many occupied slots pin a snapshot (`mr_txnid != (txnid_t)-1`):
-    /// `(of this process, of other processes)`. Not in C: the exclusivity
-    /// check of an incremental load (`core::incr`).
+    /// Returns how many occupied slots pin a snapshot
+    /// (`mr_txnid != (txnid_t)-1`), as
+    /// `(of this process, of other processes)`. This is not in C. It
+    /// serves the exclusivity check of an incremental load (`core::incr`).
     pub(crate) fn pinning_readers(&self) -> (usize, usize) {
         let (mut own, mut others) = (0, 0);
         for i in 0..self.num_readers() {
@@ -645,9 +700,10 @@ impl LockRegion {
         self.reader_check0(false)
     }
 
-    /// `mdb_reader_pid(Pidcheck)`: `false` only if the process is certainly
-    /// dead (nobody holds the lock on byte `pid`; on Windows, the process
-    /// does not exist any more).
+    /// `mdb_reader_pid(Pidcheck)`: returns `false` only if the process is
+    /// certainly dead. That is the case if nobody holds the lock on byte
+    /// `pid`. On Windows it is the case if the process does not exist any
+    /// more.
     fn pid_alive(&self, pid: i32) -> bool {
         os::pid_alive(&self.file, pid)
     }
@@ -710,10 +766,13 @@ impl LockRegion {
 }
 
 impl Drop for LockRegion {
-    /// The lock-file part of `mdb_env_close0`: clear any slot this process
-    /// still owns, close the shared locks (removing semaphores if we are the
-    /// last user), then unmap and close the file. Closing the file releases
-    /// our `fcntl` locks.
+    /// The lock-file part of `mdb_env_close0`:
+    ///
+    /// 1. Clear any slot that this process still owns.
+    /// 2. Close the shared locks. Semaphores are removed if we are the
+    ///    last user.
+    /// 3. Unmap and close the file. Closing the file releases our `fcntl`
+    ///    locks.
     ///
     /// Only the slots of the process that closes are cleared. C selects
     /// them with `getpid()` at the close. The process that opened the
@@ -747,25 +806,31 @@ impl Drop for LockRegion {
 /// `mr_txnid` of an entry that pins no snapshot (`(txnid_t)-1`).
 const IDLE: u64 = !0;
 
-/// The reader table of an environment without a lock file: the in-memory
-/// counterpart of the lock file's table, for the read transactions of this
-/// process (see the module documentation), in all handles of the file.
+/// The reader table of an environment without a lock file. It is the
+/// in-memory counterpart of the table of the lock file, see the module
+/// documentation. It holds the read transactions of this process, in all
+/// handles of the file.
 ///
-/// Each read transaction owns an entry ([`LocalSlot`]) as long as it (or
-/// the [`InactiveTxn`](crate::core::InactiveTxn) a reset leaves) lives, and
-/// publishes its snapshot's txnid in it, as in a lock-file slot. Owning,
-/// publishing, resetting and releasing are atomic operations on the entry;
-/// the mutex only guards the list, which claiming an entry and
-/// [`LocalReaders::find_oldest`] walk. Unlike the lock file's, the table has
-/// no fixed size: C has no limit on read transactions without a lock file
-/// either (no `MDB_READERS_FULL`).
+/// Each read transaction owns an entry ([`LocalSlot`]) as long as it
+/// lives. So does the [`InactiveTxn`](crate::core::InactiveTxn) that a
+/// reset leaves. The transaction publishes the txnid of its snapshot in
+/// the entry, as in a slot of the lock file.
+///
+/// Owning, publishing, resetting and releasing are atomic operations on
+/// the entry. The mutex only guards the list. Claiming an entry and
+/// [`LocalReaders::find_oldest`] walk the list.
+///
+/// Unlike the table of the lock file, this table has no fixed size. C has
+/// no limit on read transactions without a lock file either (no
+/// `MDB_READERS_FULL`).
 #[derive(Debug, Default)]
 pub(crate) struct LocalReaders {
-    /// Every entry ever claimed; released ones are reused.
+    /// Every entry ever claimed. Released ones are reused.
     entries: Mutex<Vec<Arc<LocalEntry>>>,
 }
 
-/// One entry of [`LocalReaders`] (an `MDB_reader` without pid and thread).
+/// One entry of [`LocalReaders`]. It is an `MDB_reader` without pid and
+/// thread.
 #[derive(Debug)]
 struct LocalEntry {
     /// The snapshot its owner reads (`mr_txnid`), or [`IDLE`].
@@ -779,19 +844,20 @@ struct LocalEntry {
 #[derive(Debug)]
 pub(crate) struct LocalSlot(Arc<LocalEntry>);
 
-/// [`LocalReaders`] locked with no entry owned
-/// ([`LocalReaders::lock_if_unowned`]); unlocks on drop.
+/// A [`LocalReaders`] that is locked while no entry is owned
+/// ([`LocalReaders::lock_if_unowned`]). It unlocks on drop.
 pub(crate) struct LocalReadersGuard<'a>(#[allow(dead_code)] MutexGuard<'a, Vec<Arc<LocalEntry>>>);
 
 impl LocalReaders {
-    /// Claims an entry for a read transaction, reusing a released one
-    /// first (the slot search of `mdb_txn_renew0`). Its txnid is [`IDLE`].
+    /// Claims an entry for a read transaction. A released entry is reused
+    /// first. This is the slot search of `mdb_txn_renew0`. The txnid of
+    /// the entry is [`IDLE`].
     pub(crate) fn acquire(&self) -> LocalSlot {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         // Entries are only claimed under the mutex, so a free one stays
         // free until we take it. The acquire load pairs with the release
-        // in `LocalSlot::drop`: the previous owner's last store (`IDLE`)
-        // comes before ours.
+        // in `LocalSlot::drop`. So the last store of the previous owner,
+        // `IDLE`, comes before ours.
         let entry = match entries.iter().find(|e| !e.owned.load(Ordering::Acquire)) {
             Some(e) => Arc::clone(e),
             None => {
@@ -807,13 +873,14 @@ impl LocalReaders {
         LocalSlot(entry)
     }
 
-    /// `mdb_find_oldest` over this process's readers: the oldest snapshot
-    /// one of them pins, or `txnid - 1` if there is none older.
+    /// `mdb_find_oldest` over the readers of this process: returns the
+    /// oldest snapshot that one of them pins, or `txnid - 1` if there is
+    /// none older.
     pub(crate) fn find_oldest(&self, txnid: u64) -> u64 {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        // Pairs with the fence in `LocalSlot::publish`: a reader whose
-        // publication we miss sees the committed txnid move when it
-        // re-checks it, and retries (`RoTxn::take_snapshot`).
+        // Pairs with the fence in `LocalSlot::publish`. A reader whose
+        // publication we miss sees the committed txnid move when it checks
+        // it again, and retries (`RoTxn::take_snapshot`).
         fence(Ordering::SeqCst);
         entries
             .iter()
@@ -831,11 +898,15 @@ impl LocalReaders {
             .any(|e| e.txnid.load(Ordering::SeqCst) == txnid)
     }
 
-    /// Locks the table if no read transaction owns an entry (also a reset
-    /// one, which may renew without the lock), `None` otherwise. While the
-    /// guard lives, no read transaction of any handle of the file can begin
-    /// ([`LocalReaders::acquire`] waits for it). Not in C: the exclusivity
-    /// check of an incremental load (`core::incr`).
+    /// Locks the table if no read transaction owns an entry. Returns
+    /// `None` otherwise. A reset transaction owns an entry too, and it
+    /// may renew without the lock.
+    ///
+    /// While the guard lives, no read transaction of any handle of the
+    /// file can begin. [`LocalReaders::acquire`] waits for the guard.
+    ///
+    /// This is not in C. It is the exclusivity check of an incremental
+    /// load (`core::incr`).
     pub(crate) fn lock_if_unowned(&self) -> Option<LocalReadersGuard<'_>> {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         // Pairs with the release in `LocalSlot::drop`.
@@ -855,8 +926,8 @@ impl LocalReaders {
 
 impl LocalSlot {
     /// Pins snapshot `txnid` (`r->mr_txnid = txnid`). Writers that look at
-    /// the table after this see it; see `RoTxn::take_snapshot` for those
-    /// that looked before.
+    /// the table after this see it. `RoTxn::take_snapshot` covers the
+    /// writers that looked before.
     pub(crate) fn publish(&self, txnid: u64) {
         self.0.txnid.store(txnid, Ordering::SeqCst);
         // Order the store before the caller's re-read of the committed
@@ -879,7 +950,7 @@ impl Drop for LocalSlot {
     }
 }
 
-/// Holds the reader-table mutex; unlocks on drop (`UNLOCK_MUTEX`).
+/// Holds the reader-table mutex. It unlocks on drop (`UNLOCK_MUTEX`).
 struct ReaderTableGuard<'a> {
     mutex: &'a SharedMutex,
 }
@@ -917,8 +988,8 @@ mod tests {
 
     use crate::format::lockfile::{LOCK_V09, LOCK_V10};
 
-    /// The lock file `path` (in a directory of its own), claimed in `reg`,
-    /// which must outlive it.
+    /// The lock file `path`, in a directory of its own. It is claimed in
+    /// `reg`, which must outlive it.
     fn open(
         path: &Path,
         layout: &'static LockLayout,
@@ -988,9 +1059,10 @@ mod tests {
         region.unlock_writer();
     }
 
-    /// An exclusive opener re-initialises a table of the other version in
-    /// its own. (Refusing it while another process holds the file needs a
-    /// second process: `interop/tests/lockfile10.rs`.)
+    /// An exclusive opener initialises a table of the other version again,
+    /// in its own version. Refusing such a table while another process
+    /// holds the file needs a second process, see
+    /// `interop/tests/lockfile10.rs`.
     #[test]
     fn exclusive_opener_reinitialises_other_version() {
         let dir = tempfile::tempdir().unwrap();
@@ -1033,7 +1105,8 @@ mod tests {
             .unwrap()
     }
 
-    /// Value of key `i` in round `round`: every seventh an overflow run.
+    /// The value of key `i` in round `round`. Every seventh value is an
+    /// overflow run.
     fn value(i: u32, round: u32, page_size: usize) -> Vec<u8> {
         let len = if i % 7 == 0 { 2 * page_size } else { 100 };
         let mut v = vec![(i ^ round) as u8; len];
@@ -1098,12 +1171,15 @@ mod tests {
         txn.core().map.slice(p as usize * ps, ps).unwrap()
     }
 
-    /// The reader's bytes did not change and none of its pages was reused.
+    /// Checks that the bytes of the reader did not change, and that none
+    /// of its pages was reused.
+    ///
     /// `freed` is the page use right after the first commit since the
-    /// reader began, which freed (nearly) all of its pages; such a page must
-    /// stay in the free record that freed it for as long as the reader
-    /// lives (`now`), and any other page of the snapshot must still be in a
-    /// tree, unchanged, or in a free record newer than the snapshot.
+    /// reader began. That commit freed nearly all pages of the reader.
+    /// Such a page must stay in the free record that freed it for as long
+    /// as the reader lives (`now`). Any other page of the snapshot must
+    /// still be in a tree, unchanged, or in a free record newer than the
+    /// snapshot.
     fn check_pinned(txn: &RoTxn<'_>, pinned: &Pinned<'_>, freed: &PageUse, now: &PageUse) {
         let ps = txn.env().page_size();
         let id = txn.id();
@@ -1130,8 +1206,8 @@ mod tests {
         }
     }
 
-    /// The first commit after a reader began freed most of its pages (so
-    /// [`check_pinned`] tests something).
+    /// The first commit after a reader began freed most of its pages. So
+    /// [`check_pinned`] tests something.
     fn assert_freed_most(pinned: &Pinned<'_>, id: u64, freed: &PageUse) {
         let n = pinned
             .pages
@@ -1141,9 +1217,9 @@ mod tests {
         assert!(n * 2 > pinned.pages.len(), "{n} of {}", pinned.pages.len());
     }
 
-    /// The pages that were free in `before` and have been reused since:
-    /// they are in a tree in `after`, or in a newer free record (reused,
-    /// then freed again).
+    /// Returns the pages that were free in `before` and have been reused
+    /// since. Such a page is in a tree in `after`, or in a newer free
+    /// record, which means it was reused and then freed again.
     fn reused<'a>(before: &'a PageUse, after: &'a PageUse) -> impl Iterator<Item = u64> + 'a {
         before.free.iter().filter_map(|(&p, &rec)| {
             let again = after.tree.contains(&p) || after.free.get(&p).is_some_and(|&r| r > rec);
@@ -1155,15 +1231,17 @@ mod tests {
         page_use(&env.begin_ro_txn().unwrap())
     }
 
-    /// A reader pins its snapshot while a dozen commits rewrite every page;
-    /// then it ends and its pages are reused. Returns the newest page use.
+    /// A reader pins its snapshot while a dozen commits rewrite every
+    /// page. Then it ends and its pages are reused. Returns the newest
+    /// page use.
     fn long_reader(flags: EnvironmentFlags) -> PageUse {
         long_reader_with(flags, false)
     }
 
-    /// [`long_reader`], with the writes in a second handle of the file if
-    /// `two_handles` (`NO_LOCK` only): its writers keep the pages of the
-    /// first handle's reader as if it were their own.
+    /// [`long_reader`]. With `two_handles` the writes go through a second
+    /// handle of the file, which is for `NO_LOCK` only. The writers of
+    /// that handle keep the pages of the reader of the first handle as if
+    /// it were their own.
     fn long_reader_with(flags: EnvironmentFlags, two_handles: bool) -> PageUse {
         let dir = tempfile::tempdir().unwrap();
         let env = scenario_env(dir.path(), flags);
@@ -1187,8 +1265,8 @@ mod tests {
         }
         let now = newest(writer);
         check_pinned(&reader, &pinned, &freed, &now);
-        // The writers did reuse pages meanwhile (the free ones of the
-        // reader's snapshot).
+        // The writers did reuse pages meanwhile, namely the free pages of
+        // the snapshot of the reader.
         assert!(
             reused(&pinned.uses, &now).next().is_some(),
             "no page was reused while the reader was live"
@@ -1217,8 +1295,9 @@ mod tests {
         assert_eq!(no_lock, locked);
     }
 
-    /// The reader in one `NO_LOCK` handle, the writers in another: the same
-    /// decisions as one handle with a lock file.
+    /// The reader is in one `NO_LOCK` handle and the writers are in
+    /// another. They make the same decisions as one handle with a lock
+    /// file.
     #[test]
     fn no_lock_handles_of_one_file_pin_each_others_pages() {
         let two = long_reader_with(EnvironmentFlags::NO_LOCK, true);
@@ -1226,9 +1305,9 @@ mod tests {
         assert_eq!(two, locked);
     }
 
-    /// A handle closed (on another thread) while another handle's reader
-    /// is live leaves the shared table alone: later handles' writers keep
-    /// the reader's pages.
+    /// A handle is closed, on another thread, while the reader of another
+    /// handle is live. That leaves the shared table alone. The writers of
+    /// later handles keep the pages of the reader.
     #[test]
     fn no_lock_closing_a_handle_keeps_the_other_handles_readers() {
         let dir = tempfile::tempdir().unwrap();
@@ -1259,9 +1338,9 @@ mod tests {
         crate::core::audit::audit(&c);
     }
 
-    /// One round of [`spilling_reader`]: half of the keys in a write
-    /// transaction, the other half in a nested one, both spilling. Returns
-    /// whether they spilled.
+    /// One round of [`spilling_reader`]. It writes half of the keys in a
+    /// write transaction and the other half in a nested one. Both spill.
+    /// Returns whether they spilled.
     fn nested_round(env: &Environment, round: u32) -> bool {
         let mut txn = env.begin_rw_txn().unwrap();
         rewrite_keys(&mut txn, round, 0..KEYS / 2);
@@ -1276,13 +1355,14 @@ mod tests {
     }
 
     /// [`long_reader`] with write transactions that spill, in nested
-    /// transactions too: spilled pages go to the file before the commit, so
-    /// they must not be pages the reader reads either (`mdb_page_spill`
-    /// writes pages `mdb_page_alloc` took, which asked `mdb_find_oldest`).
+    /// transactions too. Spilled pages go to the file before the commit.
+    /// So they must not be pages that the reader reads either.
+    /// `mdb_page_spill` writes pages that `mdb_page_alloc` took, and
+    /// `mdb_page_alloc` asked `mdb_find_oldest`.
     fn spilling_reader(flags: EnvironmentFlags) -> PageUse {
         let dir = tempfile::tempdir().unwrap();
         let env = scenario_env(dir.path(), flags);
-        // (An overflow run is one entry of the dirty list.)
+        // An overflow run is one entry of the dirty list.
         env.set_dirty_limit(16);
         for round in 0..3 {
             assert!(nested_round(&env, round));
@@ -1351,8 +1431,8 @@ mod tests {
         assert_eq!(env.in_memory_readers(), Some(2));
         assert_eq!(oldest(&env, next), id);
 
-        // A reset transaction pins nothing; renewed, it pins the newest
-        // snapshot.
+        // A reset transaction pins nothing. Once renewed, it pins the
+        // newest snapshot.
         let inactive = a.reset();
         assert_eq!(env.in_memory_readers(), Some(1));
         assert_eq!(oldest(&env, next), id + 1);
@@ -1391,9 +1471,10 @@ mod tests {
         assert_eq!(env.in_memory_readers(), Some(0));
     }
 
-    /// Readers on several threads hold values while a writer commits: no
+    /// Readers on several threads hold values while a writer commits. No
     /// value changes under a reader, also when a reader begins while
-    /// commits happen (the publication race of `RoTxn::take_snapshot`).
+    /// commits happen. That is the publication race of
+    /// `RoTxn::take_snapshot`.
     #[test]
     fn no_lock_readers_on_other_threads_keep_their_snapshots() {
         use std::sync::atomic::AtomicU64;

@@ -1,10 +1,11 @@
 /* cpeer_data.c - fill, verify, delete and dump of the deterministic data set,
  * and drop of a whole DB.
  *
- * fill and delete write; verify proves that a DB holds exactly the data set
- * (as modified by a prior delete), using every read path a peer must get
- * right: point lookups, full cursor walks in both directions, duplicate
- * navigation, MDB_GET_MULTIPLE for DUPFIXED, and the DB statistics.
+ * fill and delete write. verify proves that a DB holds exactly the data
+ * set, as modified by a prior delete. It uses every read path that a peer
+ * must get right: point lookups, full cursor walks in both directions,
+ * duplicate navigation, MDB_GET_MULTIPLE for DUPFIXED, and the DB
+ * statistics.
  */
 #include <stdarg.h>
 #include <stdlib.h>
@@ -490,8 +491,8 @@ cmd_delete(struct opts *o)
 
 /* ---- drop --------------------------------------------------------------- */
 
-/* mdb_drop(): empty the DB, or with --delete delete it from the environment
- * (the main DB can only be emptied). Prints what it held. */
+/* mdb_drop(): empty the DB, or with --delete delete it from the
+ * environment. The main DB can only be emptied. Prints what it held. */
 int
 cmd_drop(struct opts *o)
 {
@@ -519,8 +520,8 @@ cmd_drop(struct opts *o)
 
 /* ---- dump --------------------------------------------------------------- */
 
-/* Is `key` of the main DB the name of a named DB? (as mdb_stat -a decides;
- * in LMDB 1.0 the key is the name with its NUL) */
+/* Is `key` of the main DB the name of a named DB? This is decided as
+ * mdb_stat -a does. In LMDB 1.0 the key is the name with its NUL. */
 static int
 is_subdb(MDB_txn *txn, const MDB_val *key, char **name)
 {
@@ -537,10 +538,10 @@ is_subdb(MDB_txn *txn, const MDB_val *key, char **name)
 	return 1;
 }
 
-/* Print "db=<label>" then one "<hexkey>=<hexvalue>" line per item, in cursor
- * order. Named-DB records of the main DB print as "<hexkey>=@db" because
- * their value (an MDB_db with page numbers) differs between copies. With
- * `names`, collect those DB names. */
+/* Print "db=<label>", then one "<hexkey>=<hexvalue>" line per item, in
+ * cursor order. Named-DB records of the main DB print as "<hexkey>=@db",
+ * because their value differs between copies: it is an MDB_db with page
+ * numbers. With `names`, collect those DB names. */
 static void
 dump_db(MDB_txn *txn, const char *db, char ***names, size_t *nnames)
 {
