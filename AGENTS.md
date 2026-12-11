@@ -243,8 +243,6 @@ a dense comment: state the same facts in more and shorter sentences.
 * Use a list when a comment names several cases, steps or systems.
 * Give a long module comment headings. Other comments can then point to
   a section by its name.
-* Describe the code as it is. Do not write "today", "until now", "new" or
-  how the code came to be: that belongs in the commit message.
 * Explain a term before you use it, or say where it is explained.
 * In a `SAFETY:` comment, give each fact the block relies on its own
   sentence, and say where the fact was checked.

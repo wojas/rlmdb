@@ -1,29 +1,45 @@
-//! The 13 functions LMDB 1.0's `lmdb.h` declares and 0.9's does not
-//! (`tests/lmdb-c/1.0/lmdb.h`, `mdb.c` and `module.c`), so that a program
-//! built for C LMDB 1.0 links against every rlmdb library; rlmdb's
-//! `include/lmdb.h`, LMDB 1.0's, declares them.
+//! The 13 functions that LMDB 1.0's `lmdb.h` declares and 0.9's does not.
+//! With them, a program built for C LMDB 1.0 links against every rlmdb
+//! library.
 //!
-//! Implemented, as in C 1.0:
+//! The C side is in `tests/lmdb-c/1.0`, in `lmdb.h`, `mdb.c` and
+//! `module.c`. rlmdb's `include/lmdb.h`, which is LMDB 1.0's header,
+//! declares the functions.
 //!
-//! * `mdb_env_set_pagesize` (as `rlmdb_env_set_pagesize`);
-//! * `mdb_txn_flags`;
-//! * `mdb_cursor_is_db` ([`rlmdb::RoCursor::is_db`]);
-//! * two-phase commit: `mdb_txn_prepare` ([`rlmdb::RwTxn::prepare`]) and
-//!   `mdb_env_rollback` ([`rlmdb::Environment::rollback`]);
-//! * incremental backups of LMDB 1.0 environments: `mdb_env_incr_dumpfd`,
-//!   `mdb_env_incr_dump` and `mdb_env_incr_loadfd`
-//!   ([`rlmdb::Environment::incr_dump`] and its path and load forms;
-//!   `ENOTSUP` for an LMDB 0.9 environment).
+//! # Implemented
 //!
-//! Not implemented: encryption and checksums (`mdb_env_set_encrypt`,
-//! `mdb_env_set_checksum`) and crypto modules (`mdb_modload`,
-//! `mdb_modunload`, `mdb_modsetup`); `DUAL_FORMAT.md` §7. The functions
-//! that return an error code make C 1.0's argument checks first, in C's
-//! order (`EINVAL`; also where C would crash on a NULL handle or an
-//! environment that is not open), then return `ENOTSUP` without changing
-//! anything. The module functions return `NULL` and an error message
-//! (`mdb_modload`), do nothing (`mdb_modunload`), and make `mdb_env_open`
-//! refuse an environment that `mdb_modsetup` asked to encrypt or checksum.
+//! These work as in C 1.0:
+//!
+//! * `mdb_env_set_pagesize`. It does what `rlmdb_env_set_pagesize` does.
+//! * `mdb_txn_flags`.
+//! * `mdb_cursor_is_db`, see [`rlmdb::RoCursor::is_db`].
+//! * Two-phase commit. `mdb_txn_prepare` goes to
+//!   [`rlmdb::RwTxn::prepare`], and `mdb_env_rollback` goes to
+//!   [`rlmdb::Environment::rollback`].
+//! * Incremental backups of LMDB 1.0 environments. `mdb_env_incr_dumpfd`,
+//!   `mdb_env_incr_dump` and `mdb_env_incr_loadfd` go to
+//!   [`rlmdb::Environment::incr_dump`] and its path and load forms. They
+//!   return `ENOTSUP` for an LMDB 0.9 environment.
+//!
+//! # Not implemented
+//!
+//! * Encryption and checksums: `mdb_env_set_encrypt` and
+//!   `mdb_env_set_checksum`.
+//! * Crypto modules: `mdb_modload`, `mdb_modunload` and `mdb_modsetup`.
+//!
+//! See `DUAL_FORMAT.md` §7.
+//!
+//! The functions that return an error code make C 1.0's argument checks
+//! first, in C's order. A failed check returns `EINVAL`. They also return
+//! `EINVAL` for a NULL handle, where C would crash. Then they return
+//! `ENOTSUP` without changing anything.
+//!
+//! The module functions behave as follows:
+//!
+//! * `mdb_modload` returns `NULL` and an error message.
+//! * `mdb_modunload` does nothing.
+//! * `mdb_modsetup` makes `mdb_env_open` refuse an environment that it
+//!   asked to encrypt or checksum.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -44,8 +60,8 @@ const ENOTSUP: c_int = libc::ENOTSUP;
 /// The message `mdb_modload` stores in `*errmsg`.
 const MODLOAD_MESSAGE: &std::ffi::CStr = c"rlmdb does not support LMDB crypto modules";
 
-/// The open environment behind `env`, or `EINVAL` for NULL and for an
-/// environment that is not open (where C would crash).
+/// Returns the open environment behind `env`. Returns `EINVAL` for NULL
+/// and for an environment that is not open, where C would crash.
 ///
 /// # Safety
 ///
@@ -59,14 +75,18 @@ unsafe fn open_env<'a>(env: *mut MDB_env) -> Result<&'a MDB_env, c_int> {
 }
 
 /// `mdb_env_set_pagesize`: set the size of DB pages of a new LMDB 1.0
-/// environment, as [`rlmdb_env_set_pagesize`] does (C 1.0's checks:
-/// `EINVAL` for NULL, after the open, outside 256 .. 65536, not a power of
-/// two).
+/// environment, as [`rlmdb_env_set_pagesize`] does.
+///
+/// The checks are C 1.0's. The call returns `EINVAL` for NULL, after the
+/// open, for a size outside 256 .. 65536 and for a size that is not a
+/// power of two.
+///
+/// LMDB 0.9 has no page-size setting. `mdb_env_open` fails with `EINVAL`
+/// if the environment turns out to be 0.9. That is the case for an
+/// existing 0.9 file. It is also the case for a new environment in
+/// `librlmdb` or the 0.9 stub without a request for 1.0.
 ///
 /// [`rlmdb_env_set_pagesize`]: crate::format::rlmdb_env_set_pagesize
-/// LMDB 0.9 has no page-size setting: `mdb_env_open` fails with `EINVAL`
-/// if the environment turns out to be 0.9 (a new one in `librlmdb` or the
-/// 0.9 stub without a request for 1.0, or an existing 0.9 file).
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_set_pagesize(env: *mut MDB_env, size: c_int) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
@@ -74,10 +94,13 @@ pub unsafe extern "C" fn mdb_env_set_pagesize(env: *mut MDB_env, size: c_int) ->
 }
 
 /// `mdb_txn_flags` (C 1.0, `mdb.c` line 3663): store the transaction's
-/// `MDB_RDONLY` flag in `*flags` (`MDB_RDONLY` for a read-only
-/// transaction, also a reset one, 0 for a write transaction, also a
-/// nested one). `EINVAL` for a NULL transaction, and for NULL `flags`
-/// (where C would crash).
+/// `MDB_RDONLY` flag in `*flags`.
+///
+/// * A read-only transaction gives `MDB_RDONLY`, also when it is reset.
+/// * A write transaction gives 0, also when it is nested.
+///
+/// Returns `EINVAL` for a NULL transaction. Returns `EINVAL` for NULL
+/// `flags` too, where C would crash.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_flags(txn: *mut MDB_txn, flags: *mut c_uint) -> c_int {
     // SAFETY: txn is NULL or a live handle (lmdb.h).
@@ -93,11 +116,18 @@ pub unsafe extern "C" fn mdb_txn_flags(txn: *mut MDB_txn, flags: *mut c_uint) ->
     SUCCESS
 }
 
-/// `mdb_cursor_is_db` (C 1.0, `mdb.c` line 9843): 1 if the cursor is on
-/// the record of a named database (a node with `F_SUBDATA` and without
-/// `F_DUPDATA`, which only the main DB has), else 0; never an error (0
-/// for NULL, a cursor that is not positioned, and one whose transaction
-/// cannot be used: reset, ended, or blocked by a nested transaction).
+/// `mdb_cursor_is_db` (C 1.0, `mdb.c` line 9843): returns 1 if the cursor
+/// is on the record of a named database, else 0.
+///
+/// Such a record is a node with `F_SUBDATA` and without `F_DUPDATA`. Only
+/// the main DB has such nodes.
+///
+/// The call never returns an error. It returns 0 in these cases too:
+///
+/// * a NULL cursor,
+/// * a cursor that is not positioned,
+/// * a cursor whose transaction cannot be used, because it is reset,
+///   ended, or blocked by a nested transaction.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_is_db(cursor: *mut MDB_cursor) -> c_int {
     // SAFETY: cursor is NULL or a live handle (lmdb.h).
@@ -112,33 +142,39 @@ pub unsafe extern "C" fn mdb_cursor_is_db(cursor: *mut MDB_cursor) -> c_int {
 }
 
 /// `mdb_txn_prepare` (two-phase commit, C 1.0 `mdb.c` line 4659): write
-/// everything the transaction changed, synced as a commit syncs it, except
-/// the meta page, keeping the writer lock; then only `mdb_txn_commit`
-/// (which writes the meta page) and `mdb_txn_abort` finish it
-/// ([`rlmdb::RwTxn::prepare`]). As in C:
+/// everything the transaction changed, except the meta page.
 ///
-/// * the transaction's cursors are closed: here their handles stay
-///   allocated but unusable (`EINVAL`) until `mdb_cursor_close` or the
-///   end of the transaction (C frees them at once);
-/// * every call that checks `MDB_TXN_BLOCKED` returns `MDB_BAD_TXN` after
-///   its handle checks (`mdb_get`, `mdb_put`, `mdb_del`, `mdb_drop`,
-///   `mdb_cursor_open`, `mdb_dbi_open`, `mdb_stat`, `mdb_txn_begin` of a
-///   child); `mdb_dbi_flags`, `mdb_set_compare`, `mdb_set_dupsort`,
-///   `mdb_cmp`, `mdb_dcmp`, `mdb_txn_id` and `mdb_txn_flags` still work; a
-///   second `mdb_txn_prepare` returns `MDB_TXN_PENDING`;
-/// * an active child is committed first (if that fails, the transaction
-///   is aborted);
-/// * a read-only or a nested transaction is committed (as
-///   `mdb_txn_commit`, which frees its handle);
-/// * a transaction with nothing to write ends as an empty commit does
-///   (the writer lock is released); `mdb_txn_commit` then returns 0 where
-///   C's returns `MDB_BAD_TXN` and frees memory it does not own
-///   (`KNOWN_C_BUGS.md` row 61);
-/// * if the prepare fails, the transaction is aborted: `mdb_txn_abort`
-///   frees the handle, `mdb_txn_commit` returns `MDB_BAD_TXN` and frees it
-///   (C returns the same and frees memory it does not own, row 61).
+/// The data is synced as a commit syncs it, and the transaction keeps the
+/// writer lock. After the prepare, only `mdb_txn_commit` and
+/// `mdb_txn_abort` finish the transaction. The commit writes the meta
+/// page. See [`rlmdb::RwTxn::prepare`].
 ///
-/// `EINVAL` for NULL (C would crash).
+/// As in C:
+///
+/// * **Cursors.** The cursors of the transaction are closed. C frees them
+///   at once. Here their handles stay allocated but unusable (`EINVAL`),
+///   until `mdb_cursor_close` or the end of the transaction.
+/// * **Calls on the prepared transaction.** Every call that checks
+///   `MDB_TXN_BLOCKED` returns `MDB_BAD_TXN` after its handle checks.
+///   These calls are `mdb_get`, `mdb_put`, `mdb_del`, `mdb_drop`,
+///   `mdb_cursor_open`, `mdb_dbi_open`, `mdb_stat` and `mdb_txn_begin` of
+///   a child. `mdb_dbi_flags`, `mdb_set_compare`, `mdb_set_dupsort`,
+///   `mdb_cmp`, `mdb_dcmp`, `mdb_txn_id` and `mdb_txn_flags` still work.
+///   A second `mdb_txn_prepare` returns `MDB_TXN_PENDING`.
+/// * **An active child** is committed first. If that fails, the
+///   transaction is aborted.
+/// * **A read-only or a nested transaction** is committed, as by
+///   `mdb_txn_commit`, which frees its handle.
+/// * **A transaction with nothing to write** ends as an empty commit
+///   does, and the writer lock is released. `mdb_txn_commit` then returns
+///   0. C's returns `MDB_BAD_TXN` and frees memory it does not own
+///   (`KNOWN_C_BUGS.md` row 61).
+/// * **A failed prepare** aborts the transaction. `mdb_txn_abort` then
+///   frees the handle. `mdb_txn_commit` returns `MDB_BAD_TXN` and frees
+///   the handle. C returns the same and frees memory it does not own
+///   (row 61).
+///
+/// Returns `EINVAL` for NULL, where C would crash.
 ///
 /// `EPERM` ([`crate::txn::WRITE_TXN_OF_OTHER_THREAD`]) for a top-level
 /// write transaction on another thread than the one that began it, on
@@ -153,29 +189,47 @@ pub unsafe extern "C" fn mdb_txn_prepare(txn: *mut MDB_txn) -> c_int {
     if txn.is_null() {
         return EINVAL;
     }
-    // SAFETY: txn is a live handle (lmdb.h); a read-only or nested one is
+    // SAFETY: txn is a live handle (lmdb.h). A read-only or nested one is
     // freed, as mdb_txn_commit frees it.
     unsafe { MDB_txn::prepare(txn) }
 }
 
 /// `mdb_env_rollback` (two-phase commit, C 1.0 `mdb.c` line 4668): undo
-/// the last commit, transaction `txnid`, by overwriting its meta page with
-/// one that holds no snapshot (C's bytes), so that the previous snapshot
-/// is current again ([`rlmdb::Environment::rollback`]). Under the writer
-/// lock. `MDB_CANT_ROLLBACK` if `txnid` is not the newest snapshot or
-/// there is none before it, as in C, and also (not in C) if the previous
-/// meta page was itself rolled back (`KNOWN_C_BUGS.md` row 62) or a read
-/// transaction still uses `txnid` (row 63). `EACCES` for a read-only
-/// environment (C: `EBADF`, and the environment becomes unusable). `EINVAL`
-/// for NULL or an environment that is not open (C would crash).
+/// the last commit, transaction `txnid`.
 ///
-/// With `MDB_PREVSNAPSHOT`, before the environment's first commit,
-/// `mdb_env_info` reports the previous snapshot's txnid, so the newest
-/// commit, the one to roll back, is that plus one. The rollback is C's,
-/// and then the flag ends as after the first commit (the lock is shared,
-/// `mdb_env_get_flags` no longer reports it, `mdb_env_info` and
-/// `mdb_env_stat` report the snapshot that is now the newest); C keeps
-/// the flag, which then reports the page the rollback wrote (row 71).
+/// The call overwrites the meta page of that commit with one that holds
+/// no snapshot, with the bytes that C writes. The previous snapshot is
+/// then current again. The call runs under the writer lock. See
+/// [`rlmdb::Environment::rollback`].
+///
+/// # Errors
+///
+/// * `MDB_CANT_ROLLBACK` if `txnid` is not the newest snapshot, or if
+///   there is no snapshot before it, as in C.
+/// * `MDB_CANT_ROLLBACK` if the previous meta page was itself rolled
+///   back. This case is not in C (`KNOWN_C_BUGS.md` row 62).
+/// * `MDB_CANT_ROLLBACK` if a read transaction still uses `txnid`. This
+///   case is not in C either (row 63).
+/// * `EACCES` for a read-only environment. C returns `EBADF`, and the
+///   environment becomes unusable.
+/// * `EINVAL` for NULL or an environment that is not open. C would crash.
+///
+/// # With `MDB_PREVSNAPSHOT`
+///
+/// Before the first commit of the environment, `mdb_env_info` reports the
+/// txnid of the previous snapshot. The newest commit, the one to roll
+/// back, is therefore that txnid plus one.
+///
+/// The rollback is C's. After it, the flag ends as it does after the
+/// first commit:
+///
+/// * The lock is shared.
+/// * `mdb_env_get_flags` no longer reports the flag.
+/// * `mdb_env_info` and `mdb_env_stat` report the snapshot that is now
+///   the newest.
+///
+/// C keeps the flag, which then reports the page the rollback wrote
+/// (row 71).
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_rollback(env: *mut MDB_env, txnid: usize) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
@@ -186,11 +240,13 @@ pub unsafe extern "C" fn mdb_env_rollback(env: *mut MDB_env, txnid: usize) -> c_
     }
 }
 
-/// `mdb_env_set_encrypt`: not implemented. C 1.0's checks first: `EINVAL`
-/// if `env`, `func` or `key` is NULL or the environment is open; else
-/// `ENOTSUP`, and the environment stays unencrypted (`mdb_env_open`
-/// creates a plain one, and refuses an encrypted 1.0 file with
-/// `MDB_ENV_ENCRYPTION`).
+/// `mdb_env_set_encrypt`: not implemented.
+///
+/// The call makes C 1.0's checks first. It returns `EINVAL` if `env`,
+/// `func` or `key` is NULL, or if the environment is open. Otherwise it
+/// returns `ENOTSUP`, and the environment stays unencrypted.
+/// `mdb_env_open` creates a plain environment, and refuses an encrypted
+/// 1.0 file with `MDB_ENV_ENCRYPTION`.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_set_encrypt(
     env: *mut MDB_env,
@@ -208,11 +264,13 @@ pub unsafe extern "C" fn mdb_env_set_encrypt(
     ENOTSUP
 }
 
-/// `mdb_env_set_checksum`: not implemented. C 1.0's checks first:
-/// `EINVAL` if `env` or `func` is NULL, `size` is 0 or the environment is
-/// open; else `ENOTSUP`, and the environment stays without checksums
-/// (`mdb_env_open` refuses a checksummed 1.0 file with
-/// `MDB_BAD_CHECKSUM`).
+/// `mdb_env_set_checksum`: not implemented.
+///
+/// The call makes C 1.0's checks first. It returns `EINVAL` if `env` or
+/// `func` is NULL, if `size` is 0, or if the environment is open.
+/// Otherwise it returns `ENOTSUP`, and the environment stays without
+/// checksums. `mdb_env_open` refuses a checksummed 1.0 file with
+/// `MDB_BAD_CHECKSUM`.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_set_checksum(
     env: *mut MDB_env,
@@ -229,24 +287,31 @@ pub unsafe extern "C" fn mdb_env_set_checksum(
     ENOTSUP
 }
 
-/// The caller's descriptor for the duration of a call, as the file a dump
-/// writes or a load reads: a duplicate of it (sharing its position), or,
-/// for one that cannot be used, the error C's first `write` or `read` on
-/// it gets (`EBADF`; on Windows `ERROR_INVALID_HANDLE`), so that, as in C,
-/// it only matters once something is written or read.
+/// The caller's descriptor for the duration of a call, as the file that a
+/// dump writes or a load reads.
+///
+/// * `File` is a duplicate of the descriptor. It shares the position of
+///   the original.
+/// * `Unusable` stands for a descriptor that cannot be used. It holds the
+///   error that C's first `write` or `read` on the descriptor gets. That
+///   is `EBADF`, and `ERROR_INVALID_HANDLE` on Windows. As in C, the
+///   error only matters once something is written or read.
 enum Handle {
     File(File),
     Unusable(c_int),
 }
 
 impl Handle {
+    /// Makes the `Handle` for the descriptor that the caller passed.
+    ///
     /// # Safety
     ///
-    /// A descriptor (on Windows a handle) other than -1 (NULL or
-    /// `INVALID_HANDLE_VALUE`) is an open file of the caller (`lmdb.h`),
-    /// which stays open for the duration of the call.
+    /// Unless `fd` is -1, it is an open file of the caller, as `lmdb.h`
+    /// requires. It stays open for the duration of the call. On Windows
+    /// `fd` is a handle, and the exceptions are NULL and
+    /// `INVALID_HANDLE_VALUE`.
     unsafe fn of(fd: mdb_filehandle_t) -> Handle {
-        // SAFETY: per this function's contract; the handle is only
+        // SAFETY: per this function's contract. The handle is only
         // borrowed to duplicate it.
         let Some(fd) = (unsafe { crate::platform::borrow_handle(fd) }) else {
             return Handle::Unusable(crate::platform::BAD_HANDLE);
@@ -281,15 +346,23 @@ impl Read for Handle {
 }
 
 /// `mdb_env_incr_dumpfd` (C 1.0, `mdb.c` line 11825): write an incremental
-/// dump of the environment since transaction `txnid` to `fd`, from its
-/// current position (not closed, not synced): the meta pages and pages
-/// that later transactions wrote, as C 1.0 writes them but for the stale
-/// pages C takes for pages (`KNOWN_C_BUGS.md` row 72;
-/// [`rlmdb::Environment::incr_dump`]). `EINVAL` for NULL or an
-/// environment that is not open (C would crash); `ENOTSUP` for an LMDB 0.9
-/// environment. A descriptor that cannot be one (-1; on Windows NULL or
-/// `INVALID_HANDLE_VALUE`) gives the error of the first write, as in C:
-/// none if there is nothing to write.
+/// dump of the environment since transaction `txnid` to `fd`.
+///
+/// The dump is written from the current position of `fd`. `fd` is not
+/// closed and not synced.
+///
+/// The dump holds the meta pages and the pages that later transactions
+/// wrote. That is what C 1.0 writes, except for the stale pages that C
+/// takes for pages (`KNOWN_C_BUGS.md` row 72). See
+/// [`rlmdb::Environment::incr_dump`].
+///
+/// # Errors
+///
+/// * `EINVAL` for NULL or an environment that is not open. C would crash.
+/// * `ENOTSUP` for an LMDB 0.9 environment.
+/// * The error of the first write, for a descriptor that cannot be one,
+///   as in C. If there is nothing to write, there is no error. Such a
+///   descriptor is -1, and on Windows NULL or `INVALID_HANDLE_VALUE`.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_incr_dumpfd(
     env: *mut MDB_env,
@@ -309,14 +382,24 @@ pub unsafe extern "C" fn mdb_env_incr_dumpfd(
     crate::rc(env.incr_dump(out, txnid as u64))
 }
 
-/// `mdb_env_incr_dump` (C 1.0, `mdb.c` line 11958):
-/// [`mdb_env_incr_dumpfd`] into a new file `path` (the file itself), which
-/// must not exist yet (`EEXIST`; created as `mdb_env_copy` creates its
-/// file). `EINVAL` for NULL `env` or `path` or an environment that is not
-/// open (C would crash); `ENOTSUP` for an LMDB 0.9 environment, before any
-/// file is created. C 1.0 also sets `MDB_NOSUBDIR` in the environment's
-/// flags, for good (a later `mdb_env_copy` then takes its path for the
-/// file); rlmdb does not (`KNOWN_C_BUGS.md` row 74).
+/// `mdb_env_incr_dump` (C 1.0, `mdb.c` line 11958): does what
+/// [`mdb_env_incr_dumpfd`] does, into a new file `path`.
+///
+/// `path` names the file itself. The file must not exist yet, else the
+/// call returns `EEXIST`. The file is created as `mdb_env_copy` creates
+/// its file.
+///
+/// # Errors
+///
+/// * `EINVAL` for a NULL `env` or `path`, or an environment that is not
+///   open. C would crash.
+/// * `ENOTSUP` for an LMDB 0.9 environment, before any file is created.
+///
+/// # A difference from C
+///
+/// C 1.0 also sets `MDB_NOSUBDIR` in the flags of the environment, for
+/// good. A later `mdb_env_copy` then takes its path for the file. rlmdb
+/// does not set the flag (`KNOWN_C_BUGS.md` row 74).
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_incr_dump(
     env: *mut MDB_env,
@@ -339,24 +422,46 @@ pub unsafe extern "C" fn mdb_env_incr_dump(
 }
 
 /// `mdb_env_incr_loadfd` (C 1.0, `mdb.c` line 11978): apply the
-/// incremental dump read from `fd` (to its end) to the environment's data
-/// file ([`rlmdb::Environment::incr_load`]); the environment need not be
-/// opened with `MDB_WRITEMAP`, which `lmdb.h` asks for. `EINVAL` for NULL
-/// or an environment that is not open (C would crash); `ENOTSUP` for an
-/// LMDB 0.9 environment; `EBUSY` while a transaction of this process (a
-/// read transaction that pins a snapshot, or a write transaction; without
-/// a lock file also a reset one, of any handle of the file) or a reader of
-/// another process pins a snapshot, where C loads under it. The input is
-/// checked where C's is not: a read error, an input that ends inside a page
-/// (`EIO`), a page that would land past the map (`MDB_CORRUPTED`) fail the
-/// load (`KNOWN_C_BUGS.md` row 66), so does a descriptor that cannot be
-/// one, which C takes for an empty input. Each dump's meta pages are
-/// written after its data pages, each step synced (C writes them first and
-/// does not sync, row 65): an interrupted load keeps the base's meta
-/// pages, and its snapshot whole only if the dump spans at most two
-/// commits; a stream cut at a record boundary cannot be detected. Load
-/// onto a copy that can be thrown away, or keep the base until the load
-/// has succeeded.
+/// incremental dump read from `fd` to the data file of the environment.
+///
+/// `fd` is read to its end. See [`rlmdb::Environment::incr_load`].
+///
+/// `lmdb.h` asks for an environment opened with `MDB_WRITEMAP`. Here the
+/// environment need not be opened with that flag.
+///
+/// # Errors
+///
+/// * `EINVAL` for NULL or an environment that is not open. C would crash.
+/// * `ENOTSUP` for an LMDB 0.9 environment.
+/// * `EBUSY` while one of these exists. C loads under it.
+///   * A transaction of this process: a read transaction that pins a
+///     snapshot, or a write transaction.
+///   * Without a lock file, also a reset transaction of this process, of
+///     any handle of the file.
+///   * A reader of another process that pins a snapshot.
+///
+/// # Checks of the input
+///
+/// The input is checked where C's is not (`KNOWN_C_BUGS.md` row 66).
+/// These fail the load:
+///
+/// * a read error,
+/// * an input that ends inside a page (`EIO`),
+/// * a page that would land past the map (`MDB_CORRUPTED`),
+/// * a descriptor that cannot be one. C takes it for an empty input.
+///
+/// # An interrupted load
+///
+/// The meta pages of each dump are written after its data pages, and
+/// each step is synced. C writes the meta pages first and does not sync
+/// (row 65).
+///
+/// An interrupted load keeps the meta pages of the base. The snapshot of
+/// the base stays whole only if the dump spans at most two commits. A
+/// stream cut at a record boundary cannot be detected.
+///
+/// Load onto a copy that can be thrown away, or keep the base until the
+/// load has succeeded.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_incr_loadfd(env: *mut MDB_env, fd: mdb_filehandle_t) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
@@ -372,11 +477,14 @@ pub unsafe extern "C" fn mdb_env_incr_loadfd(env: *mut MDB_env, fd: mdb_filehand
     crate::rc(env.incr_load_shared(input))
 }
 
-/// `mdb_modload` (`module.c`): load a crypto module. Not supported: loads
-/// nothing, returns NULL and, if `errmsg` is not NULL, stores a static
-/// message there ("rlmdb does not support LMDB crypto modules"), as C does
-/// when its `dlopen` fails; `*mcf_ptr` is not touched, as in C. (C 1.0
-/// would crash on a NULL `errmsg`.)
+/// `mdb_modload` (`module.c`): load a crypto module. Not supported.
+///
+/// The call loads nothing and returns NULL. If `errmsg` is not NULL, it
+/// stores a static message there: "rlmdb does not support LMDB crypto
+/// modules". C does the same when its `dlopen` fails. `*mcf_ptr` is not
+/// touched, as in C.
+///
+/// C 1.0 would crash on a NULL `errmsg`.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_modload(
     _file: *const c_char,
@@ -386,45 +494,55 @@ pub unsafe extern "C" fn mdb_modload(
 ) -> *mut c_void {
     // SAFETY: errmsg is NULL or writable (lmdb.h).
     if let Some(out) = unsafe { errmsg.as_mut() } {
-        // The caller must not modify or free the message (C's comes from
-        // dlerror() or is a literal).
+        // The caller must not modify or free the message. C's message
+        // comes from dlerror() or is a literal.
         *out = MODLOAD_MESSAGE.as_ptr().cast_mut();
     }
     ptr::null_mut()
 }
 
-/// `mdb_modunload` (`module.c`): unload a crypto module. Does nothing:
-/// [`mdb_modload`] never returns a handle.
+/// `mdb_modunload` (`module.c`): unload a crypto module. The call does
+/// nothing, because [`mdb_modload`] never returns a handle.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_modunload(_handle: *mut c_void) {}
 
-/// `mdb_modsetup` (`module.c`): set an environment up with a crypto
-/// module's functions, which C does by calling `mdb_env_set_checksum` (if
-/// the module has a checksum function) and `mdb_env_set_encrypt` (if it
-/// has an encryption function and `passphrase` is not NULL) and ignoring
-/// their results. Neither is implemented and this function cannot report
-/// that, so where C would set either up on an environment that is not
-/// open, it records the request and `mdb_env_open` then fails with
-/// `ENOTSUP`, instead of creating or opening an environment without the
-/// encryption or checksums the program asked for. Nothing happens for
-/// NULL arguments (C would crash), an open environment (C's calls fail
-/// there) or a module without such functions. The module's
-/// `mcf_str2key` is not called.
+/// `mdb_modsetup` (`module.c`): set an environment up with the functions
+/// of a crypto module.
+///
+/// C does this with two calls, and ignores their results:
+///
+/// * `mdb_env_set_checksum`, if the module has a checksum function,
+/// * `mdb_env_set_encrypt`, if the module has an encryption function and
+///   `passphrase` is not NULL.
+///
+/// Neither is implemented, and this function cannot report that. So where
+/// C would set either up on an environment that is not open, this
+/// function records the request. `mdb_env_open` then fails with
+/// `ENOTSUP`. It does not create or open an environment without the
+/// encryption or checksums that the program asked for.
+///
+/// Nothing happens in these cases:
+///
+/// * A NULL `env` or `cf`. C would crash.
+/// * An open environment. C's calls fail there.
+/// * A module without such functions.
+///
+/// The `mcf_str2key` of the module is not called.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_modsetup(
     env: *mut MDB_env,
     cf: *mut MDB_crypto_funcs,
     passphrase: *const c_char,
 ) {
-    // SAFETY: env is NULL or a live handle; cf is NULL or points to a
-    // valid MDB_crypto_funcs (lmdb.h).
+    // SAFETY: env is NULL or a live handle. cf is NULL or points to a
+    // valid MDB_crypto_funcs. lmdb.h requires both.
     let (Some(e), Some(cf)) = (unsafe { MDB_env::from_ptr(env) }, unsafe { cf.as_ref() }) else {
         return;
     };
     if e.open_env().is_some() {
         return;
     }
-    // mdb_env_set_checksum refuses a size of 0; mdb_env_set_encrypt is
+    // mdb_env_set_checksum refuses a size of 0. mdb_env_set_encrypt is
     // only called with a passphrase.
     let checksums = cf.mcf_sumfunc.is_some() && cf.mcf_sumsize != 0;
     let encryption = cf.mcf_encfunc.is_some() && !passphrase.is_null();

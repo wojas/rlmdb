@@ -1,11 +1,15 @@
-//! Opt-in features through the Rust API (`rlmdb::feature`): the list of
-//! the build, enabling and disabling by name and by [`Feature`], the state
-//! of an open environment, and `RLMDB_FEATURES`, which only a builder that
-//! reads the environment variables reads, which `RLMDB_IGNORE_ENV` blocks
-//! and which the program's requests win over. The only feature is
-//! `split-freelist` (off by default), whose effect `split_freelist.rs`
-//! tests; the states `on` and `fixed` are covered by the unit tests of
-//! `rlmdb::feature` with a made-up table.
+//! Opt-in features through the Rust API (`rlmdb::feature`):
+//!
+//! * the list of the build,
+//! * enabling and disabling by name and by [`Feature`],
+//! * the state of an open environment,
+//! * `RLMDB_FEATURES`. Only a builder that reads the environment variables
+//!   reads it, `RLMDB_IGNORE_ENV` blocks it, and the requests of the
+//!   program win over it.
+//!
+//! The only feature is `split-freelist`, which is off by default.
+//! `split_freelist.rs` tests its effect. The states `on` and `fixed` are
+//! covered by the unit tests of `rlmdb::feature`, with a made-up table.
 //!
 //! The variables are process-wide, so every test of this file holds
 //! [`SERIAL`] and clears them before it returns.
@@ -20,7 +24,7 @@ use rlmdb::{
     FEATURES_ENV, IGNORE_ENV,
 };
 
-/// Serialises the tests of this file (see the module documentation).
+/// Serialises the tests of this file, see the module documentation.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Holds [`SERIAL`] with the variables cleared, also when the test fails.

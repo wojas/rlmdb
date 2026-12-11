@@ -2,15 +2,21 @@
 //! tools, generating databases with them, parsing their output, and checking
 //! a Rust view of a database against an expected list of pairs.
 //!
+//! # How the C library is built
+//!
 //! The C sources are copied from `tests/lmdb-c/0.9` into a private build
-//! directory under `CARGO_TARGET_TMPDIR`, so the source tree stays clean, and
-//! built there once for all test binaries (under a file lock; an atomic
-//! rename publishes the result).
-//! They are built as the upstream `Makefile` (not vendored) builds them:
-//! its `CFLAGS` (`C_FLAGS`), `liblmdb.a` from `mdb.o` and `midl.o`, and
-//! one executable per program linked against it. On Windows the same
-//! happens with MinGW's `gcc` and `ar`, or with MSVC's `cl` and `lib`
-//! (found by the `cc` crate) for the MSVC toolchain; see [`toolchain`].
+//! directory under `CARGO_TARGET_TMPDIR`, so the source tree stays clean.
+//! They are built there once for all test binaries. The build runs under a
+//! file lock, and an atomic rename publishes the result.
+//!
+//! They are built as the upstream `Makefile` builds them, which is not
+//! vendored: with its `CFLAGS` (`C_FLAGS`), `liblmdb.a` from `mdb.o` and
+//! `midl.o`, and one executable per program linked against it.
+//!
+//! On Windows the same happens with MinGW's `gcc` and `ar`. For the MSVC
+//! toolchain it happens with MSVC's `cl` and `lib`, which the `cc` crate
+//! finds. See [`toolchain`].
+//!
 //! If the build fails, C-dependent tests print a message and return early.
 
 #![allow(dead_code)]
@@ -33,14 +39,16 @@ pub type Pair = (Vec<u8>, Vec<u8>);
 // Scratch directories
 // ---------------------------------------------------------------------------
 
-/// The variable that names a directory for the tests' environments where
-/// no disk is needed: CI points it at a file system in memory (tmpfs, a RAM
-/// disk), where the synced commits of the tests and of C do not wait for a
-/// disk. Unset, they go to the system's temporary directory.
+/// The variable that names a directory for the environments of the tests
+/// where no disk is needed.
+///
+/// CI points it at a file system in memory (tmpfs, a RAM disk). There the
+/// synced commits of the tests and of C do not wait for a disk. Unset, the
+/// environments go to the temporary directory of the system.
 pub const SCRATCH_VAR: &str = "RLMDB_TEST_SCRATCH";
 
-/// Where [`tempdir`] makes directories: `$RLMDB_TEST_SCRATCH` (created if
-/// missing), else the system's temporary directory.
+/// Where [`tempdir`] makes directories: `$RLMDB_TEST_SCRATCH`, which is
+/// created if missing, else the temporary directory of the system.
 pub fn scratch_root() -> PathBuf {
     match std::env::var_os(SCRATCH_VAR) {
         Some(dir) if !dir.is_empty() => {
@@ -53,21 +61,26 @@ pub fn scratch_root() -> PathBuf {
     }
 }
 
-/// A new directory for a test's environments (removed when dropped), in
-/// [`scratch_root`]: for everything that does not need a disk, which is
-/// everything but the targets of copies ([`disk_tempdir`]). What the
-/// tests check (file contents, sizes, sparse files, locks, `mmap`, errors
-/// injected into writes and syncs, killed processes) is the same on a
-/// file system in memory; durability across a power loss, where a disk
-/// would differ, no test can see.
+/// A new directory for the environments of a test, in [`scratch_root`]. It
+/// is removed when dropped.
+///
+/// It is for everything that does not need a disk, which is everything but
+/// the targets of copies ([`disk_tempdir`]).
+///
+/// What the tests check is the same on a file system in memory: file
+/// contents, sizes, sparse files, locks, `mmap`, errors injected into
+/// writes and syncs, killed processes. A disk would differ in durability
+/// across a power loss, which no test can see.
 pub fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(scratch_root()).expect("scratch directory")
 }
 
-/// For a test of the full scope only (`interop::scope`, which this crate
-/// cannot use): `true`, after a SKIPPED note naming `what` on the real
-/// stderr, when `$RLMDB_TEST_SCOPE` is `platform` (the platform suite of
-/// the CI of macOS, Windows and Linux arm64; the test then returns);
+/// For a test of the full scope only. This is `interop::scope`, which this
+/// crate cannot use.
+///
+/// Returns `true` when `$RLMDB_TEST_SCOPE` is `platform`, after a SKIPPED
+/// note naming `what` on the real stderr. The test then returns. That is
+/// the platform suite of the CI of macOS, Windows and Linux arm64. Returns
 /// `false` otherwise.
 pub fn full_scope_only(what: &str) -> bool {
     if std::env::var_os("RLMDB_TEST_SCOPE").is_some_and(|v| v == "platform") {
@@ -81,13 +94,18 @@ pub fn full_scope_only(what: &str) -> bool {
 }
 
 /// A new directory under `target/tmp` (`CARGO_TARGET_TMPDIR`, on the disk
-/// of the build) whatever `$RLMDB_TEST_SCRATCH` says, for the target of a
-/// copy (`copy_to_path`, `mdb_copy`): rlmdb and C open it with `O_DIRECT`
-/// on Linux (`os::set_nocache`, `MDB_O_COPY`), which a disk file system
-/// honours (writes must be aligned to its logical block size, which C 1.0
-/// misses below 4 KiB pages, `KNOWN_C_BUGS.md` row 34) and tmpfs ignores
-/// (it takes any write, aligned or not). Only the target: the source is
-/// read through the map.
+/// of the build), whatever `$RLMDB_TEST_SCRATCH` says. It is for the
+/// target of a copy (`copy_to_path`, `mdb_copy`).
+///
+/// rlmdb and C open the target with `O_DIRECT` on Linux
+/// (`os::set_nocache`, `MDB_O_COPY`).
+///
+/// * A disk file system honours it: writes must be aligned to its logical
+///   block size. C 1.0 misses that below 4 KiB pages (`KNOWN_C_BUGS.md`
+///   row 34).
+/// * tmpfs ignores it and takes any write, aligned or not.
+///
+/// Only the target goes there. The source is read through the map.
 pub fn disk_tempdir() -> tempfile::TempDir {
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(&base).expect("CARGO_TARGET_TMPDIR");
@@ -99,8 +117,8 @@ pub struct CTools {
     pub dir: PathBuf,
 }
 
-/// Returns the C tools, building them on first use; `None` (after printing
-/// why) if they cannot be built.
+/// Returns the C tools, building them on first use. Returns `None`, after
+/// printing why, if they cannot be built.
 pub fn c_tools() -> Option<&'static CTools> {
     static TOOLS: OnceLock<Option<CTools>> = OnceLock::new();
     TOOLS
@@ -169,8 +187,8 @@ fn run_ok(cmd: &mut Command) -> Result<(), String> {
 /// The upstream `Makefile`'s `CFLAGS`, `$(THREADS) $(OPT) $(W)`, used for
 /// every C file built here.
 const C_FLAGS: &[&str] = &[
-    // mdb.c uses no pthreads on Windows (and MinGW would then need its
-    // libwinpthread DLL at run time).
+    // mdb.c uses no pthreads on Windows. And MinGW would then need its
+    // libwinpthread DLL at run time.
     #[cfg(not(windows))]
     "-pthread",
     "-O2",
@@ -180,15 +198,15 @@ const C_FLAGS: &[&str] = &[
     "-Wno-unused-parameter",
     "-Wbad-function-cast",
     "-Wuninitialized",
-    // Android: `ANDROID`, as Android's build systems define it: C 0.9
-    // tests it to build without robust mutexes (bionic has none; mdb.c line
-    // 297).
+    // Android: `ANDROID`, as the build systems of Android define it. C 0.9
+    // tests it to build without robust mutexes, which bionic does not have
+    // (mdb.c line 297).
     #[cfg(target_os = "android")]
     "-DANDROID",
 ];
 
-/// The upstream programs built against `liblmdb.a`: the `Makefile`'s
-/// `PROGS` (`mtest6` needs a shim and is built separately).
+/// The upstream programs built against `liblmdb.a`: the `PROGS` of the
+/// `Makefile`. `mtest6` needs a shim and is built separately.
 const C_PROGRAMS: &[&str] = &[
     "mdb_stat", "mdb_dump", "mdb_load", "mdb_copy", "mtest", "mtest2", "mtest3", "mtest4", "mtest5",
 ];
@@ -212,7 +230,7 @@ fn build_c_tools() -> Result<PathBuf, String> {
     for t in C_FLAGS.iter().chain(C_PROGRAMS) {
         fnv(&mut h, t.as_bytes());
     }
-    // The toolchain too: the MSVC and MinGW builds of one Windows checkout
+    // The toolchain too. The MSVC and MinGW builds of one Windows checkout
     // share `CARGO_TARGET_TMPDIR`, and their C runtimes differ.
     fnv(&mut h, std::env::consts::ARCH.as_bytes());
     fnv(&mut h, std::env::consts::OS.as_bytes());
@@ -228,8 +246,8 @@ fn build_c_tools() -> Result<PathBuf, String> {
         fnv(&mut h, f.file_name().unwrap().to_string_lossy().as_bytes());
         fnv(&mut h, &fs::read(f).map_err(|e| e.to_string())?);
     }
-    // The Windows shims are used from their directory, not copied: a
-    // `unistd.h` next to the sources would hide the system's.
+    // The Windows shims are used from their directory, not copied. A
+    // `unistd.h` next to the sources would hide that of the system.
     if cfg!(windows) {
         for f in ["posix_compat.h", "msvc/unistd.h"] {
             fnv(
@@ -289,12 +307,16 @@ fn compile_c_tools(tmp: &Path, files: &[PathBuf]) -> Result<(), String> {
 
 /// Returns `<base>/<name>`, filled by `build` once for all test processes.
 ///
-/// A directory with `.ok` is complete and reused as is. Otherwise the build
-/// runs under an advisory lock on `<base>/<name>.lock` (other processes wait
-/// for it and then reuse its result) in `<name>.tmp<pid>`, gets its `.ok`
-/// and is renamed into place. A directory without `.ok` is what a killed
-/// build or a partially restored CI cache left behind: it is removed first,
-/// as `rename` cannot replace a non-empty directory.
+/// A directory with `.ok` is complete and reused as is.
+///
+/// Otherwise the build runs under an advisory lock on
+/// `<base>/<name>.lock`. Other processes wait for it and then reuse its
+/// result. The build runs in `<name>.tmp<pid>`, gets its `.ok` and is
+/// renamed into place.
+///
+/// A directory without `.ok` is what a killed build or a partially
+/// restored CI cache left behind. It is removed first, because `rename`
+/// cannot replace a non-empty directory.
 fn build_shared(
     base: &Path,
     name: &str,
@@ -329,7 +351,7 @@ fn build_shared(
     fs::write(tmp.join(".ok"), b"ok").map_err(|e| e.to_string())?;
     if let Err(e) = fs::rename(&tmp, &dir) {
         let _ = fs::remove_dir_all(&tmp);
-        // Only possible where `lock_exclusive` does not lock: a concurrent
+        // Only possible where `lock_exclusive` does not lock. A concurrent
         // build may have won.
         if !dir.join(".ok").exists() {
             return Err(format!(
@@ -343,14 +365,14 @@ fn build_shared(
     Ok(dir)
 }
 
-/// Takes an exclusive advisory lock on `file`, waiting for other holders;
-/// it is released when the file is closed.
+/// Takes an exclusive advisory lock on `file`, waiting for other holders.
+/// It is released when the file is closed.
 #[cfg(all(unix, not(target_os = "solaris")))]
 fn lock_exclusive(file: &fs::File) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
     loop {
         // SAFETY: `flock` takes a descriptor, which `file` keeps open for
-        // the duration of the call, and accesses no memory of ours.
+        // the duration of the call. It accesses no memory of ours.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
             return Ok(());
         }
@@ -361,17 +383,20 @@ fn lock_exclusive(file: &fs::File) -> std::io::Result<()> {
     }
 }
 
-/// Elsewhere (Windows; Solaris, which has no `flock`) the build is not
-/// locked (`File::lock`, Rust 1.89, replaces this once the MSRV allows);
-/// concurrent builds then race for the rename.
+/// Elsewhere the build is not locked, and concurrent builds race for the
+/// rename. That is Windows, and Solaris, which has no `flock`.
+/// `File::lock` (Rust 1.89) replaces this once the MSRV allows.
 #[cfg(not(all(unix, not(target_os = "solaris"))))]
 fn lock_exclusive(_file: &fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
-/// How the C sources are compiled: with a GCC-style driver (`$CC`, else
-/// `cc`; MinGW's `gcc` on Windows) and `ar`, or with MSVC's `cl` and `lib`
-/// for the MSVC toolchain. Every command runs in the build directory.
+/// How the C sources are compiled. Every command runs in the build
+/// directory.
+///
+/// * With a GCC-style driver and `ar`. The driver is `$CC`, else `cc`, and
+///   MinGW's `gcc` on Windows.
+/// * With MSVC's `cl` and `lib` for the MSVC toolchain.
 pub mod toolchain {
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -382,10 +407,10 @@ pub mod toolchain {
         Include(&'a str),
         /// A header included before the source (`-include`, `/FI`).
         ForceInclude(&'a str),
-        /// One of our test programs (not an upstream one): on Windows it
+        /// One of our test programs, not an upstream one. On Windows it
         /// gets `tests/compat` on its include path and, with MinGW, C99
-        /// `printf` (`%zu`). Upstream programs keep the C runtime's
-        /// `printf`, as on any Windows system.
+        /// `printf` (`%zu`). Upstream programs keep the `printf` of the C
+        /// runtime, as on any Windows system.
         TestProgram,
     }
 
@@ -517,9 +542,9 @@ pub mod toolchain {
             self.program_with_lib(name, sources, opts, LIB_FILE)
         }
 
-        /// Program `name` from `sources`, linked against `lib` (and
-        /// `advapi32.lib`, which C LMDB uses for the mutexes' security
-        /// descriptor).
+        /// Program `name` from `sources`, linked against `lib` and
+        /// `advapi32.lib`. C LMDB uses the latter for the security
+        /// descriptor of the mutexes.
         pub fn program_with_lib(
             &self,
             name: &str,
@@ -535,8 +560,8 @@ pub mod toolchain {
                     Opt::TestProgram => cmd.arg(format!("-I{}", super::compat_dir().display())),
                 };
             }
-            // (The objects go to the build directory under the sources'
-            // names, which differ.)
+            // The objects go to the build directory under the names of the
+            // sources, which differ.
             cmd.arg(format!("-Fe{name}.exe"))
                 .args(sources)
                 .arg(lib)
@@ -553,9 +578,9 @@ pub fn compat_dir() -> PathBuf {
 }
 
 /// Builds the interop C peer (`interop/c/cpeer*.c`, see
-/// `interop/README.md`) against the C library of `tools`, once per
-/// version of its sources. Built here rather than through the `interop`
-/// crate so that these tests do not depend on that crate building.
+/// `interop/README.md`) against the C library of `tools`, once per version
+/// of its sources. It is built here rather than through the `interop`
+/// crate, so that these tests do not depend on that crate building.
 fn build_cpeer(tools: &CTools) -> Result<PathBuf, String> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = manifest.join("../interop/c");
@@ -606,12 +631,14 @@ fn build_cpeer(tools: &CTools) -> Result<PathBuf, String> {
 }
 
 /// `pwrite` of all of `buf` at `offset` of `file`, as another process
-/// writing the file would: `FileExt::write_all_at` on Unix, `seek_write`
-/// until done on Windows, and on OpenBSD, whose maps and files go out of
-/// step, the maps' dirty pages written out first and the written range
-/// invalidated after, as an LMDB process does after its writes (without
-/// that a map of the file keeps its stale copy, or writes it back over
-/// the write). `file` must be open for reading too.
+/// writing the file would. `file` must be open for reading too.
+///
+/// * On Unix this is `FileExt::write_all_at`.
+/// * On Windows it is `seek_write` until done.
+/// * On OpenBSD maps and files go out of step. So the dirty pages of the
+///   maps are written out first and the written range is invalidated
+///   after, as an LMDB process does after its writes. Without that a map
+///   of the file keeps its stale copy, or writes it back over the write.
 pub fn write_all_at(file: &fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
     rlmdb::flush_file_maps(file)?;
     write_all_at_raw(file, buf, offset)?;
@@ -713,8 +740,8 @@ impl CTools {
         out
     }
 
-    /// Runs `mtestN` in `dir` (it always uses `./testdb`) and returns the
-    /// environment path.
+    /// Runs `mtestN` in `dir` and returns the environment path. It always
+    /// uses `./testdb`.
     pub fn mtest(&self, prog: &str, dir: &Path) -> PathBuf {
         let env = dir.join("testdb");
         fs::create_dir_all(&env).unwrap();
@@ -735,8 +762,8 @@ impl CTools {
     /// `mdb_stat <args> path` as text.
     ///
     /// With `-r`, `mdb_stat` exits with status 1 whenever it printed a
-    /// reader (it returns `fputs`'s positive result as its error code), so
-    /// the exit status is only checked without `-r`.
+    /// reader, because it returns the positive result of `fputs` as its
+    /// error code. So the exit status is only checked without `-r`.
     pub fn stat_text(&self, env: &Path, args: &[&str]) -> String {
         let mut a: Vec<&str> = args.to_vec();
         a.push(env.to_str().unwrap());
@@ -755,9 +782,9 @@ impl CTools {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    /// Loads `pairs` into database `name` (main DB if `None`) of the
-    /// environment at `env` with `mdb_load`. `flags` are header keywords
-    /// such as `"dupsort"`, `"integerkey"`.
+    /// Loads `pairs` into database `name` of the environment at `env` with
+    /// `mdb_load`. `None` is the main DB. `flags` are header keywords such
+    /// as `"dupsort"`, `"integerkey"`.
     pub fn load(&self, env: &Path, name: Option<&str>, flags: &[&str], pairs: &[Pair]) {
         fs::create_dir_all(env).unwrap();
         // mdb_load (mdb_load.c line 402) resets `flags` before using the
@@ -837,7 +864,8 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// Asks the holder to reset and renew its read txn; returns the new id.
+    /// Asks the holder to reset and renew its read txn. Returns the new
+    /// id.
     pub fn renew(&mut self) -> u64 {
         let stdin = self.stdin.as_mut().unwrap();
         stdin.write_all(b"renew\n").unwrap();
@@ -1071,8 +1099,8 @@ pub fn verify_db(env: &Environment, db: Dbi, expected: &[Pair]) {
         }
     }
     // Absent keys: get misses, SET misses, SET_RANGE finds the successor.
-    // (Not for INTEGER_KEY: a longer probe is not a valid integer key, and
-    // C compares only the probe's first bytes.)
+    // Not for INTEGER_KEY: a longer probe is not a valid integer key, and
+    // C compares only the first bytes of the probe.
     if txn
         .db_flags(db)
         .unwrap()
@@ -1260,12 +1288,14 @@ fn rc_of<T>(r: &rlmdb::Result<Option<T>>) -> i32 {
     }
 }
 
-/// Runs C's `cursorops` on database `name` (`None`: the main DB) of the
-/// environment at `env_path`, with `ops` on its standard input: a script on
-/// the command line can exceed its limit (`ARG_MAX`, 256 KiB on FreeBSD;
-/// 32767 characters on Windows). A thread writes the script while the
-/// output is read, so neither pipe fills up; a C process that dies early
-/// only cuts the script short.
+/// Runs C's `cursorops` on database `name` of the environment at
+/// `env_path`, with `ops` on its standard input. `None` is the main DB.
+///
+/// A script on the command line can exceed its limit: `ARG_MAX`, which is
+/// 256 KiB on FreeBSD, or 32767 characters on Windows.
+///
+/// A thread writes the script while the output is read, so neither pipe
+/// fills up. A C process that dies early only cuts the script short.
 pub fn c_cursorops(c: &CTools, env_path: &Path, name: Option<&str>, ops: &[String]) -> Output {
     let mut child = Command::new(c.bin("cursorops"))
         .arg(env_path)
@@ -1344,10 +1374,14 @@ pub fn rust_cursorops(txn: &RoTxn<'_>, db: Dbi, ops: &[String]) -> Vec<String> {
     out
 }
 
-/// `KNOWN_C_BUGS.md` row 28 in a read transaction: `ops` ends with a forward
-/// move on which C reported `MDB_NOTFOUND` without moving while Rust found
-/// an item, or C left the key after a recent `prev_multiple` while Rust
-/// stayed on it. `c`, `r`: C's and Rust's lines for the previous op and for
+/// Whether this is `KNOWN_C_BUGS.md` row 28 in a read transaction. `ops`
+/// ends with a forward move where one of these happened:
+///
+/// * C reported `MDB_NOTFOUND` without moving while Rust found an item.
+/// * C left the key after a recent `prev_multiple` while Rust stayed on
+///   it.
+///
+/// `c` and `r` are the lines of C and Rust for the previous op and for
 /// this one.
 fn stale_sub_eof(ops: &[String], c: (&str, &str), r: (&str, &str)) -> bool {
     let name = ops.last().map_or("", |o| o.split(':').next().unwrap_or(""));
@@ -1370,13 +1404,18 @@ fn stale_sub_eof(ops: &[String], c: (&str, &str), r: (&str, &str)) -> bool {
     (c_stopped && r_found) || (had_prev_multiple && key(r.0).is_some() && key(r.0) == key(r.1))
 }
 
-/// `KNOWN_C_BUGS.md` row 59: `op` moves into the duplicates of a node whose
-/// sub-cursor a failed exact search reset (`prev`, the line of the op
-/// before, has `MDB_GET_CURRENT`'s `EINVAL` for its position), where C
-/// starts from the record its sub-cursor last had (another key's, or
-/// garbage), and Rust's line `rl` is on that key's own first duplicate
-/// (`next`, `next_dup`; `next_multiple`: a run of them from the first) or
-/// its last (`prev`, `prev_dup`). `pairs`: the database's items in order.
+/// Whether this is `KNOWN_C_BUGS.md` row 59: `op` moves into the
+/// duplicates of a node whose sub-cursor a failed exact search reset.
+///
+/// * `prev`, the line of the op before, has the `EINVAL` of
+///   `MDB_GET_CURRENT` for its position.
+/// * C starts from the record that its sub-cursor last had. That is the
+///   record of another key, or garbage.
+/// * The line `rl` of Rust is on the first duplicate of that key itself
+///   for `next` and `next_dup`, on a run of them from the first for
+///   `next_multiple`, and on its last for `prev` and `prev_dup`.
+///
+/// `pairs` are the items of the database in order.
 pub fn stale_dup_record(op: &str, prev: &str, rl: &str, pairs: &[Pair]) -> bool {
     if !prev.ends_with("| cur rc=22 k=- d=-") {
         return false;
@@ -1444,11 +1483,12 @@ pub fn differential(
             .collect();
         let r_lines = rust_cursorops(&txn, db, &ops);
         if !out.status.success() {
-            // C asserted (or crashed) on some op; compare what it printed.
-            // Seen now and then (mtest3's data is seeded from the clock):
-            // `Assertion 'root > 1' failed in mdb_page_search()`, C's
-            // uninitialised sub-cursor of KNOWN_C_BUGS.md row 6 after a failed
-            // MDB_SET followed by a duplicate move.
+            // C asserted (or crashed) on some op. Compare what it printed.
+            // This is seen now and then, because the data of mtest3 is
+            // seeded from the clock: `Assertion 'root > 1' failed in
+            // mdb_page_search()`. It is the uninitialised sub-cursor of C
+            // (KNOWN_C_BUGS.md row 6) after a failed MDB_SET followed by a
+            // duplicate move.
             let i = c_lines.len();
             eprintln!(
                 "NOTE: C cursorops died at op {i} {:?}: {}",
@@ -1459,11 +1499,12 @@ pub fn differential(
         } else {
             assert_eq!(c_lines.len(), r_lines.len());
         }
-        // KNOWN_C_BUGS.md row 59, the key whose duplicates C may be walking
-        // with another key's record: set by a move into them after a failed
-        // exact search that gave the same item in C and Rust (both records
-        // end, or start, with the same value), cleared once both cursors
-        // agree on another position.
+        // KNOWN_C_BUGS.md row 59: the key whose duplicates C may be
+        // walking with the record of another key. It is set by a move into
+        // them after a failed exact search that gave the same item in C
+        // and Rust, because both records end, or start, with the same
+        // value. It is cleared once both cursors agree on another
+        // position.
         let mut stale_key: Option<&str> = None;
         for (i, (cl, rl)) in c_lines.iter().zip(&r_lines).enumerate() {
             if cl == rl {
@@ -1483,12 +1524,13 @@ pub fn differential(
                 c_bugs += 1;
                 break;
             }
-            // KNOWN_C_BUGS.md: past the end of a page (after a failed SET)
-            // C's mdb_cursor_next reads NODEPTR(mp, ki) unchecked; a stale
-            // pointer slot can make it "succeed" with garbage while staying
-            // past the end, which shows as a successful move followed by a
-            // failing GET_CURRENT. Rust moves to the next item instead, so
-            // the cursors diverge from here on: stop comparing this round.
+            // KNOWN_C_BUGS.md: past the end of a page, after a failed SET,
+            // C's mdb_cursor_next reads NODEPTR(mp, ki) unchecked. A stale
+            // pointer slot can make it "succeed" with garbage while it
+            // stays past the end. That shows as a successful move followed
+            // by a failing GET_CURRENT. Rust moves to the next item
+            // instead, so the cursors diverge from here on. Stop comparing
+            // this round.
             if cl != rl
                 && cl.starts_with("next")
                 && cl.contains(" rc=0 d=")
@@ -1501,21 +1543,22 @@ pub fn differential(
                 break;
             }
             // KNOWN_C_BUGS.md row 6: the uninitialised sub-cursor of a
-            // malloc'ed C cursor. A read transaction's cursor cannot fail with
-            // MDB_BAD_DBI; C does when it steps a sub-cursor it never set up
-            // and finds garbage in its database fields (seen on Windows,
-            // whose heap hands out used memory where Unix's gives zeros).
-            // Stop comparing.
+            // malloc'ed C cursor. The cursor of a read transaction cannot
+            // fail with MDB_BAD_DBI. C does when it steps a sub-cursor
+            // that it never set up and finds garbage in its database
+            // fields. This was seen on Windows, whose heap hands out used
+            // memory where that of Unix gives zeros. Stop comparing.
             if cl != rl && cl.contains(" rc=-30780 ") {
                 eprintln!("NOTE: known C bug, row 6 (uninitialised sub-cursor) at op {i}: {cl}");
                 c_bugs += 1;
                 break;
             }
-            // KNOWN_C_BUGS.md row 28: a C_EOF left by MDB_LAST & co. (on a
-            // sub-cursor that MDB_PREV_MULTIPLE then moved back a page) or by
-            // a failed MDB_NEXT_NODUP (on a key with more duplicates) makes
-            // C's next forward move skip the key's other duplicates; Rust
-            // moves to the next one. Stop comparing.
+            // KNOWN_C_BUGS.md row 28. A C_EOF makes the next forward move
+            // of C skip the other duplicates of the key. Rust moves to the
+            // next one. The C_EOF was left by MDB_LAST & co., on a
+            // sub-cursor that MDB_PREV_MULTIPLE then moved back a page, or
+            // by a failed MDB_NEXT_NODUP, on a key with more duplicates.
+            // Stop comparing.
             if cl != rl
                 && i > 0
                 && stale_sub_eof(&ops[..=i], (&c_lines[i - 1], cl), (&r_lines[i - 1], rl))
@@ -1524,9 +1567,10 @@ pub fn differential(
                 c_bugs += 1;
                 break;
             }
-            // KNOWN_C_BUGS.md row 59: a move into the duplicates of the node
-            // a failed exact search left the cursor on: C walks the record
-            // its sub-cursor last had, Rust the key's own. Stop comparing.
+            // KNOWN_C_BUGS.md row 59: a move into the duplicates of the
+            // node that a failed exact search left the cursor on. C walks
+            // the record that its sub-cursor last had, Rust that of the
+            // key itself. Stop comparing.
             if cl != rl
                 && i > 0
                 && c_lines[i - 1] == r_lines[i - 1]
@@ -1553,18 +1597,19 @@ pub fn differential(
             }
             if cl != rl {
                 // C leaves `data` untouched in a few successful cases
-                // (MDB_GET_MULTIPLE on a single item); only rc and the
+                // (MDB_GET_MULTIPLE on a single item). Only rc and the
                 // position must agree then.
                 let (c_op, c_cur) = cl.split_once(" | ").unwrap();
                 let (r_op, r_cur) = rl.split_once(" | ").unwrap();
                 let untouched =
                     c_op.ends_with("rc=0 d=-") && r_op.starts_with(c_op.trim_end_matches('-'));
-                // KNOWN_C_BUGS.md row 5: C's mdb_cursor_count reads an
-                // unchecked node when the cursor is past the end (no current
-                // item, after a failed MDB_SET/MDB_GET_BOTH) and usually
-                // reports 1, but with the uninitialised sub-cursor of row 6 it
-                // can also say EINVAL: any C result is undefined there, so
-                // only Rust's MDB_NOTFOUND and the positions are checked.
+                // KNOWN_C_BUGS.md row 5. C's mdb_cursor_count reads an
+                // unchecked node when the cursor is past the end. That is
+                // a cursor with no current item, after a failed
+                // MDB_SET/MDB_GET_BOTH. It usually reports 1, but with the
+                // uninitialised sub-cursor of row 6 it can also say
+                // EINVAL. Any C result is undefined there, so only Rust's
+                // MDB_NOTFOUND and the positions are checked.
                 let count_past_end = c_op.starts_with("count rc=")
                     && r_op == "count rc=-30798 n=0"
                     && c_cur.starts_with("cur rc=-30798");

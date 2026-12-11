@@ -1,8 +1,10 @@
 //! The upstream C tools (`mdb_stat`, `mdb_dump`, `mdb_load`, `mdb_copy`) and
 //! test programs (`mtest*`), run as subprocesses, with parsers for their
-//! output. The helpers that take a [`TestEnv`] run the build of the
-//! environment's release (`mdb_stat` for a 0.9 environment, `mdb_stat10`
-//! for a 1.0 one); [`run_tool_any_status`] runs any program of [`bins`].
+//! output.
+//!
+//! The helpers that take a [`TestEnv`] run the build of the release of
+//! the environment: `mdb_stat` for a 0.9 environment, `mdb_stat10` for a
+//! 1.0 one. [`run_tool_any_status`] runs any program of [`bins`].
 //!
 //! The parsers document the exact output formats, which the Rust
 //! reimplementations in `rlmdb-tools` must reproduce.
@@ -30,7 +32,8 @@ fn tool_for(format: Format, name: &str) -> &'static Path {
     }
 }
 
-/// Run a C program with arguments and optional stdin; require success.
+/// Runs a C program with arguments and optional stdin, and requires
+/// success.
 fn run_tool(
     bin: &Path,
     args: &[OsString],
@@ -64,17 +67,20 @@ pub fn run_tool_with_env(
     run_command(cmd, label, stdin, default_timeout())
 }
 
-/// The C LMDB 1.0 page audit (`cpeer10 check-freelist`) of the 1.0
-/// environment at `env`: every page is in use exactly once (reachable from
-/// the newest snapshot's trees or in the free list), and every page's
-/// `mp_txnid` is plausible. `Err` with the audit's output if it fails.
+/// The page audit of C LMDB 1.0 (`cpeer10 check-freelist`) on the 1.0
+/// environment at `env`.
+///
+/// It checks that every page is in use exactly once: reachable from the
+/// trees of the newest snapshot, or in the free list. It also checks that
+/// the `mp_txnid` of every page is plausible. Returns `Err` with the
+/// output of the audit if it fails.
 pub fn audit10(env: &Path) -> Result<Output> {
     let args = [OsString::from("check-freelist"), env.as_os_str().to_owned()];
     run_tool_any_status(bins::cpeer10(), &args, None, None)?.ok()
 }
 
-/// Run a C program (`cwd`: its working directory) with arguments and
-/// optional stdin, whatever its exit status; times out like the peers.
+/// Runs a C program with arguments and optional stdin, whatever its exit
+/// status. `cwd` is its working directory. It times out like the peers.
 pub fn run_tool_any_status(
     bin: &Path,
     args: &[OsString],
@@ -111,8 +117,8 @@ fn tool_args<S: AsRef<OsStr>>(env: &TestEnv, flags: &[S]) -> Vec<OsString> {
 ///   Entries: 3
 /// ```
 ///
-/// LMDB 1.0's `mdb_stat` prints `  Page size: 4096` first (0.9 has that
-/// line under `#if 0`).
+/// LMDB 1.0's `mdb_stat` prints `  Page size: 4096` first. 0.9 has that
+/// line under `#if 0`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TreeStat {
     /// `Page size` (LMDB 1.0's `mdb_stat` only).
@@ -132,7 +138,8 @@ pub struct TreeStat {
 /// `mdb_stat -e`: the "Environment Info" section.
 #[derive(Clone, Debug, Default)]
 pub struct EnvInfo {
-    /// `Map address` (`0x0` unless `MDB_FIXEDMAP`; printed with `%p`).
+    /// `Map address`, printed with `%p`. It is `0x0` unless
+    /// `MDB_FIXEDMAP`.
     pub map_address: String,
     /// `Map size`.
     pub map_size: u64,
@@ -150,9 +157,11 @@ pub struct EnvInfo {
     pub readers_used: u32,
 }
 
-/// A line of the reader table (`mdb_reader_list`): `"%10d %zx %zu"` (pid,
-/// thread id in hex, txnid) or `"%10d %zx -"` for a slot that is not in a
-/// transaction, after the header `"    pid     thread     txnid"`.
+/// A line of the reader table (`mdb_reader_list`).
+///
+/// It is `"%10d %zx %zu"`, with the pid, the thread id in hex and the
+/// txnid. For a slot that is not in a transaction it is `"%10d %zx -"`.
+/// The lines follow the header `"    pid     thread     txnid"`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReaderEntry {
     /// Process id.
@@ -325,13 +334,13 @@ fn parse_reader_line(line: &str, readers: &mut Vec<ReaderEntry>) -> Result<()> {
     }
 }
 
-/// Run `mdb_stat <flags> <env>` (`mdb_stat10` for a 1.0 environment) and
-/// parse the output.
+/// Runs `mdb_stat <flags> <env>` and parses the output. For a 1.0
+/// environment it runs `mdb_stat10`.
 ///
 /// Quirk: `mdb_stat -r` without `-a`, `-s` or `-f` exits with status 1 on
-/// success, because it returns the last `fputs()` result of
-/// `mdb_reader_list()` (a positive number) as its error code. That case is
-/// accepted here when nothing was printed to stderr.
+/// success. It returns the last `fputs()` result of `mdb_reader_list()`,
+/// a positive number, as its error code. That case is accepted here when
+/// nothing was printed to stderr.
 pub fn mdb_stat(env: &TestEnv, flags: &[&str]) -> Result<MdbStat> {
     let out = run_tool_any_status(
         tool_for(env.format(), "mdb_stat"),
@@ -445,22 +454,22 @@ pub fn parse_dump(text: &str) -> Result<Vec<DumpedDb>> {
     Ok(dbs)
 }
 
-/// Run `mdb_dump <flags> <env>` (`mdb_dump10` for a 1.0 environment);
-/// returns the raw text.
+/// Runs `mdb_dump <flags> <env>` and returns the raw text. For a 1.0
+/// environment it runs `mdb_dump10`.
 pub fn mdb_dump_text(env: &TestEnv, flags: &[&str]) -> Result<String> {
     let bin = tool_for(env.format(), "mdb_dump");
     Ok(run_tool(bin, &tool_args(env, flags), None, None)?.stdout)
 }
 
-/// Run `mdb_dump <flags> <env>` (`mdb_dump10` for a 1.0 environment) and
-/// parse the output.
+/// Runs `mdb_dump <flags> <env>` and parses the output. For a 1.0
+/// environment it runs `mdb_dump10`.
 pub fn mdb_dump(env: &TestEnv, flags: &[&str]) -> Result<Vec<DumpedDb>> {
     parse_dump(&mdb_dump_text(env, flags)?)
 }
 
-/// Run `mdb_load <flags> <env>` (`mdb_load10` for a 1.0 environment) with
-/// `input` on stdin. For a directory environment, the directory is created
-/// first.
+/// Runs `mdb_load <flags> <env>` with `input` on stdin. For a 1.0
+/// environment it runs `mdb_load10`. For a directory environment, the
+/// directory is created first.
 pub fn mdb_load(env: &TestEnv, flags: &[&str], input: &str) -> Result<Output> {
     if !env.is_nosubdir() {
         std::fs::create_dir_all(env.path())?;
@@ -473,9 +482,11 @@ pub fn mdb_load(env: &TestEnv, flags: &[&str], input: &str) -> Result<Output> {
     )
 }
 
-/// Run `mdb_copy [-c] <src> <dst>` (`mdb_copy10` for a 1.0 environment).
-/// For a directory environment, `dst` is created first (mdb_copy requires
-/// it to exist; the data file inside must not).
+/// Runs `mdb_copy [-c] <src> <dst>`. For a 1.0 environment it runs
+/// `mdb_copy10`.
+///
+/// For a directory environment, `dst` is created first. mdb_copy requires
+/// it to exist, and the data file inside must not.
 pub fn mdb_copy(src: &TestEnv, dst: &TestEnv, compact: bool) -> Result<Output> {
     mdb_copy_any_status(src, dst, compact)?.ok()
 }
@@ -536,7 +547,7 @@ impl Layout {
     }
 }
 
-/// Run `layout_dump` (once per process) and parse it.
+/// Runs `layout_dump` once per process and parses it.
 pub fn c_layout() -> Result<&'static Layout> {
     static LAYOUT: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
     if let Some(l) = LAYOUT.get() {
@@ -547,8 +558,8 @@ pub fn c_layout() -> Result<&'static Layout> {
     Ok(LAYOUT.get_or_init(|| l))
 }
 
-/// Run `layout_dump10`, the LMDB 1.0 build of `layout_dump` (once per
-/// process), and parse it.
+/// Runs `layout_dump10`, the LMDB 1.0 build of `layout_dump`, once per
+/// process and parses it.
 pub fn c_layout10() -> Result<&'static Layout> {
     static LAYOUT: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
     if let Some(l) = LAYOUT.get() {
@@ -568,14 +579,14 @@ pub fn c_layout_for(format: Format) -> Result<&'static Layout> {
     }
 }
 
-/// Run the upstream test program `name` (`mtest`, `mtest2`, …) in `dir`;
-/// it creates/uses `dir/testdb`.
+/// Runs the upstream test program `name` (`mtest`, `mtest2`, …) in `dir`.
+/// It creates or uses `dir/testdb`.
 pub fn run_mtest(name: &str, dir: &Path) -> Result<Output> {
     run_mtest_in(Format::V09, name, dir)
 }
 
-/// [`run_mtest`] with the build of the release that writes `format`:
-/// `mtest*10` for 1.0 ([`bins::mtest10`], 1 KiB pages).
+/// [`run_mtest`] with the build of the release that writes `format`. For
+/// 1.0 that is `mtest*10` ([`bins::mtest10`], 1 KiB pages).
 pub fn run_mtest_in(format: Format, name: &str, dir: &Path) -> Result<Output> {
     let bin = match format {
         Format::V09 => bins::mtest(name),

@@ -2,13 +2,15 @@
 //! `mdb_dbi_flags`, `mdb_dbi_close`, `mdb_set_compare`, `mdb_set_dupsort`,
 //! `mdb_set_relfunc`, `mdb_set_relctx`, `mdb_cmp`, `mdb_dcmp`.
 //!
-//! C's `TXN_DBI_EXIST` check fails for a reset read transaction (C sets
-//! its `mt_numdbs` to 0), so these functions return `EINVAL` there, except
-//! `mdb_dbi_open`, which checks `MDB_TXN_BLOCKED` and returns `MDB_BAD_TXN`.
+//! C's `TXN_DBI_EXIST` check fails for a reset read transaction, because C
+//! sets its `mt_numdbs` to 0. So these functions return `EINVAL` there.
+//! The exception is `mdb_dbi_open`, which checks `MDB_TXN_BLOCKED` and
+//! returns `MDB_BAD_TXN`.
 //!
-//! Handles of databases created by a write transaction (`MDB_CREATE`) are
-//! usable in that transaction at once and by other transactions after it
-//! commits; if it aborts, the handle is closed (as C's `mdb_dbis_update`).
+//! A write transaction can create a database with `MDB_CREATE`. The
+//! handle is usable in that transaction at once. Other transactions can
+//! use it after the transaction commits. If the transaction aborts, the
+//! handle is closed, as C's `mdb_dbis_update` does.
 
 use std::cmp::Ordering;
 use std::ffi::CStr;
@@ -42,14 +44,18 @@ unsafe fn txn_ref<'a>(txn: *mut MDB_txn) -> Result<&'a MDB_txn, c_int> {
 
 /// `mdb_dbi_open`: open a database in the environment.
 ///
-/// Without `MDB_CREATE` this opens an existing database (`MDB_NOTFOUND`
-/// otherwise). With `MDB_CREATE` a missing database is created in a write
-/// transaction (and gives `EACCES` in a read-only one, as in C). The flags
-/// of an existing database are taken from the file; other flags in `flags`
-/// are ignored, as in C. For the main DB (`name == NULL`) a write
-/// transaction adds the persistent flags to its record, as in C; in a
-/// read-only transaction they are ignored (C would OR them into the
-/// transaction's in-memory copy of the main DB record).
+/// Without `MDB_CREATE` this opens an existing database, and returns
+/// `MDB_NOTFOUND` if there is none. With `MDB_CREATE` a write transaction
+/// creates a missing database. A read-only transaction returns `EACCES`
+/// for it, as in C.
+///
+/// The flags of an existing database are taken from the file. Other flags
+/// in `flags` are ignored, as in C.
+///
+/// The main DB (`name == NULL`) is a special case. A write transaction
+/// adds the persistent flags to the record of the main DB, as in C. A
+/// read-only transaction ignores them. C would OR them into the
+/// transaction's in-memory copy of the main DB record.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_dbi_open(
     txn: *mut MDB_txn,
@@ -74,10 +80,11 @@ pub unsafe extern "C" fn mdb_dbi_open(
     let opened = if t.is_read_only() {
         t.with_read(bad_txn(), |rt| open_in_read_txn(rt.txn(), name, flags))
     } else {
-        // The name may point into a page of this transaction (an LMDB 1.0
-        // key in the main DB ends with the name's NUL, so its address is a
-        // valid name), which creating the database changes: copy it first,
-        // as the puts of `write.rs` copy their keys.
+        // Copy the name before the database is created, as the puts of
+        // `write.rs` copy their keys. The name may point into a page of
+        // this transaction, and creating the database changes that page.
+        // This happens with LMDB 1.0: a key in the main DB ends with the
+        // NUL of the name, so the address of the key is a valid name.
         let max_key = t.env().open_env().map_or(0, |e| e.max_key_size());
         let copy = name.map(|n| KeyCopy::new(n, max_key));
         let name = name.zip(copy.as_ref()).map(|(n, c)| c.get(n));
@@ -121,8 +128,9 @@ fn open_in_read_txn(
     }
 }
 
-/// `mdb_dbi_flags` of a write transaction `mdb_txn_prepare` is done with
-/// (`p`; `None` if it ended it, then C's handle check fails).
+/// `mdb_dbi_flags` in a write transaction that `mdb_txn_prepare` is done
+/// with. `p` is the prepared transaction. It is `None` if the prepare
+/// ended the transaction. C's handle check fails then.
 fn prepared_db_flags(
     p: Option<&rlmdb::PreparedTxn<'static>>,
     dbi: MDB_dbi,
@@ -155,8 +163,8 @@ pub unsafe extern "C" fn mdb_stat(txn: *mut MDB_txn, dbi: MDB_dbi, stat: *mut MD
     }
 }
 
-/// `mdb_dbi_flags`: retrieve the persistent flags of a database (not for
-/// the free-page DB, as in C).
+/// `mdb_dbi_flags`: retrieve the persistent flags of a database. As in C,
+/// this does not work for the free-page DB.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_dbi_flags(
     txn: *mut MDB_txn,
@@ -193,14 +201,16 @@ pub unsafe extern "C" fn mdb_dbi_close(env: *mut MDB_env, dbi: MDB_dbi) {
         return;
     };
     if let Some(open) = e.open_env() {
-        // (The core forgets the comparators installed on it.)
+        // The core also forgets the comparators installed on the handle.
         open.close_db(Dbi::from_raw(dbi));
     }
 }
 
-/// Installs a C comparator on `dbi` (shared code of `mdb_set_compare` and
-/// `mdb_set_dupsort`). A NULL `cmp` restores the default order (C would
-/// store NULL and crash on the next comparison).
+/// Installs a C comparator on `dbi`. This is the shared code of
+/// `mdb_set_compare` and `mdb_set_dupsort`.
+///
+/// A NULL `cmp` restores the default order. C would store NULL and crash
+/// on the next comparison.
 ///
 /// # Safety
 ///
@@ -243,12 +253,16 @@ unsafe fn set_comparator(
 
 /// `mdb_set_compare`: set a custom key comparison function for a database.
 ///
-/// As in C, the function belongs to the environment's handle: it takes
-/// effect at once in `txn` (also for its cursors opened before) and in
-/// every transaction that uses the handle later. Call it before anything
-/// is read or written with the handle, in every process that uses the
-/// database (`lmdb.h`). A NULL function restores the default order (C
-/// would crash on the next comparison).
+/// As in C, the function belongs to the environment's handle. It takes
+/// effect at once in `txn`, also for cursors of `txn` that were opened
+/// before. It also applies to every transaction that uses the handle
+/// later.
+///
+/// `lmdb.h` asks to call it before anything is read or written with the
+/// handle, in every process that uses the database.
+///
+/// A NULL function restores the default order. C would crash on the next
+/// comparison.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_set_compare(
     txn: *mut MDB_txn,
@@ -260,9 +274,12 @@ pub unsafe extern "C" fn mdb_set_compare(
 }
 
 /// `mdb_set_dupsort`: set a custom data comparison function for an
-/// `MDB_DUPSORT` database. Same rules as [`mdb_set_compare`], except that a
-/// cursor opened before keeps the order it started with for a key's
-/// duplicates, as in C (`mdb_xcursor_init0` copies it into the cursor).
+/// `MDB_DUPSORT` database.
+///
+/// The rules are those of [`mdb_set_compare`], with one exception. A
+/// cursor opened before the call keeps the order it started with for the
+/// duplicates of a key. That is as in C, where `mdb_xcursor_init0` copies
+/// the function into the cursor.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_set_dupsort(
     txn: *mut MDB_txn,
@@ -297,7 +314,8 @@ unsafe fn check_user_dbi(txn: *mut MDB_txn, dbi: MDB_dbi) -> c_int {
 }
 
 /// `mdb_set_relfunc`: set a relocation function for a `MDB_FIXEDMAP`
-/// database. Accepted and ignored: LMDB 0.9 never calls it either.
+/// database. The function is accepted and ignored. LMDB 0.9 never calls
+/// it either.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_set_relfunc(
     txn: *mut MDB_txn,
@@ -330,12 +348,18 @@ fn sign(o: Ordering) -> c_int {
 }
 
 /// The built-in comparator of `dbi` in `t`, as `mdb_default_cmp` chooses it
-/// from the database's flags; `None` if there is none (`mdb_dcmp` on a
-/// database without `MDB_DUPSORT`: C would call a NULL function) or the
-/// transaction is not active. `a_len` is the size of the first operand.
+/// from the flags of the database. `a_len` is the size of the first
+/// operand.
+///
+/// `None` in two cases:
+///
+/// * There is no built-in comparator. That is `mdb_dcmp` on a database
+///   without `MDB_DUPSORT`, where C would call a NULL function.
+/// * The transaction is not active.
 fn default_comparator(t: &MDB_txn, dbi: MDB_dbi, dup: bool, a_len: usize) -> Option<Comparator> {
     if dbi == FREE_DBI {
-        // me_dbxs[FREE_DBI].md_cmp = mdb_cmp_long; no duplicates.
+        // C sets `me_dbxs[FREE_DBI].md_cmp = mdb_cmp_long`. The free-page
+        // DB has no duplicates.
         return (!dup).then_some(Comparator::Long);
     }
     let flags = t
@@ -349,7 +373,8 @@ fn default_comparator(t: &MDB_txn, dbi: MDB_dbi, dup: bool, a_len: usize) -> Opt
     if !dup {
         return Some(Comparator::default_key(flags));
     }
-    // mdb_dcmp: mdb_cmp_int on size_t-sized items becomes mdb_cmp_clong.
+    // As in `mdb_dcmp`: `mdb_cmp_int` becomes `mdb_cmp_clong` for items
+    // of the size of `size_t`.
     Comparator::default_dup(flags).map(|c| {
         if c.is_int() && a_len == std::mem::size_of::<usize>() {
             Comparator::Clong
@@ -359,17 +384,20 @@ fn default_comparator(t: &MDB_txn, dbi: MDB_dbi, dup: bool, a_len: usize) -> Opt
     })
 }
 
-/// Shared code of `mdb_cmp` and `mdb_dcmp`: compares `a` and `b` with the
-/// comparator of `dbi`: the C function installed for it, else the
-/// built-in one.
+/// Compares `a` and `b` with the comparator of `dbi`. This is the shared
+/// code of `mdb_cmp` and `mdb_dcmp`.
 ///
-/// The installed functions are the core's (C's `me_dbxs`), which keeps
-/// them with the handle: they go when it is closed and come back when the
-/// abort of a nested transaction that dropped the database reopens it.
+/// The comparator is the C function installed for the database. If there
+/// is none, it is the built-in one.
+///
+/// The installed functions are read from the core (C's `me_dbxs`), which
+/// keeps them with the handle. They go when the handle is closed. They
+/// come back when the abort of a nested transaction that dropped the
+/// database reopens the handle.
 ///
 /// # Safety
 ///
-/// `txn` is NULL or a live handle; `a` and `b` are NULL or valid values.
+/// `txn` is NULL or a live handle. `a` and `b` are NULL or valid values.
 unsafe fn compare(
     txn: *mut MDB_txn,
     dbi: MDB_dbi,
@@ -390,10 +418,10 @@ unsafe fn compare(
     });
     if let Some(cmp) = if dup { dcmp } else { key } {
         return match c_function_of(cmp) {
-            // SAFETY: f is the comparator the program installed; a and b
-            // are valid values (checked above).
+            // SAFETY: `f` is the comparator that the program installed.
+            // `a` and `b` are valid values, which `input` checked above.
             Some(f) => crate::callback::call("a comparison function", || unsafe { f(a, b) }),
-            // Not one of ours (installed through the Rust API).
+            // Not a trampoline: it was installed through the Rust API.
             None => sign(cmp(sa, sb)),
         };
     }
@@ -402,9 +430,9 @@ unsafe fn compare(
 
 /// `mdb_cmp`: compare two keys according to a particular database.
 ///
-/// Returns <0, 0 or >0 like C; the built-in orders return exactly -1, 0
-/// or 1 (C's may return other negative or positive values). Invalid
-/// arguments give 0 (C would crash).
+/// Returns a value below 0, 0, or a value above 0, like C. The built-in
+/// orders return exactly -1, 0 or 1, where C's may return other negative
+/// or positive values. Invalid arguments give 0, where C would crash.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cmp(
     txn: *mut MDB_txn,

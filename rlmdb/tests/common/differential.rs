@@ -1,16 +1,23 @@
-//! The lock-step differential harness of the write path (used by
-//! `rlmdb/tests/write_differential.rs` against C LMDB 0.9, and included by
-//! `interop/tests/write_differential10.rs` against C LMDB 1.0).
+//! The lock-step differential harness of the write path.
 //!
-//! The same script of puts, deletes, cursor moves, nested transactions and
-//! drops on several cursors of one write transaction runs in C
-//! (`tests/c/writeops.c`, built against the oracle's library) and in Rust
-//! (the handle-based cursor API), each in a fresh environment of the
-//! oracle's format and page size. After every step the position of every
-//! cursor must agree, which checks the cursor fixups after splits, merges,
-//! rebalances, sub-page growth and sub-DB promotion; the committed
-//! databases must have the same contents and pass the C page audit, and the
-//! oracle may check more (the 1.0 one compares the files page by page).
+//! `rlmdb/tests/write_differential.rs` uses it against C LMDB 0.9.
+//! `interop/tests/write_differential10.rs` includes it and uses it against
+//! C LMDB 1.0.
+//!
+//! The same script runs in C and in Rust, each in a fresh environment of
+//! the format and page size of the oracle. The script holds puts, deletes,
+//! cursor moves, nested transactions and drops on several cursors of one
+//! write transaction. C runs it with `tests/c/writeops.c`, built against
+//! the library of the oracle. Rust runs it with the handle-based cursor
+//! API.
+//!
+//! * After every step the position of every cursor must agree. That checks
+//!   the cursor fixups after splits, merges, rebalances, sub-page growth
+//!   and sub-DB promotion.
+//! * The committed databases must have the same contents and pass the C
+//!   page audit.
+//! * The oracle may check more. The 1.0 one compares the files page by
+//!   page.
 //!
 //! This file is self-contained (no `common` module) so that another crate
 //! can include it with `#[path]`.
@@ -26,10 +33,11 @@ use rlmdb::{
     RwTxn, Transaction, WriteFlags,
 };
 
-/// Puts `builder` in plain compatibility mode, as the comparisons with C
-/// byte for byte need: every feature that is on by default
-/// (`rlmdb::features`) disabled. (Programs never need this; none is on by
-/// default so far.)
+/// Puts `builder` in plain compatibility mode: every feature that is on by
+/// default (`rlmdb::features`) is disabled. The byte-for-byte comparisons
+/// with C need that.
+///
+/// Programs never need this. No feature is on by default so far.
 fn plain(builder: &mut rlmdb::EnvironmentBuilder) -> &mut rlmdb::EnvironmentBuilder {
     for f in rlmdb::features() {
         if f.default == rlmdb::FeatureDefault::On {
@@ -41,9 +49,10 @@ fn plain(builder: &mut rlmdb::EnvironmentBuilder) -> &mut rlmdb::EnvironmentBuil
     builder
 }
 
-/// A new directory for the environments of a round: under
-/// `$RLMDB_TEST_SCRATCH` if set, else in the system's temporary directory
-/// (`common::tempdir` of rlmdb's tests, which this file cannot use).
+/// A new directory for the environments of a round. It is under
+/// `$RLMDB_TEST_SCRATCH` if that is set, else in the temporary directory
+/// of the system. This is `common::tempdir` of the tests of rlmdb, which
+/// this file cannot use.
 fn tempdir() -> tempfile::TempDir {
     match std::env::var_os("RLMDB_TEST_SCRATCH") {
         Some(dir) if !dir.is_empty() => {
@@ -55,8 +64,9 @@ fn tempdir() -> tempfile::TempDir {
 }
 
 /// A new directory under `target/tmp`, on the disk, for the target of a
-/// copy, which rlmdb and C write with `O_DIRECT` on Linux: a disk file
-/// system checks its alignment, tmpfs does not (`common::disk_tempdir`).
+/// copy. rlmdb and C write the copy with `O_DIRECT` on Linux. A disk file
+/// system checks its alignment, and tmpfs does not
+/// (`common::disk_tempdir`).
 fn disk_tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }
@@ -70,20 +80,23 @@ pub trait Oracle {
     fn format(&self) -> Format;
     /// The page size of the new environments (`None`: the default).
     fn page_size(&self) -> Option<usize>;
-    /// A dirty-page limit for the Rust side (`Environment::set_dirty_limit`),
-    /// so that its transactions spill where C's do not (`None`: C's limit).
-    /// Spilling must not change what is written.
+    /// A dirty-page limit for the Rust side
+    /// (`Environment::set_dirty_limit`), so that its transactions spill
+    /// where those of C do not. `None` is the limit of C. Spilling must
+    /// not change what is written.
     fn dirty_limit(&self) -> Option<usize> {
         None
     }
-    /// Whether the C tools can open an environment the Rust side still
-    /// holds open. The 1.0 oracle cannot until rlmdb writes 1.0's lock
-    /// file (`DUAL_FORMAT.md` stage 3): the Rust side closes first.
+    /// Whether the C tools can open an environment that the Rust side
+    /// still holds open. If not, the Rust side closes first. The 1.0
+    /// oracle says that they cannot. (comment review: the reason given
+    /// was that rlmdb did not write the lock file of 1.0 yet. It does
+    /// now, see the note in `interop/tests/write_differential10.rs`.)
     fn shares_open_environments(&self) -> bool {
         true
     }
-    /// The contents of database `db` in `env` as the C tools see them (for
-    /// example the data part of `mdb_dump -s <db>`), to compare.
+    /// The contents of database `db` in `env` as the C tools see them, to
+    /// compare. An example is the data part of `mdb_dump -s <db>`.
     fn dump(&self, env: &Path, db: &str) -> String;
     /// The C page audit (`cpeer check-freelist`) of `env`: exit code,
     /// stdout, stderr.
@@ -94,25 +107,26 @@ pub trait Oracle {
     /// More checks of a round that agreed in full: `c_env` written by C,
     /// `rust_env` by Rust.
     fn after_round(&self, _c_env: &Path, _rust_env: &Path, _tag: &str) {}
-    /// Environment flags both sides open with besides `MDB_NOSYNC` (for
-    /// example `MDB_WRITEMAP`).
+    /// Environment flags that both sides open with, besides `MDB_NOSYNC`.
+    /// An example is `MDB_WRITEMAP`.
     fn env_flags(&self) -> u32 {
         0
     }
-    /// A data file both sides start from instead of a new environment (for
-    /// example a 0.9 file with a page size C 0.9 cannot create but opens);
-    /// both open it as it is, without a page size request.
+    /// A data file that both sides start from instead of a new
+    /// environment. An example is a 0.9 file with a page size that C 0.9
+    /// cannot create but opens. Both open it as it is, without a page size
+    /// request.
     fn data_file(&self) -> Option<Vec<u8>> {
         None
     }
 }
 
-/// Lower-case hex of `b` (the script's encoding of keys and data).
+/// Lower-case hex of `b`, which is how the script encodes keys and data.
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// A small xorshift generator (the scripts are reproducible from a seed).
+/// A small xorshift generator. The scripts are reproducible from a seed.
 pub struct Rng(pub u64);
 
 impl Rng {
@@ -143,8 +157,8 @@ fn code<T>(r: &Result<T, Error>) -> i32 {
     }
 }
 
-/// One step of a script on the Rust side; output formatted like
-/// `writeops.c`.
+/// One step of a script on the Rust side. The output is formatted like
+/// that of `writeops.c`.
 fn rust_step(
     txn: &mut RwTxn<'_>,
     db: rlmdb::Dbi,
@@ -178,16 +192,17 @@ fn rust_step(
             cur[f[1].parse::<usize>().unwrap()],
             WriteFlags::from_bits_retain(f[2].parse().unwrap()),
         )),
-        // C deletes and puts (writeops.c), which is what rlmdb's MDB_CURRENT
-        // does where C's in-place replacement goes wrong.
+        // C deletes and puts (writeops.c). That is what the MDB_CURRENT of
+        // rlmdb does where the in-place replacement of C goes wrong.
         "cr" => code(&txn.cursor_put(
             cur[f[1].parse::<usize>().unwrap()],
             &unhex(f[2]),
             &unhex(f[3]),
             WriteFlags::CURRENT,
         )),
-        // C puts with the cursor's key, Rust with another one, which rlmdb's
-        // MDB_CURRENT replaces by the cursor's (KNOWN_C_BUGS.md row 58).
+        // C puts with the key of the cursor, Rust with another one. The
+        // MDB_CURRENT of rlmdb replaces that one by the key of the cursor
+        // (KNOWN_C_BUGS.md row 58).
         "cw" => code(&txn.cursor_put(
             cur[f[1].parse::<usize>().unwrap()],
             &unhex(f[3]),
@@ -218,10 +233,12 @@ fn rust_step(
     line
 }
 
-/// Removes the duplicate counts (` n=..`) from a step's output: C's cached
-/// counts go stale when another cursor changes the same key's duplicates
-/// (KNOWN_C_BUGS.md row 14), Rust's do not. The counts in the DB records are
-/// checked by the page audit at the end of each round instead.
+/// Removes the duplicate counts (` n=..`) from the output of a step.
+///
+/// The cached counts of C go stale when another cursor changes the
+/// duplicates of the same key (KNOWN_C_BUGS.md row 14). Those of Rust do
+/// not. The counts in the DB records are checked by the page audit at the
+/// end of each round instead.
 fn mask_counts(_op: &str, line: &str) -> String {
     line.split(" | ")
         .map(|part| part.split(" n=").next().unwrap_or(part))
@@ -344,12 +361,14 @@ pub struct Profile {
     pub nested: bool,
     /// `mdb_drop`: `dr:0` / `dr:1` ops.
     pub drops: bool,
-    /// With `Some(nodemax)`: no `MDB_APPENDDUP` put of a key and item whose
-    /// leaf node (1.0's `LEAFSIZE`, both padded to even lengths) is larger
-    /// than `nodemax`. For a new key that item goes straight to a new,
-    /// empty sub-DB, where C reads a node out of bounds (`KNOWN_C_BUGS.md`
-    /// row 32) and goes on unpredictably; only reachable with LMDB 1.0's small
-    /// pages.
+    /// With `Some(nodemax)`, no `MDB_APPENDDUP` put of a key and item
+    /// whose leaf node is larger than `nodemax`. The node size is 1.0's
+    /// `LEAFSIZE`, with both padded to even lengths.
+    ///
+    /// For a new key such an item goes straight to a new, empty sub-DB.
+    /// There C reads a node out of bounds (`KNOWN_C_BUGS.md` row 32) and
+    /// goes on unpredictably. This is only reachable with the small pages
+    /// of LMDB 1.0.
     pub appenddup_nodemax: Option<usize>,
 }
 
@@ -386,8 +405,8 @@ fn gen_data(rng: &mut Rng, p: &Profile) -> Vec<u8> {
     if let Some(sz) = p.dupfixed_size {
         let v = rng.below(400) as u64;
         let be = v.to_be_bytes();
-        // Items shorter than 8 bytes keep the low bytes (a 1-byte item
-        // takes all 256 values), longer ones are padded.
+        // Items shorter than 8 bytes keep the low bytes, so a 1-byte item
+        // takes all 256 values. Longer ones are padded.
         let mut d = be[be.len().saturating_sub(sz)..].to_vec();
         d.resize(sz, b'f');
         return d;
@@ -410,12 +429,13 @@ fn gen_data(rng: &mut Rng, p: &Profile) -> Vec<u8> {
     d
 }
 
-/// Produces the ops of a round: a prefill of puts, then random ops. A
-/// cursor of a `DUP_SORT` DB left by a failed `MDB_SET`, `MDB_SET_KEY`,
-/// `MDB_SET_RANGE` or `MDB_GET_BOTH` is repositioned with `MDB_FIRST` before
-/// anything else uses it (a correct client would not move it; C would use
-/// the stale sub-cursor, or read the node past the last one, `KNOWN_C_BUGS.md`
-/// rows 4, 6 and 14).
+/// Produces the ops of a round: a prefill of puts, then random ops.
+///
+/// A cursor of a `DUP_SORT` DB left by a failed `MDB_SET`, `MDB_SET_KEY`,
+/// `MDB_SET_RANGE` or `MDB_GET_BOTH` is repositioned with `MDB_FIRST`
+/// before anything else uses it. A correct client would not move it. C
+/// would use the stale sub-cursor, or read the node past the last one
+/// (`KNOWN_C_BUGS.md` rows 4, 6 and 14).
 pub struct Gen<'a> {
     rng: &'a mut Rng,
     p: &'a Profile,
@@ -431,13 +451,16 @@ pub struct Gen<'a> {
 impl Gen<'_> {
     /// The next op for a transaction at nesting depth `depth`.
     ///
-    /// A cursor that a delete left uninitialised (the tree became empty)
-    /// keeps its old root page in C (`mc_pg[0]`), which `mdb_page_search`
-    /// trusts if the page number matches the root: once the root's page
-    /// number is reused (1.0 reuses the emptied root at once) and its buffer
-    /// replaced (a nested commit), C's `MDB_FIRST`/`MDB_LAST`/`MDB_PREV`
-    /// read freed memory (`KNOWN_C_BUGS.md` row 33). Such a cursor is cleared
-    /// with `MDB_SET_RANGE`, which drops `mc_pg[0]` before searching.
+    /// A cursor that a delete left uninitialised, because the tree became
+    /// empty, keeps its old root page in C (`mc_pg[0]`). `mdb_page_search`
+    /// trusts it if the page number matches the root. The page number of
+    /// the root can be reused, and 1.0 reuses the emptied root at once.
+    /// Its buffer can be replaced, by a nested commit. After both, C's
+    /// `MDB_FIRST`/`MDB_LAST`/`MDB_PREV` read freed memory
+    /// (`KNOWN_C_BUGS.md` row 33).
+    ///
+    /// Such a cursor is cleared with `MDB_SET_RANGE`, which drops
+    /// `mc_pg[0]` before searching.
     fn next(&mut self, prev: Option<(&str, &str)>, depth: usize) -> String {
         if let Some((op, line)) = prev {
             let now: Vec<bool> = line
@@ -491,9 +514,10 @@ impl Gen<'_> {
                 _ => {}
             }
         }
-        // In a nested transaction the ancestors' cursors can be used too.
+        // In a nested transaction the cursors of the ancestors can be used
+        // too.
         let op = gen_op(rng, p, self.ncur * (depth + 1));
-        // MDB_CURRENT only on a cursor that is on an item: C asserts or
+        // MDB_CURRENT only on a cursor that is on an item. C asserts or
         // corrupts otherwise (KNOWN_C_BUGS.md row 13).
         let f: Vec<&str> = op.split(':').collect();
         if f[0] == "cp" && f[4] == MDB_CURRENT.to_string() {
@@ -503,12 +527,13 @@ impl Gen<'_> {
             let Some((ck, _)) = current else {
                 return format!("{}:0", f[..4].join(":"));
             };
-            // The generated key, of the length of the cursor's: where it is
-            // another key, C puts the cursor's (C would write the other over
-            // the node where it rewrites it), Rust the other one, which
-            // rlmdb's MDB_CURRENT replaces by the cursor's (KNOWN_C_BUGS.md
-            // row 58). Of that length, the spill estimates (C counts the
-            // caller's key) are the same.
+            // The generated key, of the length of the key of the cursor.
+            // Where it is another key, C puts the key of the cursor and
+            // Rust the other one. C would write the other key over the
+            // node where it rewrites it. The MDB_CURRENT of rlmdb replaces
+            // it by the key of the cursor (KNOWN_C_BUGS.md row 58). With a
+            // key of that length the spill estimates are the same: C
+            // counts the key of the caller.
             let mut w = unhex(f[2]);
             w.resize(ck.len() / 2, b'w');
             let w = hex(&w);
@@ -622,13 +647,17 @@ fn gen_op(rng: &mut Rng, p: &Profile, ncur: usize) -> String {
     }
 }
 
-/// A script (for [`Ops::List`], two cursors) on an `MDB_DUPSORT |
-/// MDB_DUPFIXED` DB with 1-byte items: all 256 values of one key in a
-/// scrambled order, read back with `MDB_GET_MULTIPLE`/`MDB_NEXT_MULTIPLE`,
-/// some deleted in an aborted nested transaction, then all but 16 deleted
-/// one by one and a few with the cursor. On sub-pages that grows and
-/// shrinks them; with 1.0's 256-byte pages the key's sub-DB splits its
-/// `P_LEAF2` page and then merges and rebalances `P_LEAF2` pages.
+/// A script on an `MDB_DUPSORT | MDB_DUPFIXED` DB with 1-byte items, for
+/// [`Ops::List`] with two cursors.
+///
+/// 1. All 256 values of one key are put in a scrambled order.
+/// 2. They are read back with `MDB_GET_MULTIPLE`/`MDB_NEXT_MULTIPLE`.
+/// 3. Some are deleted in an aborted nested transaction.
+/// 4. All but 16 are deleted one by one, and a few with the cursor.
+///
+/// On sub-pages that grows and shrinks them. With the 256-byte pages of
+/// 1.0 the sub-DB of the key splits its `P_LEAF2` page, and then merges
+/// and rebalances `P_LEAF2` pages.
 pub fn dupfixed_1byte_script() -> Vec<String> {
     dupfixed_1byte_script_for(b"k")
 }
@@ -660,29 +689,39 @@ pub fn dupfixed_1byte_script_for(key: &[u8]) -> Vec<String> {
 }
 
 /// A script (for [`Ops::List`]) of puts of the 1-byte items `0..n`, in
-/// that order, as duplicates of `key` (an `MDB_DUPSORT | MDB_DUPFIXED`
-/// DB).
+/// that order, as duplicates of `key`. The DB is `MDB_DUPSORT |
+/// MDB_DUPFIXED`.
 pub fn dupfixed_1byte_puts(key: &[u8], n: u8) -> Vec<String> {
     let k = hex(key);
     (0..n).map(|v| format!("p:{k}:{}:0", hex(&[v]))).collect()
 }
 
-/// A script (for [`Ops::List`], two cursors, an `MDB_DUPSORT` DB) of
-/// `MDB_CURRENT` puts that replace a key's only item with items around the
-/// largest that fits a node with the key, for an oracle with `me_nodemax`
-/// `nodemax` and maximum key (and item) size `maxkey`, keys of `klen`
-/// bytes, padded to an even length in nodes if `even_keys` (1.0).
+/// A script of `MDB_CURRENT` puts that replace the only item of a key
+/// with items around the largest that fits a node with the key. It is for
+/// [`Ops::List`] with two cursors and an `MDB_DUPSORT` DB.
+///
+/// The parameters describe the oracle and the keys:
+///
+/// * `nodemax` is the `me_nodemax` of the oracle.
+/// * `maxkey` is its maximum key size, which is also the maximum item
+///   size.
+/// * `klen` is the length of the keys in bytes.
+/// * With `even_keys` keys are padded to an even length in nodes (1.0).
 ///
 /// Where the new item does not fit a node, the op is `cr`: C deletes the
-/// item and puts the new one, which is what rlmdb's `MDB_CURRENT` must
-/// write there (C's would store the item on overflow pages,
-/// `KNOWN_C_BUGS.md` row 38). Elsewhere both sides put with `MDB_CURRENT`:
-/// items that fit, and one byte over `maxkey` (`MDB_BAD_VALSIZE`, nothing
-/// changed). The other cursor sits on the same item (where the next key
-/// has a single item too) or on the key before it. The replaced keys then
-/// get a second duplicate, a refused `MDB_NODUPDATA` put of the item, a
-/// lookup and some deletes; two replacements run in nested transactions,
-/// one committed, one aborted.
+/// item and puts the new one. That is what the `MDB_CURRENT` of rlmdb must
+/// write there. That of C would store the item on overflow pages
+/// (`KNOWN_C_BUGS.md` row 38).
+///
+/// Elsewhere both sides put with `MDB_CURRENT`: items that fit, and one
+/// byte over `maxkey`, which gives `MDB_BAD_VALSIZE` and changes nothing.
+///
+/// The other cursor sits on the same item, where the next key has a
+/// single item too, or on the key before it.
+///
+/// The replaced keys then get a second duplicate, a refused
+/// `MDB_NODUPDATA` put of the item, a lookup and some deletes. Two
+/// replacements run in nested transactions, one committed, one aborted.
 pub fn current_single_item_script(
     nodemax: usize,
     maxkey: usize,
@@ -721,8 +760,9 @@ pub fn current_single_item_script(
     lens.sort_unstable();
     lens.dedup();
     let mut single = (0..N).filter(|i| i % 5 != 0);
-    // Replaces key i's item by one of `len` bytes, the other cursor on the
-    // same item or the key before; true if C must delete and put.
+    // Replaces the item of key i by one of `len` bytes, with the other
+    // cursor on the same item or the key before. Returns true if C must
+    // delete and put.
     let replace = |ops: &mut Vec<String>, i: usize, len: usize, same: bool| {
         let d = item(len, i);
         ops.push(format!("g:0:{MDB_SET}:{}", key(i)));
@@ -741,9 +781,9 @@ pub fn current_single_item_script(
     for (n, &len) in lens.iter().enumerate() {
         for same in [false, true] {
             let i = single.next().expect("enough keys");
-            // After the delete, the other cursor is on the next key: keep
-            // it off duplicates there (C's sub-cursor fixups after a
-            // delete are another matter, KNOWN_C_BUGS.md row 18).
+            // After the delete, the other cursor is on the next key. Keep
+            // it off duplicates there: the sub-cursor fixups of C after a
+            // delete are another matter (KNOWN_C_BUGS.md row 18).
             let same = same && i + 1 < N && !dups.contains(&(i + 1));
             if replace(&mut ops, i, len, same) {
                 routed_keys.push((i, len));
@@ -783,12 +823,15 @@ pub fn current_single_item_script(
     ops
 }
 
-/// Puts `items` under `key` in a DB `t` with `dbflags` of a fresh
-/// environment of `o`'s shape (written by rlmdb, which writes C's pages),
-/// commits, and returns the index in `items` of the first item of every
-/// leaf of `key`'s sub-DB but the leftmost whose leaf and the one before it
-/// hold as many items as the leftmost (not the rightmost, which is fuller
-/// or emptier: a delete there may rebalance), read from the data file.
+/// Puts `items` under `key` in a DB `t` with `dbflags` and commits. The
+/// environment is a fresh one of the shape of `o`. rlmdb writes it, which
+/// writes the pages of C.
+///
+/// Returns indexes into `items`, read from the data file: the first item
+/// of every leaf of the sub-DB of `key` but the leftmost, if that leaf and
+/// the one before it hold as many items as the leftmost. That leaves out
+/// the rightmost, which is fuller or emptier: a delete there may
+/// rebalance.
 fn sub_db_leaf_firsts(o: &dyn Oracle, dbflags: u32, key: &[u8], items: &[Vec<u8>]) -> Vec<usize> {
     use rlmdb::format::meta::pick_newest;
     use rlmdb::format::{Db, Meta, NodeRef, PageRef};
@@ -877,30 +920,48 @@ fn sub_db_leaf_firsts(o: &dyn Oracle, dbflags: u32, key: &[u8], items: &[Vec<u8>
     firsts
 }
 
-/// A script (for [`Ops::List`], two cursors, an `MDB_DUPSORT` DB with
-/// `dbflags`, `KNOWN_C_BUGS.md` row 56) that puts `n` items of `item_len`
-/// bytes under one key, then, from the right, at one boundary between two
-/// leaves of the sub-DB at a time ([`sub_db_leaf_firsts`]), replaces an
-/// item with `MDB_CURRENT`, the other cursor on the item after the next
-/// one, or on the item itself where it is replaced in place (the two
-/// rightmost boundaries in a committed and an aborted nested
-/// transaction): the leaf's first item by a shorter and a longer item that
-/// sort before it, below the branch key above the leaf (`cr`), by one of
-/// the same size before it and a shorter one after it, or the leaf's
-/// second item (`cp`); or, after deleting the leaf's first item, the
-/// previous leaf's last item by the deleted item itself, by items after it
-/// of the same size and shorter, at or after the branch key the delete
-/// left (`cr`), or by one of the same size before it (`cp`). With
-/// `MDB_DUPFIXED` only items of the same size. Then the leftmost leaf's
-/// first item, shorter (`cp`). Then every new item is looked up, items
-/// between new ones and the old ones are put, and the database is walked.
+/// A script for `KNOWN_C_BUGS.md` row 56. It is for [`Ops::List`] with two
+/// cursors and an `MDB_DUPSORT` DB with `dbflags`.
 ///
-/// Where C's `MDB_CURRENT` leaves the new item in a leaf searches do not
-/// look in, the op is `cr`: C deletes the item and puts the new one, which
-/// is what rlmdb's `MDB_CURRENT` must write there. Elsewhere both sides
-/// put with `MDB_CURRENT` in place. `in_place_other_size`: keep the `cp`
-/// ops with items of another size (C 1.0 lacks ITS#8447 and writes those
-/// over the old key, see the 1.0 section of `KNOWN_C_BUGS.md`).
+/// # What the script does
+///
+/// It puts `n` items of `item_len` bytes under one key. Then it goes from
+/// the right over the boundaries between two leaves of the sub-DB
+/// ([`sub_db_leaf_firsts`]). At one boundary at a time it replaces an item
+/// with `MDB_CURRENT`. The other cursor is on the item after the next one,
+/// or on the item itself where it is replaced in place. The two rightmost
+/// boundaries run in a committed and an aborted nested transaction.
+///
+/// The replacement at a boundary is one of:
+///
+/// * the first item of the leaf, by a shorter and a longer item that sort
+///   before it, below the branch key above the leaf (`cr`),
+/// * the first item of the leaf, by one of the same size before it and a
+///   shorter one after it (`cp`),
+/// * the second item of the leaf (`cp`),
+/// * after deleting the first item of the leaf: the last item of the
+///   previous leaf, by the deleted item itself, or by items after it of
+///   the same size and shorter, at or after the branch key that the delete
+///   left (`cr`),
+/// * after the same delete: that last item, by one of the same size before
+///   it (`cp`).
+///
+/// With `MDB_DUPFIXED` only items of the same size are used.
+///
+/// Then the first item of the leftmost leaf is replaced by a shorter one
+/// (`cp`). Then every new item is looked up, items between new ones and
+/// the old ones are put, and the database is walked.
+///
+/// # The ops `cr` and `cp`
+///
+/// Where the `MDB_CURRENT` of C leaves the new item in a leaf that
+/// searches do not look in, the op is `cr`: C deletes the item and puts
+/// the new one. That is what the `MDB_CURRENT` of rlmdb must write there.
+/// Elsewhere both sides put with `MDB_CURRENT` in place (`cp`).
+///
+/// `in_place_other_size` keeps the `cp` ops with items of another size.
+/// C 1.0 lacks ITS#8447 and writes those over the old key, see the 1.0
+/// section of `KNOWN_C_BUGS.md`.
 pub fn current_dup_outside_leaf_script(
     o: &dyn Oracle,
     dbflags: u32,
@@ -1032,27 +1093,49 @@ pub fn current_dup_outside_leaf_script(
     ops
 }
 
-/// A script (for [`Ops::List`], two cursors, a DB with `dbflags`,
-/// `KNOWN_C_BUGS.md` row 58) of `MDB_CURRENT` puts with a key that is not
-/// the cursor's, for an oracle of `ps`-byte pages with `me_nodemax`
-/// `nodemax` and maximum key (and duplicate) size `maxkey`, keys padded
-/// to an even length in nodes if `even_keys` (1.0).
+/// A script of `MDB_CURRENT` puts with a key that is not the key of the
+/// cursor (`KNOWN_C_BUGS.md` row 58). It is for [`Ops::List`] with two
+/// cursors and a DB with `dbflags`.
 ///
-/// Where C keeps the old key, both sides put with the other key (`cp`):
-/// data of the same size in the node; data on overflow pages that fits the
-/// pages it replaces (overwritten in place, as they are this
-/// transaction's); a duplicate of the same size on a sub-page or in a
-/// sub-DB of one leaf (C does not touch the key there). Where C would write
-/// the other key over the node (data of another size, to or from overflow
-/// pages, onto more overflow pages; another size for a key's only
-/// `MDB_DUPSORT` item), C puts with the cursor's key and Rust with the
-/// other one (`cw`): rlmdb must write what C writes for a caller that
-/// passes the right key. The other keys sort before and after every key,
-/// right after the cursor's, are a neighbour's, or as long as keys may be;
-/// the other cursor is on the same item or the next key, and looks the
-/// other key up afterwards. Two keys are replaced in nested transactions,
-/// one committed, one aborted; then keys between the old ones are put and
-/// the database is walked.
+/// The parameters describe the oracle:
+///
+/// * `ps` is its page size in bytes.
+/// * `nodemax` is its `me_nodemax`.
+/// * `maxkey` is its maximum key size, which is also the maximum size of a
+///   duplicate.
+/// * With `even_keys` keys are padded to an even length in nodes (1.0).
+///
+/// # Where C keeps the old key
+///
+/// Both sides put with the other key (`cp`):
+///
+/// * data of the same size in the node,
+/// * data on overflow pages that fits the pages that it replaces. Those
+///   are overwritten in place, because they are pages of this transaction.
+/// * a duplicate of the same size on a sub-page or in a sub-DB of one
+///   leaf. C does not touch the key there.
+///
+/// # Where C would write the other key over the node
+///
+/// C puts with the key of the cursor and Rust with the other one (`cw`).
+/// rlmdb must write what C writes for a caller that passes the right key.
+/// These are:
+///
+/// * data of another size,
+/// * data that moves to or from overflow pages,
+/// * data that goes onto more overflow pages,
+/// * another size for the only `MDB_DUPSORT` item of a key.
+///
+/// # The rest of the script
+///
+/// The other keys sort before and after every key, right after the key of
+/// the cursor, are the key of a neighbour, or are as long as keys may be.
+/// The other cursor is on the same item or the next key, and looks the
+/// other key up afterwards.
+///
+/// Two keys are replaced in nested transactions, one committed, one
+/// aborted. Then keys between the old ones are put and the database is
+/// walked.
 pub fn current_other_key_script(
     dbflags: u32,
     ps: usize,
@@ -1075,8 +1158,9 @@ pub fn current_other_key_script(
     };
     // Items of a 40th of the page: a few dozen in a leaf.
     let vs = (ps / 40).clamp(4, maxkey - 2);
-    // A larger item for a key's only MDB_DUPSORT item: within the maximum
-    // item size and a node with the key (KNOWN_C_BUGS.md row 38 otherwise).
+    // A larger item for the only MDB_DUPSORT item of a key. It stays
+    // within the maximum item size and fits a node with the key
+    // (KNOWN_C_BUGS.md row 38 otherwise).
     let larger_dup = (2 * vs).min(maxkey).min(nodemax - 8 - knode);
     // Duplicates: `tag` and `j` (2 bytes) first, so that other filler bytes
     // keep their place.
@@ -1084,8 +1168,8 @@ pub fn current_other_key_script(
         [&[tag, (j >> 8) as u8, j as u8][..], &val(vs - 3, seed)].concat()
     };
     let subpage_key = |i: usize| dupsort && i % 5 == 2;
-    // A sub-DB of one leaf: past the sub-page's limit (about half a page),
-    // three quarters of a leaf.
+    // A sub-DB of one leaf: past the limit of the sub-page (about half a
+    // page), three quarters of a leaf.
     let hdr = if even_keys { 24 } else { 16 };
     let item_space = if fixed { vs } else { ((8 + vs + 1) & !1) + 2 };
     let n_sub = 3 * (ps - hdr) / 4 / item_space;
@@ -1119,10 +1203,10 @@ pub fn current_other_key_script(
             _ => vec![b'w'; maxkey],
         })
     };
-    // Replaces the item of key i the cursors are positioned on (`pos`: the
-    // `g` op's tail) by `d`, with the other key in both (`cp`) or on the
-    // Rust side only (`cw`); the other cursor on the same item or the next
-    // key.
+    // Replaces the item of key i that the cursors are positioned on by
+    // `d`. `pos` is the tail of the `g` op. The other key is used on both
+    // sides (`cp`) or on the Rust side only (`cw`). The other cursor is on
+    // the same item or the next key.
     let mut n = 0;
     let mut replace = |ops: &mut Vec<String>, i: usize, pos: &str, d: &[u8], in_place: bool| {
         n += 1;
@@ -1214,9 +1298,9 @@ pub fn current_other_key_script(
     ops
 }
 
-/// What one case of [`single_item_on_overflow_pages`] does to the key
-/// `k` in a write transaction: an op on `db` (cursor `c` is on `k`'s item)
-/// and its result.
+/// What one case of [`single_item_on_overflow_pages`] does to the key `k`
+/// in a write transaction: an op on `db` and its result. Cursor `c` is on
+/// the item of `k`.
 type RepairOp = fn(&mut RwTxn<'_>, rlmdb::Dbi, CursorId, &Items) -> Result<(), Error>;
 
 /// A case of [`single_item_on_overflow_pages`]: its name, the op, the
@@ -1229,8 +1313,8 @@ type RepairCase = (
     usize,
 );
 
-/// The items of [`single_item_on_overflow_pages`]: `big` is the one C
-/// stored on overflow pages, the others are of its size.
+/// The items of [`single_item_on_overflow_pages`]. `big` is the one that
+/// C stored on overflow pages. The others are of its size.
 pub struct Items {
     pub key: Vec<u8>,
     pub big: Vec<u8>,
@@ -1240,20 +1324,32 @@ pub struct Items {
     pub before: Vec<u8>,
 }
 
-/// `KNOWN_C_BUGS.md` row 38: C's `MDB_CURRENT` replacing a key's only item in
-/// an `MDB_DUPSORT` DB (`dbflags`) by one of `len` bytes that does not fit
-/// a node with the key (of `klen` bytes) stores it on overflow pages. The
-/// oracle's `writeops` builds that state, between two other keys; rlmdb
-/// reads it, then changes it in each way that converts, replaces or
-/// deletes the item, starting from a copy of the C-built file each time:
-/// a duplicate put converts the item to duplicates (read through its
-/// overflow pages, which are freed), an equal one or `MDB_CURRENT`
-/// replaces it with a sub-DB (or an inline item if it fits), deletes and
-/// `mdb_drop` free the pages, and an `MDB_NODUPDATA` put of the item
-/// changes nothing. After each, `md_overflow_pages` is what the pages say,
-/// the oracle's page audit passes, and its dump is that of the expected
-/// contents written by rlmdb from scratch. A compacting copy of the C-built
-/// file passes the audit and dumps the same.
+/// `KNOWN_C_BUGS.md` row 38. The `MDB_CURRENT` of C stores an item on
+/// overflow pages when it replaces the only item of a key in an
+/// `MDB_DUPSORT` DB (`dbflags`) by one of `len` bytes that does not fit a
+/// node with the key (of `klen` bytes).
+///
+/// The `writeops` of the oracle builds that state, between two other
+/// keys. rlmdb reads it. Then it changes it in each way that converts,
+/// replaces or deletes the item, starting from a copy of the C-built file
+/// each time:
+///
+/// * A duplicate put converts the item to duplicates. The item is read
+///   through its overflow pages, which are freed.
+/// * An equal item or `MDB_CURRENT` replaces it with a sub-DB, or with an
+///   inline item if it fits.
+/// * Deletes and `mdb_drop` free the pages.
+/// * An `MDB_NODUPDATA` put of the item changes nothing.
+///
+/// After each change:
+///
+/// * `md_overflow_pages` is what the pages say,
+/// * the page audit of the oracle passes,
+/// * its dump is that of the expected contents, written by rlmdb from
+///   scratch.
+///
+/// A compacting copy of the C-built file passes the audit and dumps the
+/// same.
 pub fn single_item_on_overflow_pages(o: &dyn Oracle, dbflags: u32, klen: usize, len: usize) {
     let dupfixed = dbflags & MDB_DUPFIXED != 0;
     let fill = |seed: u8| -> Vec<u8> {
@@ -1581,8 +1677,8 @@ impl Driver<'_> {
         }
     }
 
-    /// Compares C's and Rust's output of a step. `false` if C took a
-    /// known-buggy path and the round must stop.
+    /// Compares the output of C and Rust of a step. Returns `false` if C
+    /// took a known-buggy path and the round must stop.
     fn compare(&mut self, op: String, cl: String, rl_raw: String) -> bool {
         let i = self.i;
         let tag = self.tag;
@@ -1602,7 +1698,7 @@ impl Driver<'_> {
         }
         if matches!(self.ops, Ops::Gen(..)) {
             // A cursor whose cached duplicate count C let go stale is put
-            // back on its item with MDB_GET_BOTH, which makes C rebuild its
+            // back on its item with MDB_GET_BOTH. That makes C rebuild its
             // sub-cursor (KNOWN_C_BUGS.md row 14).
             for n in 0..cl.split(" | ").count().saturating_sub(1) {
                 if count_of(&cl, n) != count_of(&rl_raw, n) {
@@ -1616,9 +1712,10 @@ impl Driver<'_> {
         let cl = mask_counts(&op, &cl);
         if cl != rl && self.dupsort {
             if let Some(stale) = stale_subcursors(&op, &cl, &rl) {
-                // KNOWN_C_BUGS.md row 18: C left these cursors' sub-cursors
-                // stale; put them on Rust's (correct) item, which makes C
-                // set the sub-cursor up again.
+                // KNOWN_C_BUGS.md row 18: C left the sub-cursors of these
+                // cursors stale. Put them on the item of Rust, which is
+                // the correct one. That makes C set the sub-cursor up
+                // again.
                 for n in stale {
                     if let Some((k, d)) = item_of(&rl, n) {
                         self.heal.push_back(format!("g:{n}:{MDB_GET_BOTH}:{k}:{d}"));
@@ -1633,9 +1730,9 @@ impl Driver<'_> {
         if cl != rl {
             let prev = self.prev.as_ref().map(|(_, l)| l.as_str());
             if let Some(n) = stale_eof(&op, prev, &cl, &rl) {
-                // KNOWN_C_BUGS.md row 28: C's cursor kept a C_EOF from before
-                // and stopped although items were added after it; put it
-                // where Rust's (correctly) went.
+                // KNOWN_C_BUGS.md row 28: the cursor of C kept a C_EOF
+                // from before and stopped although items were added after
+                // it. Put it where that of Rust went, which is correct.
                 if let Some((k, d)) = item_of(&rl, n) {
                     self.heal.push_back(if self.dupsort {
                         format!("g:{n}:{MDB_GET_BOTH}:{k}:{d}")
@@ -1651,8 +1748,8 @@ impl Driver<'_> {
         }
         if cl != rl {
             if known_c_bug(&op, &cl, &rl) {
-                // C's result came from an unchecked node read; the states
-                // agree only if C changed nothing.
+                // The result of C came from an unchecked node read. The
+                // states agree only if C changed nothing.
                 if cl.split_once(" | ").map(|x| x.1) != rl.split_once(" | ").map(|x| x.1) {
                     eprintln!("NOTE: {tag}: C went its own way at step {i}");
                     return false;
@@ -1678,10 +1775,12 @@ impl Driver<'_> {
         line
     }
 
-    /// The `nb` op: begin a nested transaction of `txn` (the `nb` step is
-    /// compared here), run it until its `nc`/`na` and end it. Returns the
-    /// ending op, C's output for it and Rust's return code, `None` if C
-    /// stopped, or the error of `begin_nested_txn`.
+    /// The `nb` op: begins a nested transaction of `txn`, runs it until
+    /// its `nc`/`na` and ends it. The `nb` step is compared here.
+    ///
+    /// Returns the ending op, the output of C for it and the return code
+    /// of Rust. Returns `None` if C stopped, or the error of
+    /// `begin_nested_txn`.
     #[allow(clippy::type_complexity)]
     fn run_child(
         &mut self,
@@ -1692,8 +1791,8 @@ impl Driver<'_> {
         parent_cur: &[CursorId],
     ) -> Result<Option<(&'static str, String, i32)>, i32> {
         let mut child = txn.begin_nested_txn().map_err(|e| e.to_err_code())?;
-        // The child's own cursors, then the ancestors' (numbered as in
-        // writeops.c).
+        // The own cursors of the child, then those of the ancestors,
+        // numbered as in writeops.c.
         let mut ccur: Vec<CursorId> = (0..self.ncur)
             .map(|_| child.open_cursor(*db).unwrap())
             .chain(parent_cur.iter().copied())
@@ -1722,9 +1821,9 @@ impl Driver<'_> {
         Ok(Some((name, cl, rc)))
     }
 
-    /// Runs ops on `txn` (nesting depth `depth`) until the ops run out, an
-    /// `nc`/`na` ends it, or C stops. `cur` are the cursors usable in it:
-    /// its own, then its ancestors'.
+    /// Runs ops on `txn`, at nesting depth `depth`, until the ops run out,
+    /// an `nc`/`na` ends it, or C stops. `cur` are the cursors usable in
+    /// it: its own, then those of its ancestors.
     fn level(
         &mut self,
         txn: &mut RwTxn<'_>,
@@ -1744,9 +1843,9 @@ impl Driver<'_> {
                 op.split(':').next().unwrap_or(""),
             ) {
                 if count_of(pc, n) != count_of(pr, n) {
-                    // KNOWN_C_BUGS.md row 14: C's cached count for this cursor
-                    // is stale; its delete would act on it (and may lose
-                    // data).
+                    // KNOWN_C_BUGS.md row 14: the cached count of C for
+                    // this cursor is stale. Its delete would act on it,
+                    // and may lose data.
                     eprintln!("NOTE: {}: stale C count before step {}", self.tag, self.i);
                     return LevelEnd::Stopped;
                 }
@@ -1867,13 +1966,17 @@ fn bulk_put(
 }
 
 /// A script of several write transactions ended by the top-level ops,
-/// most of them committed in two phases (`tp`): puts, deletes, values on
-/// overflow pages (with pages up to 4 KiB), a nested transaction, cursor
-/// moves, a cleared database. With `v10` (C 1.0, which has two-phase
-/// commit), also a prepared transaction that is aborted (`ta`) and a
-/// commit rolled back (`rb:0`) and a rollback refused (`rb:1`). No
-/// transaction ended by `tp` is empty (C 1.0's commit then fails,
-/// `KNOWN_C_BUGS.md` row 61).
+/// most of them committed in two phases (`tp`).
+///
+/// It holds puts, deletes, values on overflow pages (with pages up to
+/// 4 KiB), a nested transaction, cursor moves and a cleared database.
+///
+/// With `v10`, for C 1.0, which has two-phase commit, it also holds a
+/// prepared transaction that is aborted (`ta`), a commit that is rolled
+/// back (`rb:0`) and a rollback that is refused (`rb:1`).
+///
+/// No transaction ended by `tp` is empty. After an empty prepare, the
+/// commit of C 1.0 fails (`KNOWN_C_BUGS.md` row 61).
 pub fn two_phase_script(v10: bool) -> Vec<String> {
     let key = |i: usize| hex(format!("k{i:05}").as_bytes());
     let val = |i: usize, len: usize| hex(&vec![b'a' + (i % 26) as u8; len]);
@@ -1881,9 +1984,9 @@ pub fn two_phase_script(v10: bool) -> Vec<String> {
         ops.extend(range.map(|i| format!("p:{}:{}:0", key(i), val(i, len))));
     };
     let mut ops = Vec::new();
-    // Ends the transaction with `op`, after a few small puts, which every
-    // database takes (the large values are too large for MDB_DUPSORT
-    // items): no transaction ends empty.
+    // Ends the transaction with `op`, after a few small puts, so that no
+    // transaction ends empty. Every database takes the small puts. The
+    // large values are too large for MDB_DUPSORT items.
     let end = |ops: &mut Vec<String>, op: &str| {
         let n = ops.len();
         puts(ops, 2000 + n..2003 + n, 8);
@@ -1935,12 +2038,13 @@ fn meta_pages(dir: &Path, ps: usize) -> Vec<u8> {
     file
 }
 
-/// Checks the file `dir` held between the phases of a `tp` op
-/// (`prepared.mdb`) against what it held before (`metas_before`, its meta
-/// pages) and after the commit (`data.mdb`): the meta pages from before,
-/// the data pages from after (a commit is a prepare and a meta page
-/// write). Returns the file between the phases, `None` if there is none
-/// (C 0.9 has no two-phase commit). The copy is removed.
+/// Checks the file that `dir` held between the phases of a `tp` op
+/// (`prepared.mdb`). It must hold the meta pages from before
+/// (`metas_before`) and the data pages from after the commit
+/// (`data.mdb`). A commit is a prepare and a meta page write.
+///
+/// Returns the file between the phases, or `None` if there is none: C 0.9
+/// has no two-phase commit. The copy is removed.
 fn check_between(dir: &Path, metas_before: &[u8], ps: usize, tag: &str) -> Option<Vec<u8>> {
     let between = std::fs::read(dir.join("prepared.mdb")).ok()?;
     let after = std::fs::read(dir.join("data.mdb")).unwrap();
@@ -1965,9 +2069,10 @@ fn check_between(dir: &Path, metas_before: &[u8], ps: usize, tag: &str) -> Optio
     Some(between)
 }
 
-/// Ends the Rust side's top-level transaction `txn` (whose cursors `cur`
-/// are closed first) as the top-level op `op` asks, as `writeops.c`'s
-/// `end_top` does; returns the first failure's code (0 if none).
+/// Ends the top-level transaction `txn` of the Rust side as the top-level
+/// op `op` asks, as `end_top` of `writeops.c` does. Its cursors `cur` are
+/// closed first. Returns the code of the first failure, or 0 if there is
+/// none.
 fn rust_end_top(
     env: &Environment,
     mut txn: RwTxn<'_>,
@@ -2022,7 +2127,7 @@ pub fn run_round(o: &dyn Oracle, p: &Profile, ncur: usize, ops: Ops<'_>, tag: &s
     run_round_sized(o, p, ncur, ops, tag, 64 << 20)
 }
 
-/// [`run_round`] with environments of `map_size` bytes; above 64 MiB the
+/// [`run_round`] with environments of `map_size` bytes. Above 64 MiB the
 /// contents are compared with cursors instead of dumps, and the page usage
 /// (`mdb_stat -a -f`) must agree too.
 pub fn run_round_sized(
@@ -2096,14 +2201,16 @@ pub fn run_round_sized(
                     return Round::CStopped(drv.i);
                 }
                 if op == "tp" {
-                    // Each side's file between the phases is its committed
-                    // file with the meta pages from before; those are the
-                    // same on both sides, and so are (as the oracle
-                    // compares files) the committed files: so the prepare
-                    // wrote the same pages on both. (Byte for byte the
-                    // files differ where neither side reads: the gap
-                    // between the nodes and their pointers holds what the
-                    // page held before, which `pagecmp` leaves out too.)
+                    // The file of each side between the phases is its
+                    // committed file with the meta pages from before.
+                    // Those meta pages are the same on both sides. So are
+                    // the committed files, as the oracle compares files.
+                    // So the prepare wrote the same pages on both.
+                    //
+                    // Byte for byte the files differ where neither side
+                    // reads. The gap between the nodes and their pointers
+                    // holds what the page held before, which `pagecmp`
+                    // leaves out too.
                     flush_maps(cdir.path());
                     flush_maps(rdir.path());
                     let (cm, rm) = drv.metas_before.take().expect("metas before tp");
@@ -2128,9 +2235,9 @@ pub fn run_round_sized(
         Some(r_commit.as_str()),
         "{tag}: commit; C stderr {err}"
     );
-    // The Rust side of the comparisons below: the writer's environment,
-    // or the same reopened read-only after closing it for an oracle that
-    // cannot read an environment rlmdb holds open.
+    // The Rust side of the comparisons below. It is the environment of the
+    // writer, or the same reopened read-only after closing it, for an
+    // oracle that cannot read an environment that rlmdb holds open.
     let env = if o.shares_open_environments() {
         env
     } else {
@@ -2148,7 +2255,7 @@ pub fn run_round_sized(
     if map_size <= 64 << 20 {
         let (cd, rd) = (o.dump(cdir.path(), "t"), o.dump(rdir.path(), "t"));
         if cd != rd {
-            // Dumped once more: a dump that changes although nothing wrote
+            // Dumped once more. A dump that changes although nothing wrote
             // the environment in between was misread, not miswritten.
             let redump = |side: &str, path: &Path, first: &str| {
                 let second = o.dump(path, "t");
@@ -2201,8 +2308,9 @@ pub fn run_round_sized(
     );
     let (code, stdout, stderr) = o.check_freelist(cdir.path());
     if code != 0 {
-        // KNOWN_C_BUGS.md row 14: C's MDB_NODUPDATA cursor delete subtracts a
-        // stale duplicate count, so only md_entries may be off.
+        // KNOWN_C_BUGS.md row 14: the MDB_NODUPDATA cursor delete of C
+        // subtracts a stale duplicate count. So only md_entries may be
+        // off.
         let only_entries = stderr.lines().all(|l| {
             !l.starts_with("cpeer:") || {
                 let (a, b) = l.split_once(", walk found ").unwrap_or(("", "-"));
@@ -2237,12 +2345,14 @@ pub fn run_round_sized(
     Round::Same
 }
 
-/// Where two dumps (the data lines of `mdb_dump`: odd lines keys, even
-/// lines values) differ, for a failure message: the line counts, then the
-/// lines between the common head and tail, at most 16 per side. Where both
-/// sides have a line there, it is shown from a little before the first
-/// character that differs (with its byte offset in the key or value),
-/// otherwise from its start; 160 characters at most.
+/// Where two dumps differ, for a failure message. A dump is the data
+/// lines of `mdb_dump`: odd lines are keys, even lines values.
+///
+/// The result holds the line counts, then the lines between the common
+/// head and tail, at most 16 per side. A line is cut to 160 characters.
+/// Where both sides have a line there, it is shown from a little before
+/// the first character that differs, with its byte offset in the key or
+/// value. Otherwise it is shown from its start.
 fn dump_diff((a_name, a): (&str, &str), (b_name, b): (&str, &str)) -> String {
     let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -2295,8 +2405,8 @@ fn dump_diff((a_name, a): (&str, &str), (b_name, b): (&str, &str)) -> String {
 }
 
 /// Runs `rounds` rounds of `n` random ops (half of them a prefill of puts)
-/// drawn from `p` with `seed`; at least half of them must agree in full
-/// (C may stop early on a known C bug).
+/// drawn from `p` with `seed`. At least half of the rounds must agree in
+/// full. C may stop early on a known C bug.
 pub fn run_profile(o: &dyn Oracle, p: Profile, seed: u64, rounds: usize, n: usize) {
     let mut rng = Rng(seed | 1);
     let mut full = 0;
@@ -2323,10 +2433,12 @@ pub fn run_profile(o: &dyn Oracle, p: Profile, seed: u64, rounds: usize, n: usiz
     );
 }
 
-/// The cursor an op uses, if any. After a failed `MDB_SET`/`MDB_GET_BOTH`
-/// on a `DUP_SORT` DB the cursor may sit on a key with duplicates while its
-/// sub-cursor still describes another key (C clears only its flags); such
-/// a cursor is "suspect" until it is positioned successfully.
+/// The cursor that an op uses, if any.
+///
+/// After a failed `MDB_SET`/`MDB_GET_BOTH` on a `DUP_SORT` DB the cursor
+/// may sit on a key with duplicates while its sub-cursor still describes
+/// another key, because C clears only its flags. Such a cursor is
+/// "suspect" until it is positioned successfully.
 fn cursor_of(op: &str) -> Option<usize> {
     let f: Vec<&str> = op.split(':').collect();
     match f[0] {
@@ -2335,11 +2447,13 @@ fn cursor_of(op: &str) -> Option<usize> {
     }
 }
 
-/// `KNOWN_C_BUGS.md` row 18: after a delete (`d`, `cd`) moved cursors onto
-/// a key with duplicates, C's cursors whose sub-cursor was still marked
-/// initialised from an earlier key report `MDB_NOTFOUND` or another
-/// duplicate of that key. Returns the cursors that differ only that way,
-/// if every difference is of that kind.
+/// `KNOWN_C_BUGS.md` row 18. A delete (`d`, `cd`) moved cursors onto a key
+/// with duplicates. The cursors of C whose sub-cursor was still marked
+/// initialised from an earlier key then report `MDB_NOTFOUND` or another
+/// duplicate of that key.
+///
+/// Returns the cursors that differ only that way, if every difference is
+/// of that kind.
 fn stale_subcursors(op: &str, cl: &str, rl: &str) -> Option<Vec<usize>> {
     if !(op.starts_with("cd:") || op.starts_with("d:")) {
         return None;
@@ -2367,12 +2481,14 @@ fn stale_subcursors(op: &str, cl: &str, rl: &str) -> Option<Vec<usize>> {
     (!stale.is_empty()).then_some(stale)
 }
 
-/// `KNOWN_C_BUGS.md` row 28: C's cursor kept a `C_EOF` from an earlier move
-/// (`MDB_LAST`, a failed `MDB_NEXT`, an `MDB_SET` that did not clear it)
-/// although items were added after it since: `MDB_NEXT` & co. report
-/// `MDB_NOTFOUND`, and `MDB_GET_MULTIPLE` fetches nothing and stays put,
-/// where Rust moves on. Returns the cursor if that is the only difference
-/// (`prev`: the agreed output of the step before).
+/// `KNOWN_C_BUGS.md` row 28. The cursor of C kept a `C_EOF` from an
+/// earlier move although items were added after it since. Such a move is
+/// `MDB_LAST`, a failed `MDB_NEXT`, or an `MDB_SET` that did not clear it.
+/// Then `MDB_NEXT` & co. report `MDB_NOTFOUND`, and `MDB_GET_MULTIPLE`
+/// fetches nothing and stays put, where Rust moves on.
+///
+/// Returns the cursor if that is the only difference. `prev` is the agreed
+/// output of the step before.
 fn stale_eof(op: &str, prev: Option<&str>, cl: &str, rl: &str) -> Option<usize> {
     let f: Vec<&str> = op.split(':').collect();
     if f[0] != "g" {

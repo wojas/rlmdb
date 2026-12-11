@@ -172,7 +172,10 @@ const CASES: &[Case] = cases! {
     dbi_closed_then_new_txn: prints("mdb_get(closed handle): EINVAL"), c: C::Same;
     dbi_closed_under_txn: prints("mdb_get before the close: 0 named1-val; mdb_get after the close: MDB_BAD_DBI"), c: C::Prints("mdb_get before the close: 0 named1-val; mdb_get after the close: 0 named1-val");
     dbi_number_reused: prints("old txn: mdb_get before the close: 0 named1-val; named2 has the old number: 1; old txn: mdb_get(old number): MDB_BAD_DBI; new txn: mdb_get(old number): 0 named2-val"), c: C::Prints("old txn: mdb_get before the close: 0 named1-val; named2 has the old number: 1; old txn: mdb_get(old number): 0 named1-val; new txn: mdb_get(old number): 0 named2-val");
-    // Keys and items of the wrong size. C reads past the 3-byte key.
+    // Keys and items of the wrong size. C reads a byte outside the 3- and
+    // 5-byte keys, which rlmdb takes from the page or as zero
+    // (KNOWN_C_BUGS.md row 7). put_get in capi_misuse.c says why the
+    // result is the same on every host and in both formats.
     intkey_bad_size: prints("mdb_put(3-byte key): 0; mdb_get(3-byte key): 0; mdb_put(5-byte key): 0; mdb_get(5-byte key): 0; mdb_put(4-byte key at an odd address): 0; mdb_get(4-byte key at an odd address): 0; mdb_put(4-byte item): 0; mdb_put(another 4-byte item): 0; mdb_put(3-byte item): MDB_BAD_VALSIZE; mdb_txn_commit: 0"), c: C::None;
     // Threads.
     read_txn_across_threads: prints("thread B: mdb_get: 0; thread B: value ok: 1; thread C: mdb_txn_abort: returned"), c: C::Same;
@@ -408,11 +411,32 @@ fn check(expected: Rlmdb, run: &Run) -> Result<(), String> {
     }
 }
 
-/// The cases with a defined result for rlmdb.
+/// The cases that need a writer mutex that recovers when the thread that
+/// holds it exits. They apply only where [`LOCK_OF_THREAD`] is true.
+const NEEDS_ROBUST_MUTEX: &[&str] = &["write_txn_commit_on_other_thread"];
+
+/// Whether the writer mutex recovers when the thread that holds it exits.
+///
+/// It does not under QEMU user emulation, which has no robust futexes.
+/// The next writer then waits for ever. `scripts/linux-test.sh` sets
+/// `INTEROP_NO_ROBUST_MUTEX` there, for these tests as for the interop
+/// tests.
+fn robust_mutex() -> bool {
+    std::env::var_os("INTEROP_NO_ROBUST_MUTEX").is_none()
+}
+
+/// The cases with a defined result for rlmdb that can run on this system.
 fn defined() -> Vec<&'static Case> {
     CASES
         .iter()
         .filter(|c| matches!(c.rlmdb, Rlmdb::Prints(_) | Rlmdb::Aborts(_)))
+        .filter(|c| {
+            let skip = LOCK_OF_THREAD && !robust_mutex() && NEEDS_ROBUST_MUTEX.contains(&c.name);
+            if skip {
+                eprintln!("SKIPPED {}: the writer mutex is not robust here", c.name);
+            }
+            !skip
+        })
         .collect()
 }
 
@@ -421,8 +445,9 @@ fn defined() -> Vec<&'static Case> {
 fn rlmdb_cases(format: u32) {
     let exe = builder().test_program("capi_misuse", Lib::Rust);
     let tag = format!("rust-{format}");
+    let cases = defined();
     let failures = run_all(
-        &defined(),
+        &cases,
         |case, run| check(case.rlmdb, run),
         |case| run(&exe, case.name, &tag, Some(format)),
     );
@@ -430,7 +455,7 @@ fn rlmdb_cases(format: u32) {
         failures.is_empty(),
         "{} of {} cases failed:\n\n{}",
         failures.len(),
-        defined().len(),
+        cases.len(),
         failures.join("\n\n")
     );
 }

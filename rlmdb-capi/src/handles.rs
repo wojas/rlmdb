@@ -1,16 +1,23 @@
 //! The opaque handles of `lmdb.h`: `MDB_env`, `MDB_txn` and `MDB_cursor`.
 //!
-//! Each is allocated with `Box` by its constructor (`mdb_env_create`,
-//! `mdb_txn_begin`, `mdb_cursor_open`), handed to C as a raw pointer and
-//! freed by its destructor (`mdb_env_close`, `mdb_txn_commit`/`abort`,
-//! `mdb_cursor_close`). Between those calls the handles are only accessed
-//! through shared references; state that changes uses interior mutability.
+//! Each handle is allocated with `Box` by its constructor, handed to C as
+//! a raw pointer and freed by its destructor:
 //!
-//! * [`MDB_env`] may be used from several threads at once (as in C), so its
-//!   mutable parts are behind a `Mutex`, `OnceLock` or atomics.
-//! * [`MDB_txn`] and [`MDB_cursor`] follow C's rule that a transaction and
-//!   its cursors are used by one thread at a time; they use `Cell` and
-//!   `RefCell`.
+//! * An `MDB_env` is made by `mdb_env_create` and freed by
+//!   `mdb_env_close`.
+//! * An `MDB_txn` is made by `mdb_txn_begin` and freed by `mdb_txn_commit`
+//!   or `mdb_txn_abort`.
+//! * An `MDB_cursor` is made by `mdb_cursor_open` and freed by
+//!   `mdb_cursor_close`.
+//!
+//! Between those calls the handles are only accessed through shared
+//! references. State that changes uses interior mutability:
+//!
+//! * [`MDB_env`] may be used from several threads at once, as in C. Its
+//!   mutable parts are behind a `Mutex`, a `OnceLock` or atomics.
+//! * [`MDB_txn`] and [`MDB_cursor`] use `Cell` and `RefCell`. They follow
+//!   C's rule that a transaction and its cursors are used by one thread
+//!   at a time.
 //!
 //! # Cursor tracking
 //!
@@ -47,16 +54,22 @@
 //!
 //! # Re-entrancy
 //!
-//! While a write operation runs, the transaction state is
-//! borrowed mutably. A C comparison function that calls back into the
-//! library with the same transaction gets `EINVAL` (C would let it read
-//! inconsistent state). One that frees a handle the running operation is
-//! using (`mdb_txn_commit`/`mdb_txn_abort` of its transaction or an
-//! ancestor, `mdb_cursor_close` of a cursor that may be in use) aborts the
-//! process with a message: the alternative is a use after free, which is
-//! what C does. `mdb_txn_reset` of a transaction in use does nothing and
-//! `mdb_txn_renew` returns `EINVAL`. `mdb_env_close` cannot be guarded
-//! this way; as in C, it must not be called while transactions are alive.
+//! While a write operation runs, the transaction state is borrowed
+//! mutably. A C comparison function may call back into the library during
+//! such an operation. What happens depends on the call:
+//!
+//! * **A call with the same transaction** returns `EINVAL`. C would let
+//!   it read inconsistent state.
+//! * **A call that frees a handle the running operation is using** aborts
+//!   the process with a message. Such calls are `mdb_txn_commit` and
+//!   `mdb_txn_abort` of the operation's transaction or of an ancestor,
+//!   and `mdb_cursor_close` of a cursor that may be in use. The
+//!   alternative is a use after free, which is what C does.
+//! * **`mdb_txn_reset` of a transaction in use** does nothing.
+//! * **`mdb_txn_renew` of a transaction in use** returns `EINVAL`.
+//!
+//! `mdb_env_close` cannot be guarded this way. As in C, it must not be
+//! called while transactions are alive.
 //!
 //! # Threads of write transactions
 //!
@@ -181,46 +194,54 @@ fn this_thread() -> u64 {
 // MDB_env
 // ---------------------------------------------------------------------------
 
-/// Settings made before `mdb_env_open` (C keeps them in the `MDB_env`).
+/// The settings made before `mdb_env_open`. C keeps them in the `MDB_env`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EnvConfig {
-    /// `mdb_env_set_mapsize`; 0 = use the size recorded in the file.
+    /// Set by `mdb_env_set_mapsize`. 0 means the size recorded in the
+    /// file.
     pub(crate) map_size: usize,
-    /// `mdb_env_set_maxreaders`.
+    /// Set by `mdb_env_set_maxreaders`.
     pub(crate) max_readers: c_uint,
-    /// `mdb_env_set_maxdbs` (named databases, without the two core DBs).
+    /// The number of named databases, set by `mdb_env_set_maxdbs`. The two
+    /// core databases are not counted.
     pub(crate) max_dbs: MDB_dbi,
     /// Flags set with `mdb_env_set_flags` before the open.
     pub(crate) flags: c_uint,
-    /// `rlmdb_env_set_format`: the format requested for the open.
+    /// The format requested for the open, set by `rlmdb_env_set_format`.
     pub(crate) format: Option<Format>,
-    /// The format of a new environment that asks for none, after the
-    /// process default and the variable: the library's
-    /// ([`crate::Profile::default_format`], set by `mdb_env_create`).
+    /// The format of a new environment that asks for none. It is used
+    /// when the process default and the environment variable name no
+    /// format either.
+    ///
+    /// It is the library's default format
+    /// ([`crate::Profile::default_format`]). `mdb_env_create` sets it.
     pub(crate) fallback_format: Format,
-    /// `mdb_env_set_pagesize` (and `rlmdb_env_set_pagesize`): the page size
-    /// of a new 1.0 environment.
+    /// The page size of a new 1.0 environment, set by
+    /// `mdb_env_set_pagesize` or `rlmdb_env_set_pagesize`.
     pub(crate) page_size: Option<usize>,
-    /// `mdb_modsetup` asked for encryption or checksums, which are not
-    /// implemented: `mdb_env_open` fails with `ENOTSUP`.
+    /// Whether `mdb_modsetup` asked for encryption or checksums. They are
+    /// not implemented, so `mdb_env_open` then fails with `ENOTSUP`.
     pub(crate) crypto_requested: bool,
-    /// `rlmdb_env_read_environment`: whether the open reads rlmdb's
-    /// environment variables (on unless the program turns it off).
+    /// Whether the open reads rlmdb's environment variables, set by
+    /// `rlmdb_env_read_environment`. It is on unless the program turns it
+    /// off.
     pub(crate) read_environment: bool,
-    /// `rlmdb_env_enable_feature` and `rlmdb_env_disable_feature`.
+    /// The requests made with `rlmdb_env_enable_feature` and
+    /// `rlmdb_env_disable_feature`.
     pub(crate) features: FeatureRequests,
 }
 
-/// `MDB_env`: an LMDB environment handle (opaque to C).
+/// `MDB_env`, the handle of an LMDB environment. It is opaque to C.
 pub struct MDB_env {
     config: Mutex<EnvConfig>,
     env: OnceLock<Environment>,
-    /// `me_path` as a C string, for `mdb_env_get_path`.
+    /// The path as a C string, for `mdb_env_get_path`. C's `me_path`.
     path: OnceLock<CString>,
-    /// `mdb_env_set_userctx`.
+    /// The pointer set by `mdb_env_set_userctx`.
     pub(crate) userctx: AtomicPtr<c_void>,
-    /// `mdb_env_set_assert`. Stored only: the Rust implementation reports
-    /// errors instead of asserting, so it is never called.
+    /// The function set by `mdb_env_set_assert`. It is only stored and
+    /// never called, because the Rust implementation reports errors
+    /// instead of asserting.
     pub(crate) assert_func: Mutex<Option<MDB_assert_func>>,
     /// The thread that has this handle's top-level write transaction open,
     /// as a number from [`this_thread`]. 0 if there is none. See "Threads
@@ -233,8 +254,9 @@ pub struct MDB_env {
 }
 
 impl MDB_env {
-    /// A new, unopened environment handle (`mdb_env_create`) whose new
-    /// environments fall back to `fallback_format`.
+    /// Makes a new, unopened environment handle for `mdb_env_create`. A
+    /// new environment that asks for no format falls back to
+    /// `fallback_format`.
     pub(crate) fn new(fallback_format: Format) -> MDB_env {
         MDB_env {
             config: Mutex::new(EnvConfig {
@@ -290,14 +312,15 @@ impl MDB_env {
         let _ = self.path.set(path);
     }
 
-    /// `me_path`: the path given to `mdb_env_open`, if open.
+    /// The path given to `mdb_env_open`, or `None` before the open. C's
+    /// `me_path`.
     pub(crate) fn path(&self) -> Option<&CString> {
         self.path.get()
     }
 }
 
-/// Locks `m`, ignoring poisoning (a panic aborts in an `extern "C"` call
-/// anyway, so a poisoned lock cannot be observed in practice).
+/// Locks `m` and ignores poisoning. A panic in an `extern "C"` call aborts
+/// the process anyway, so a poisoned lock cannot be observed in practice.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -344,38 +367,48 @@ fn abort_other_thread(what: &str) -> ! {
 pub(crate) enum TxnState {
     /// An active read-only transaction.
     Read(ErasedRoTxn),
-    /// A read-only transaction after `mdb_txn_reset`: it keeps its reader
+    /// A read-only transaction after `mdb_txn_reset`. It keeps its reader
     /// slot for `mdb_txn_renew`.
     Reset(ErasedInactiveTxn),
-    /// A read-only transaction whose `mdb_txn_renew` failed: it holds
-    /// nothing; the next renew begins afresh.
+    /// A read-only transaction whose `mdb_txn_renew` failed. It holds
+    /// nothing, and the next renew begins afresh.
     Finished,
     /// An active write transaction.
     Write(ErasedRwTxn),
-    /// A write transaction after `mdb_txn_prepare` (C's `MDB_TXN_PREPARE`):
-    /// only `mdb_txn_commit` and `mdb_txn_abort` finish it; the calls that
-    /// check `MDB_TXN_BLOCKED` return `MDB_BAD_TXN` after their handle
-    /// checks, a second prepare `MDB_TXN_PENDING`.
+    /// A write transaction after `mdb_txn_prepare` (C's
+    /// `MDB_TXN_PREPARE`). Only `mdb_txn_commit` and `mdb_txn_abort`
+    /// finish it.
+    ///
+    /// The calls that check `MDB_TXN_BLOCKED` return `MDB_BAD_TXN` after
+    /// their handle checks. A second prepare returns `MDB_TXN_PENDING`.
     Prepared(ErasedPreparedTxn),
-    /// A write transaction that `mdb_txn_prepare` ended: `true` if it had
-    /// nothing to write (C's empty commit; `mdb_txn_commit` returns 0, see
-    /// `KNOWN_C_BUGS.md` row 61), `false` if the prepare failed and aborted
-    /// it (`mdb_txn_commit` returns `MDB_BAD_TXN`). As in C (where
-    /// `mdb_txn_end` sets `MDB_TXN_FINISHED` and clears `mt_numdbs`), every
-    /// handle check fails (`EINVAL`), and the calls that check none
-    /// return `MDB_BAD_TXN`.
+    /// A write transaction that `mdb_txn_prepare` ended. The value says
+    /// how:
+    ///
+    /// * `true` if the transaction had nothing to write. This is C's empty
+    ///   commit. `mdb_txn_commit` returns 0, see `KNOWN_C_BUGS.md` row 61.
+    /// * `false` if the prepare failed and aborted the transaction.
+    ///   `mdb_txn_commit` returns `MDB_BAD_TXN`.
+    ///
+    /// Every handle check fails with `EINVAL`, and the calls that check no
+    /// handle return `MDB_BAD_TXN`. C does the same: its `mdb_txn_end`
+    /// sets `MDB_TXN_FINISHED` and clears `mt_numdbs`.
     WriteEnded(bool),
 }
 
-/// `MDB_BAD_TXN`.
+/// Returns `MDB_BAD_TXN`.
 pub(crate) fn bad_txn() -> c_int {
     rlmdb::MdbError::BadTxn.to_err_code()
 }
 
-/// C's `TXN_DBI_EXIST(txn, dbi, validity)` (`user`: `DB_USRVALID`, else
-/// `DB_VALID`) on a write transaction `mdb_txn_prepare` is done with: `p`
-/// the prepared transaction, `None` if the prepare ended it (C clears its
-/// `mt_numdbs`, so the check fails: `EINVAL`).
+/// Makes C's `TXN_DBI_EXIST(txn, dbi, validity)` check on a write
+/// transaction that `mdb_txn_prepare` is done with.
+///
+/// * `p` is the prepared transaction. It is `None` if the prepare ended
+///   the transaction. C clears `mt_numdbs` of such a transaction, so the
+///   check fails with `EINVAL`.
+/// * `user` selects the validity. It is `DB_USRVALID` if `user` is set,
+///   else `DB_VALID`.
 pub(crate) fn prepared_dbi_check(
     p: Option<&PreparedTxn<'static>>,
     dbi: MDB_dbi,
@@ -386,22 +419,27 @@ pub(crate) fn prepared_dbi_check(
         .map_err(|e| e.to_err_code())
 }
 
-/// `MDB_txn`: a transaction handle (opaque to C).
+/// `MDB_txn`, a transaction handle. It is opaque to C.
 pub struct MDB_txn {
     env: NonNull<MDB_env>,
     state: RefCell<TxnState>,
-    /// A write transaction (not `MDB_TXN_RDONLY`).
+    /// Whether this is a write transaction, that is, one without
+    /// `MDB_TXN_RDONLY`.
     write: bool,
-    /// `mt_txnid`: kept across `mdb_txn_reset` as C does.
+    /// The transaction ID, C's `mt_txnid`. It is kept across
+    /// `mdb_txn_reset`, as in C.
     txnid: Cell<u64>,
-    /// Cursors bound to this transaction (see the module documentation).
+    /// The cursors bound to this transaction. See "Cursor tracking" in the
+    /// module documentation.
     cursors: RefCell<Vec<NonNull<MDB_cursor>>>,
-    /// `mt_parent`: the parent of a nested transaction, else NULL.
+    /// The parent of a nested transaction, else NULL. C's `mt_parent`.
     parent: *mut MDB_txn,
-    /// `mt_child`: the active nested transaction, else NULL. While there
-    /// is one, this transaction's state is borrowed by the child and must
-    /// not be touched (`crate::erased` rule 5): every operation fails with
-    /// `MDB_BAD_TXN` (C's `MDB_TXN_HAS_CHILD`).
+    /// The active nested transaction, else NULL. C's `mt_child`.
+    ///
+    /// While there is one, the child borrows the state of this
+    /// transaction, which must not be touched (`crate::erased` rule 5).
+    /// Every operation then fails with `MDB_BAD_TXN`, as with C's
+    /// `MDB_TXN_HAS_CHILD`.
     child: Cell<*mut MDB_txn>,
     /// The thread that began this transaction, if it is a top-level write
     /// transaction that holds the writer lock. The environment handle
@@ -417,16 +455,18 @@ pub struct MDB_txn {
 }
 
 impl MDB_txn {
-    /// A handle for the read transaction `txn` of `env` (the pointer the
-    /// caller passed to `mdb_txn_begin`, kept as is because
-    /// `mdb_txn_env` hands it back).
+    /// Makes a handle for the read transaction `txn` of `env`.
+    ///
+    /// `env` is the pointer the caller passed to `mdb_txn_begin`. It is
+    /// kept as it is, because `mdb_txn_env` hands it back.
     pub(crate) fn new_read(env: NonNull<MDB_env>, txn: ErasedRoTxn) -> MDB_txn {
         let txnid = rlmdb::Transaction::id(txn.txn());
         MDB_txn::new(env, TxnState::Read(txn), txnid, ptr::null_mut())
     }
 
-    /// A handle for the write transaction `txn` of `env`; `parent` is the
-    /// parent's handle for a nested transaction, else NULL.
+    /// Makes a handle for the write transaction `txn` of `env`. For a
+    /// nested transaction, `parent` is the handle of its parent. Otherwise
+    /// it is NULL.
     pub(crate) fn new_write(
         env: NonNull<MDB_env>,
         txn: ErasedRwTxn,
@@ -511,26 +551,30 @@ impl MDB_txn {
         unsafe { p.as_ref() }
     }
 
-    /// The environment handle (`mdb_txn_env`).
+    /// The environment handle as a pointer, for `mdb_txn_env`.
     pub(crate) fn env_ptr(&self) -> *mut MDB_env {
         self.env.as_ptr()
     }
 
     /// The environment handle.
     pub(crate) fn env(&self) -> &MDB_env {
-        // SAFETY: a transaction's environment outlives it (lmdb.h contract,
-        // see crate::erased).
+        // SAFETY: the environment outlives its transactions. `lmdb.h`
+        // requires that of the program, see rule 1 in crate::erased.
         unsafe { self.env.as_ref() }
     }
 
-    /// `mt_txnid`.
+    /// The transaction ID, C's `mt_txnid`.
     pub(crate) fn id(&self) -> u64 {
         self.txnid.get()
     }
 
-    /// The transaction state, borrowed for one call. `None` if it is
-    /// borrowed mutably already (a C comparison function called back into
-    /// the library during a write) or lent to an active child.
+    /// Borrows the transaction state for one call.
+    ///
+    /// Returns `None` in two cases:
+    ///
+    /// * The state is borrowed mutably already. That happens when a C
+    ///   comparison function calls back into the library during a write.
+    /// * The state is lent to an active child.
     fn state(&self) -> Option<std::cell::Ref<'_, TxnState>> {
         if self.has_child() {
             return None;
@@ -538,14 +582,20 @@ impl MDB_txn {
         self.state.try_borrow().ok()
     }
 
-    /// `MDB_TXN_HAS_CHILD`: a nested transaction is active.
+    /// Whether a nested transaction is active. C's `MDB_TXN_HAS_CHILD`.
     pub(crate) fn has_child(&self) -> bool {
         !self.child.get().is_null()
     }
 
-    /// `mdb_txn_begin` with this transaction as the parent: `EINVAL` for a
-    /// read-only parent, `MDB_BAD_TXN` if `read_only` is asked for or the
-    /// parent is blocked (it has a child, or failed), as in C.
+    /// Begins a nested transaction, for `mdb_txn_begin` with this
+    /// transaction as the parent.
+    ///
+    /// The errors are C's:
+    ///
+    /// * `EINVAL` for a read-only parent.
+    /// * `MDB_BAD_TXN` if `read_only` is asked for.
+    /// * `MDB_BAD_TXN` if the parent is blocked, that is, if it has a
+    ///   child or has failed.
     pub(crate) fn begin_child(&self, read_only: bool) -> Result<ErasedRwTxn, c_int> {
         if !self.write {
             return Err(libc::EINVAL);
@@ -558,29 +608,32 @@ impl MDB_txn {
         };
         match &mut *state {
             // SAFETY: the caller records the child in `self.child` before
-            // anything else can reach `self`; from then on every access to
-            // the parent's state is refused until the child has ended
-            // (crate::erased rule 5).
+            // anything else can reach `self`. From then on, every access
+            // to the parent's state is refused until the child has ended.
+            // This is rule 5 of crate::erased.
             TxnState::Write(w) => unsafe { w.begin_nested() }.map_err(|e| e.to_err_code()),
-            // MDB_TXN_PREPARE or MDB_TXN_FINISHED: blocked.
+            // C's MDB_TXN_PREPARE or MDB_TXN_FINISHED. Both block the
+            // transaction.
             TxnState::Prepared(_) | TxnState::WriteEnded(_) => Err(bad_txn()),
             _ => Err(libc::EINVAL),
         }
     }
 
-    /// Records the active child (`mt_child`).
+    /// Records the active child, C's `mt_child`.
     pub(crate) fn set_child(&self, child: *mut MDB_txn) {
         self.child.set(child);
     }
 
-    /// The innermost active nested transaction below this one (NULL if it
-    /// has no child). C moves an ancestor's cursors into it for its
+    /// Returns the innermost active nested transaction below this one, or
+    /// NULL if this transaction has no child.
+    ///
+    /// C moves the cursors of an ancestor into that transaction for its
     /// lifetime (`mdb_cursor_shadow`), so they are used through it.
     pub(crate) fn innermost_child(&self) -> *mut MDB_txn {
         let mut innermost = ptr::null_mut();
         let mut next = self.child.get();
-        // SAFETY: an active child is a live handle; it clears its parent's
-        // `child` before it is freed.
+        // SAFETY: an active child is a live handle. It clears the `child`
+        // of its parent before it is freed.
         while let Some(t) = unsafe { MDB_txn::from_ptr(next) } {
             innermost = next;
             next = t.child.get();
@@ -588,8 +641,10 @@ impl MDB_txn {
         innermost
     }
 
-    /// The active read transaction, or `err` if the transaction is reset or
-    /// finished (`EINVAL` for a write transaction).
+    /// Runs `f` on the active read transaction.
+    ///
+    /// Returns `err` if the transaction is reset or finished, and `EINVAL`
+    /// for a write transaction.
     pub(crate) fn with_read<T>(
         &self,
         err: c_int,
@@ -604,12 +659,16 @@ impl MDB_txn {
         }
     }
 
-    /// The active transaction (read or write) for an operation that only
-    /// reads, or `err` if it is a reset or finished read transaction
-    /// (`MDB_BAD_TXN` for a write transaction with an active child). For
-    /// a write transaction that `mdb_txn_prepare` is done with,
-    /// `prepared` gets the prepared transaction, or `None` if the prepare
-    /// ended it (see [`TxnState::Prepared`] and [`TxnState::WriteEnded`]).
+    /// Runs `f` on the active transaction, read or write, for an operation
+    /// that only reads.
+    ///
+    /// Returns `err` for a reset or finished read transaction, and
+    /// `MDB_BAD_TXN` for a write transaction with an active child.
+    ///
+    /// A write transaction that `mdb_txn_prepare` is done with goes to
+    /// `prepared` instead of `f`. `prepared` gets the prepared transaction,
+    /// or `None` if the prepare ended it. See [`TxnState::Prepared`] and
+    /// [`TxnState::WriteEnded`].
     pub(crate) fn with_txn<T>(
         &self,
         err: c_int,
@@ -629,13 +688,20 @@ impl MDB_txn {
         }
     }
 
-    /// For a write transaction that `mdb_txn_prepare` is done with (C's
-    /// `MDB_TXN_PREPARE`, or `MDB_TXN_FINISHED` after a prepare that ended
-    /// it), what C's `TXN_DBI_EXIST(txn, dbi, validity)` check says
-    /// (`user`: `DB_USRVALID`, else `DB_VALID`): `Some(Err(code))` if it
-    /// fails, `Some(Ok(()))` if it passes, after which the caller makes
-    /// the checks C makes before `MDB_TXN_BLOCKED` and returns
-    /// `MDB_BAD_TXN`. `None` for any other transaction.
+    /// Makes C's `TXN_DBI_EXIST(txn, dbi, validity)` check for a write
+    /// transaction that `mdb_txn_prepare` is done with. In C such a
+    /// transaction has `MDB_TXN_PREPARE`, or `MDB_TXN_FINISHED` if the
+    /// prepare ended it.
+    ///
+    /// `user` selects the validity. It is `DB_USRVALID` if `user` is set,
+    /// else `DB_VALID`.
+    ///
+    /// Returns:
+    ///
+    /// * `Some(Err(code))` if the check fails.
+    /// * `Some(Ok(()))` if it passes. The caller then makes the checks
+    ///   that C makes before `MDB_TXN_BLOCKED`, and returns `MDB_BAD_TXN`.
+    /// * `None` for any other transaction.
     pub(crate) fn prepared_dbi(&self, dbi: MDB_dbi, user: bool) -> Option<Result<(), c_int>> {
         match self.state().as_deref()? {
             TxnState::Prepared(p) => Some(prepared_dbi_check(Some(p.txn()), dbi, user)),
@@ -644,9 +710,11 @@ impl MDB_txn {
         }
     }
 
-    /// The write transaction, or `EACCES` for a read-only one (C checks
+    /// Runs `f` on the write transaction.
+    ///
+    /// Returns `EACCES` for a read-only transaction. C checks
     /// `MDB_TXN_RDONLY` first, so a reset read transaction gets `EACCES`
-    /// too), or `MDB_BAD_TXN` while a nested transaction is active.
+    /// too. Returns `MDB_BAD_TXN` while a nested transaction is active.
     pub(crate) fn with_write<T>(
         &self,
         f: impl FnOnce(&mut RwTxn<'static>) -> Result<T, c_int>,
@@ -667,7 +735,7 @@ impl MDB_txn {
         }
     }
 
-    /// `MDB_TXN_RDONLY`.
+    /// Whether the transaction is read-only. C's `MDB_TXN_RDONLY`.
     pub(crate) fn is_read_only(&self) -> bool {
         !self.write
     }
@@ -690,8 +758,8 @@ impl MDB_txn {
         }
     }
 
-    /// `mdb_txn_renew` of a reset or finished read transaction (`EINVAL`
-    /// for anything else, as in C).
+    /// Renews a reset or finished read transaction, for `mdb_txn_renew`.
+    /// Returns `EINVAL` for any other transaction, as in C.
     pub(crate) fn renew(&self) -> c_int {
         if self.write {
             return libc::EINVAL;
@@ -725,14 +793,18 @@ impl MDB_txn {
         }
     }
 
-    /// `mdb_txn_commit`: commits a write transaction, ends a read
-    /// transaction, and frees the handle either way (C frees it also when
-    /// the commit fails: the transaction is aborted then). An active child
-    /// is committed first; if that fails, this transaction is aborted.
+    /// Commits a write transaction or ends a read transaction, for
+    /// `mdb_txn_commit`. The handle is freed either way.
+    ///
+    /// C frees the handle also when the commit fails. The transaction is
+    /// aborted then.
+    ///
+    /// An active child is committed first. If that fails, this
+    /// transaction is aborted.
     ///
     /// # Safety
     ///
-    /// `p` is a live handle from `mdb_txn_begin`; it is invalid afterwards.
+    /// `p` is a live handle from `mdb_txn_begin`. It is invalid afterwards.
     pub(crate) unsafe fn commit_and_free(p: *mut MDB_txn) -> c_int {
         // SAFETY: per this function's contract.
         let txn = unsafe { &*p };
@@ -765,9 +837,11 @@ impl MDB_txn {
         let rc = match std::mem::replace(&mut *state, TxnState::Finished) {
             TxnState::Write(w) => crate::rc(w.commit()),
             TxnState::Prepared(p) => crate::rc(p.commit()),
-            // An empty commit at the prepare: done (C: MDB_BAD_TXN, row 61).
+            // The prepare was an empty commit, so nothing is left to do.
+            // C returns MDB_BAD_TXN here (KNOWN_C_BUGS.md row 61).
             TxnState::WriteEnded(true) => crate::SUCCESS,
-            // Aborted by a failed prepare (C: finished, MDB_BAD_TXN).
+            // A failed prepare aborted the transaction. In C it is
+            // finished, and the commit returns MDB_BAD_TXN.
             TxnState::WriteEnded(false) => bad_txn(),
             TxnState::Read(_) | TxnState::Reset(_) | TxnState::Finished => crate::SUCCESS,
         };
@@ -779,8 +853,8 @@ impl MDB_txn {
         let handle = unsafe { Box::from_raw(p) };
         let parent = handle.parent;
         drop(handle);
-        // SAFETY: a parent outlives its child; the child's borrow of it
-        // ended with the commit above.
+        // SAFETY: a parent outlives its child. The child's borrow of the
+        // parent ended with the commit above.
         if let Some(parent) = unsafe { MDB_txn::from_ptr(parent) } {
             parent.set_child(ptr::null_mut());
         }
@@ -832,22 +906,37 @@ impl MDB_txn {
         drop(unsafe { Box::from_raw(p) });
     }
 
-    /// `mdb_txn_prepare` (LMDB 1.0, `_mdb_txn_commit` with
-    /// `MDB_TXN_PREPARE`): as C, a read-only or nested transaction is
-    /// committed (and the handle freed); a prepared one returns
-    /// `MDB_TXN_PENDING`, one the prepare ended `MDB_BAD_TXN`; an active
-    /// child is committed first (if that fails, this transaction is
-    /// aborted). Then the transaction's cursors are closed (detached here,
-    /// see the module documentation) and everything but the meta page is
-    /// written: the handle holds a [`TxnState::Prepared`] transaction, or a
-    /// [`TxnState::WriteEnded`] one if it had nothing to write or the
-    /// prepare failed (aborted, as in C). The handle stays allocated for
-    /// `mdb_txn_commit` / `mdb_txn_abort` unless it was committed.
+    /// Prepares the transaction, for `mdb_txn_prepare`. In LMDB 1.0 that
+    /// is `_mdb_txn_commit` with `MDB_TXN_PREPARE`.
+    ///
+    /// As in C, some transactions are not prepared:
+    ///
+    /// * A read-only or nested transaction is committed, and its handle
+    ///   is freed.
+    /// * A prepared transaction returns `MDB_TXN_PENDING`.
+    /// * A transaction that the prepare ended returns `MDB_BAD_TXN`.
+    ///
+    /// For every other transaction, the steps are:
+    ///
+    /// 1. An active child is committed. If that fails, this transaction
+    ///    is aborted.
+    /// 2. The cursors of the transaction are closed. Here the Rust cursor
+    ///    behind each handle is dropped, see "Cursor tracking" in the
+    ///    module documentation.
+    /// 3. Everything but the meta page is written.
+    ///
+    /// The handle then holds a [`TxnState::Prepared`] transaction. It holds
+    /// a [`TxnState::WriteEnded`] one if the transaction had nothing to
+    /// write, or if the prepare failed. A failed prepare aborts the
+    /// transaction, as in C.
+    ///
+    /// The handle stays allocated for `mdb_txn_commit` or `mdb_txn_abort`,
+    /// unless the transaction was committed.
     ///
     /// # Safety
     ///
-    /// `p` is a live handle from `mdb_txn_begin`; it is invalid afterwards
-    /// if it was read-only or nested.
+    /// `p` is a live handle from `mdb_txn_begin`. It is invalid afterwards
+    /// if the transaction was read-only or nested.
     pub(crate) unsafe fn prepare(p: *mut MDB_txn) -> c_int {
         // SAFETY: per this function's contract.
         let txn = unsafe { &*p };
@@ -873,14 +962,14 @@ impl MDB_txn {
             // SAFETY: the active child is a live handle.
             rc = unsafe { MDB_txn::commit_and_free(child) };
         }
-        // mdb_cursors_close (C frees them).
+        // C calls mdb_cursors_close here, which frees the cursors.
         txn.release_cursors(false);
         let mut state = txn.state.borrow_mut();
         let TxnState::Write(w) = std::mem::replace(&mut *state, TxnState::WriteEnded(false)) else {
             return libc::EINVAL;
         };
         if rc != crate::SUCCESS {
-            // The child's commit failed: this transaction is aborted.
+            // The child's commit failed, so this transaction is aborted.
             drop(w);
             txn.forget_writer_thread();
             return rc;
@@ -892,8 +981,9 @@ impl MDB_txn {
                 crate::SUCCESS
             }
             Ok(prepared) => {
-                // `mdb_txn_id` reports the ID the commit publishes, which
-                // the prepare may have raised (feature `split-freelist`).
+                // `mdb_txn_id` reports the ID that the commit publishes.
+                // The prepare may have raised it, with the feature
+                // `split-freelist`.
                 txn.txnid.set(prepared.txn().id());
                 *state = TxnState::Prepared(prepared);
                 crate::SUCCESS
@@ -905,12 +995,12 @@ impl MDB_txn {
         }
     }
 
-    /// Ends the transaction (`mdb_txn_abort`), after its active child, and
-    /// frees the handle.
+    /// Ends the transaction, for `mdb_txn_abort`, and frees the handle. An
+    /// active child is ended first.
     ///
     /// # Safety
     ///
-    /// `p` is a live handle from `mdb_txn_begin`; it is invalid afterwards.
+    /// `p` is a live handle from `mdb_txn_begin`. It is invalid afterwards.
     pub(crate) unsafe fn end_and_free(p: *mut MDB_txn) {
         // SAFETY: per this function's contract.
         let txn = unsafe { &*p };
@@ -936,10 +1026,12 @@ impl MDB_txn {
     }
 
     /// Aborts the process if an operation further up the stack is using
-    /// this transaction, i.e. `what` (which frees the handle) was called
+    /// this transaction.
+    ///
+    /// That is the case when `what`, which frees the handle, was called
     /// from a callback of that operation, such as a comparison function.
     /// Freeing the handle would leave the running operation with dangling
-    /// references (C: undefined behaviour).
+    /// references. In C this is undefined behaviour.
     fn assert_not_in_use(&self, what: &str) {
         if self.state.try_borrow_mut().is_err() {
             abort_in_use(what);
@@ -951,7 +1043,8 @@ impl MDB_txn {
         self.cursors.borrow_mut().push(c);
     }
 
-    /// Forgets a cursor (closed or renewed onto another transaction).
+    /// Forgets a cursor that was closed or renewed onto another
+    /// transaction.
     pub(crate) fn unregister_cursor(&self, c: NonNull<MDB_cursor>) {
         self.cursors.borrow_mut().retain(|&x| x != c);
     }
@@ -969,17 +1062,18 @@ impl MDB_txn {
     fn release_cursors(&self, end: bool) {
         let mut cursors = self.cursors.borrow_mut();
         for c in cursors.iter() {
-            // SAFETY: registered cursors are live: mdb_cursor_close
-            // unregisters a cursor before freeing it.
+            // SAFETY: registered cursors are live. mdb_cursor_close
+            // unregisters a cursor before it frees it.
             let cursor = unsafe { c.as_ref() };
             cursor.inner.borrow_mut().take();
             if end {
                 cursor.txn.set(ptr::null_mut());
                 if self.write {
                     // SAFETY: the handle came from Box::into_raw in
-                    // mdb_cursor_open (a write transaction's cursors are
-                    // all write cursors); lmdb.h forbids using a write
-                    // cursor after its transaction ended (C frees it too).
+                    // mdb_cursor_open. All cursors of a write transaction
+                    // are write cursors. lmdb.h forbids using a write
+                    // cursor after its transaction ended, and C frees
+                    // the cursor here too.
                     drop(unsafe { Box::from_raw(c.as_ptr()) });
                 }
             }
@@ -995,13 +1089,15 @@ impl MDB_txn {
 // ---------------------------------------------------------------------------
 
 /// The Rust side of a cursor handle.
-// Lives inside the boxed MDB_cursor; boxing the read cursor (its fixed
-// cursor stacks make it large) would only add an allocation.
+// The value lives inside the boxed MDB_cursor. The read cursor is large
+// because of its fixed cursor stacks. Boxing it would only add an
+// allocation.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum CursorInner {
     /// A cursor of a read-only transaction.
     Read(ErasedRoCursor),
-    /// A tracked cursor of a write transaction (a handle into it).
+    /// A tracked cursor of a write transaction. The value is a handle
+    /// into that transaction.
     Write(CursorId),
 }
 
@@ -1013,22 +1109,27 @@ pub(crate) enum CursorAccess<'a> {
     Write(&'a mut RwTxn<'static>, CursorId),
 }
 
-/// `MDB_cursor`: a cursor handle (opaque to C).
+/// `MDB_cursor`, a cursor handle. It is opaque to C.
 pub struct MDB_cursor {
-    /// The transaction this cursor is bound to; NULL once that read-only
-    /// transaction was committed or aborted.
+    /// The transaction that this cursor is bound to. It is NULL once that
+    /// read-only transaction was reset, committed or aborted
+    /// (`MDB_txn::release_cursors`), until `mdb_cursor_renew` binds the
+    /// cursor again.
     txn: Cell<*mut MDB_txn>,
     dbi: MDB_dbi,
-    /// The database's persistent flags when the cursor was opened (C checks
-    /// `MDB_DUPSORT`/`MDB_DUPFIXED` before the transaction state in a few
-    /// places).
+    /// The persistent flags of the database when the cursor was opened.
+    /// They are kept because C checks `MDB_DUPSORT` and `MDB_DUPFIXED`
+    /// before the transaction state in a few places.
     db_flags: c_uint,
-    /// The Rust cursor; `None` while the read transaction is reset or ended.
+    /// The Rust cursor. It is `None` once the transaction was reset or
+    /// ended, and after `mdb_txn_prepare` of a write transaction
+    /// (`MDB_txn::release_cursors`).
     inner: RefCell<Option<CursorInner>>,
 }
 
 impl MDB_cursor {
-    /// A new cursor handle bound to `txn` (not yet registered with it).
+    /// Makes a new cursor handle bound to `txn`. It is not yet registered
+    /// with the transaction.
     pub(crate) fn new(
         txn: *mut MDB_txn,
         dbi: MDB_dbi,
@@ -1053,10 +1154,13 @@ impl MDB_cursor {
         unsafe { p.as_ref() }
     }
 
-    /// The bound transaction pointer (NULL if detached). For a cursor of a
-    /// write transaction with an active nested transaction, the innermost
-    /// one, which the cursor works through (C: `mdb_cursor_shadow` sets
-    /// `mc_txn` to the child).
+    /// Returns the pointer of the bound transaction, or NULL if the cursor
+    /// is detached.
+    ///
+    /// For a cursor of a write transaction with an active nested
+    /// transaction, this is the innermost nested transaction. The cursor
+    /// works through it. In C, `mdb_cursor_shadow` sets `mc_txn` to the
+    /// child.
     pub(crate) fn txn_ptr(&self) -> *mut MDB_txn {
         if let (Some(txn), Some(_)) = (self.txn(), self.write_id()) {
             let child = txn.innermost_child();
@@ -1069,12 +1173,12 @@ impl MDB_cursor {
 
     /// The bound transaction, if any.
     pub(crate) fn txn(&self) -> Option<&MDB_txn> {
-        // SAFETY: a bound transaction is live: it detaches its cursors
+        // SAFETY: a bound transaction is live. It detaches its cursors
         // before it is freed.
         unsafe { MDB_txn::from_ptr(self.txn.get()) }
     }
 
-    /// `mc_dbi`.
+    /// The database of the cursor, C's `mc_dbi`.
     pub(crate) fn dbi(&self) -> MDB_dbi {
         self.dbi
     }
@@ -1084,7 +1188,9 @@ impl MDB_cursor {
         self.db_flags
     }
 
-    /// The write-transaction cursor handle, if this is one (`C_UNTRACK`).
+    /// Returns the cursor's handle in its write transaction, if this is a
+    /// cursor of a write transaction. C marks such a cursor with
+    /// `C_UNTRACK`.
     pub(crate) fn write_id(&self) -> Option<CursorId> {
         match self.inner.try_borrow().ok()?.as_ref()? {
             CursorInner::Write(id) => Some(*id),
@@ -1102,9 +1208,9 @@ impl MDB_cursor {
         let txn = self.txn().ok_or(libc::EINVAL)?;
         if let Some(id) = self.write_id() {
             // A cursor of an ancestor works through the active child, as
-            // in C; the core accepts ancestors' handles there.
-            // SAFETY: the innermost child is NULL or a live handle (see
-            // MDB_txn::innermost_child).
+            // in C. The core accepts the handles of ancestors there.
+            // SAFETY: the innermost child is NULL or a live handle, see
+            // MDB_txn::innermost_child.
             let active = unsafe { MDB_txn::from_ptr(txn.innermost_child()) }.unwrap_or(txn);
             return active.with_write(|w| f(CursorAccess::Write(w, id)));
         }
@@ -1117,8 +1223,8 @@ impl MDB_cursor {
         })
     }
 
-    /// Binds this cursor to `txn` with a fresh Rust cursor
-    /// (`mdb_cursor_renew`).
+    /// Binds this cursor to `txn` with a fresh Rust cursor, for
+    /// `mdb_cursor_renew`.
     ///
     /// # Safety
     ///
@@ -1133,7 +1239,8 @@ impl MDB_cursor {
         if let Some(old) = c.txn() {
             old.unregister_cursor(this);
         }
-        // The old Rust cursor (if any) goes before the new one is stored.
+        // The old Rust cursor, if there is one, is dropped before the new
+        // one is stored.
         c.inner.borrow_mut().take();
         c.txn.set(txn);
         *c.inner.borrow_mut() = Some(CursorInner::Read(inner));
@@ -1141,24 +1248,25 @@ impl MDB_cursor {
         unsafe { &*txn }.register_cursor(this);
     }
 
-    /// Frees a cursor handle (`mdb_cursor_close`).
+    /// Frees a cursor handle, for `mdb_cursor_close`.
     ///
     /// # Safety
     ///
-    /// `p` is a live handle from `mdb_cursor_open`; it is invalid afterwards.
+    /// `p` is a live handle from `mdb_cursor_open`. It is invalid
+    /// afterwards.
     pub(crate) unsafe fn close(p: NonNull<MDB_cursor>) {
         // SAFETY: per this function's contract.
         let c = unsafe { p.as_ref() };
         if c.inner.try_borrow_mut().is_err() {
-            // A read operation on this cursor is running (we were called
-            // from one of its callbacks).
+            // A read operation on this cursor is running. This call came
+            // from one of its callbacks.
             abort_in_use("mdb_cursor_close");
         }
         if let Some(txn) = c.txn() {
             if let Some(id) = c.write_id() {
                 if txn.has_child() {
-                    // C: the cursor is shadowed by the child (mc_backup),
-                    // and mdb_cursor_close ignores it.
+                    // In C the child shadows the cursor (mc_backup), and
+                    // mdb_cursor_close ignores it.
                     return;
                 }
                 // An operation on the transaction may be using this cursor.

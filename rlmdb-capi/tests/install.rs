@@ -1,22 +1,24 @@
-//! `scripts/install-libs.sh` and the ways DETAILS.md says to use what it
-//! installs (Unix; the script runs under MSYS2 on Windows, untested here).
+//! `scripts/install-libs.sh` and the ways in which DETAILS.md says to use
+//! what it installs. Unix only: the script runs under MSYS2 on Windows,
+//! which is untested here.
 //!
-//! The script installs the libraries cargo built for the tests into a
+//! The script installs the libraries that cargo built for the tests into a
 //! `DESTDIR`. Then:
 //!
-//! * the layout is the documented one, and `rlmdb.pc` says
-//!   `-I${includedir}/rlmdb` and `-lrlmdb`; on macOS each library's
-//!   install name is its installed path;
-//! * `tests/c/capi_whoami.c` compiled with the installed headers (`lmdb.h`
-//!   is LMDB 1.0's), and once with LMDB 0.9's `lmdb.h` in front of them,
-//!   and linked with `-lrlmdb` runs on the installed `librlmdb` (rlmdb's
-//!   version, new environments 0.9);
-//! * the same program linked against a shared C LMDB 0.9 (SONAME
-//!   `liblmdb.so.0`, as distributions ship it) runs on C, and on rlmdb's
-//!   0.9 stub when `LD_LIBRARY_PATH` (macOS: `DYLD_LIBRARY_PATH`) names
-//!   the stub's directory, or when `LD_PRELOAD` names the stub; linked
-//!   against a shared C LMDB 1.0 (SONAME `liblmdb.so`) it runs on the 1.0
-//!   stub, which creates LMDB 1.0 environments.
+//! * The layout is the documented one, and `rlmdb.pc` says
+//!   `-I${includedir}/rlmdb` and `-lrlmdb`. On macOS the install name of
+//!   each library is its installed path.
+//! * `tests/c/capi_whoami.c` is compiled with the installed headers, whose
+//!   `lmdb.h` is that of LMDB 1.0, and once with the `lmdb.h` of LMDB 0.9
+//!   in front of them. Linked with `-lrlmdb`, it runs on the installed
+//!   `librlmdb`: the version is that of rlmdb, and new environments are
+//!   0.9.
+//! * The same program linked against a shared C LMDB 0.9 runs on C. Its
+//!   SONAME is `liblmdb.so.0`, as distributions ship it. It runs on the
+//!   0.9 stub of rlmdb when `LD_LIBRARY_PATH` (macOS: `DYLD_LIBRARY_PATH`)
+//!   names the directory of the stub, or when `LD_PRELOAD` names the stub.
+//! * Linked against a shared C LMDB 1.0 (SONAME `liblmdb.so`), it runs on
+//!   the 1.0 stub, which creates LMDB 1.0 environments.
 #![cfg(unix)]
 
 mod common;
@@ -76,10 +78,12 @@ fn install(stage: &Path, from: &Path) -> PathBuf {
     install_under(stage, from, PREFIX)
 }
 
-/// A directory with the three libraries cargo built: the one cargo built
-/// them in (before 1.100, `target/<profile>/deps`), else, when cargo kept
-/// each package's outputs apart (cargo 1.100's
-/// `build/<package>/<hash>/out`), a scratch directory with copies of them.
+/// A directory with the three libraries that cargo built.
+///
+/// It is the directory that cargo built them in, if that is one directory
+/// (before cargo 1.100, `target/<profile>/deps`). Otherwise cargo kept the
+/// outputs of each package apart (`build/<package>/<hash>/out` of cargo
+/// 1.100), and it is a scratch directory with copies of them.
 fn built_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -108,9 +112,10 @@ fn built_dir() -> PathBuf {
     .clone()
 }
 
-/// Compiles `capi_whoami.c` with the `lmdb.h` of the first of `includes`
-/// that has one into `exe`, linked with `-L lib_dir -l<lib>` (a shared
-/// library: no rpath, the tests say where it is at run time).
+/// Compiles `capi_whoami.c` into `exe`, with the `lmdb.h` of the first of
+/// `includes` that has one. It is linked with `-L lib_dir -l<lib>`. That
+/// is a shared library without an rpath: the tests say where it is at run
+/// time.
 fn whoami(exe: &Path, includes: &[&Path], lib_dir: &Path, lib: &str) {
     let dir = exe.parent().unwrap();
     fs::create_dir_all(dir).unwrap();
@@ -131,11 +136,13 @@ fn whoami(exe: &Path, includes: &[&Path], lib_dir: &Path, lib: &str) {
 
 type OsArg = std::ffi::OsString;
 
-/// A shared build of the C library `lib` (`Lib::C` or `Lib::C10`) named
-/// as a system would install it, in a directory of its own (returned): on
-/// ELF systems `liblmdb.so.0` (0.9) or `liblmdb.so` (1.0) with that
-/// SONAME, and a `liblmdb.so` link for the linker; on macOS
-/// `liblmdb.dylib` with its path as the install name.
+/// A shared build of the C library `lib` (`Lib::C` or `Lib::C10`), named
+/// as a system would install it, in a directory of its own. Returns that
+/// directory.
+///
+/// * On ELF systems it is `liblmdb.so.0` (0.9) or `liblmdb.so` (1.0) with
+///   that SONAME, and a `liblmdb.so` link for the linker.
+/// * On macOS it is `liblmdb.dylib` with its path as the install name.
 fn c_shared(lib: Lib) -> PathBuf {
     let dir = builder().dir.join(format!("{}-shared-named", lib.name()));
     fs::create_dir_all(&dir).unwrap();
@@ -269,8 +276,8 @@ fn installed_libraries_and_the_stubs_standing_in_for_c() {
     }
 
     // A program built with the installed headers and -lrlmdb, and one
-    // written for LMDB 0.9 (its lmdb.h first): librlmdb reports rlmdb's
-    // version, its line, and makes LMDB 0.9 environments.
+    // written for LMDB 0.9 (its lmdb.h first). librlmdb reports the
+    // version of rlmdb and its line, and makes LMDB 0.9 environments.
     let path = library_path_var();
     let exe_dir = b.dir.join("install-programs");
     let rlmdb_line = format!(
@@ -322,10 +329,10 @@ fn installed_libraries_and_the_stubs_standing_in_for_c() {
     assert_eq!(format, Some(rlmdb::Format::V10));
 }
 
-/// A long prefix: the installed path must fit where the linker left the
-/// `@rpath` install name (macOS links with `-headerpad_max_install_names`;
-/// without it `install_name_tool` fails with "larger updated load
-/// commands do not fit"). Elsewhere the prefix is just a long path.
+/// A long prefix. The installed path must fit where the linker left the
+/// `@rpath` install name. macOS links with `-headerpad_max_install_names`.
+/// Without it `install_name_tool` fails with "larger updated load commands
+/// do not fit". Elsewhere the prefix is just a long path.
 #[test]
 fn a_long_prefix_fits_the_install_name() {
     let b = builder();
@@ -363,8 +370,8 @@ fn a_long_prefix_fits_the_install_name() {
     }
 }
 
-/// `--from` a directory where only `librlmdb` was built: the script
-/// refuses before it installs anything, naming what is missing.
+/// `--from` a directory where only `librlmdb` was built. The script
+/// refuses before it installs anything, and names what is missing.
 #[test]
 fn an_incomplete_from_directory_installs_nothing() {
     let b = builder();

@@ -1,10 +1,13 @@
-//! An external peer ([`interop::Peer::External`]) on its own terms: it
-//! knows the protocol's commands, its generator and its outputs on a C
-//! environment are byte-identical to the C peer's; and writer loops of all
-//! peers of a format at once, the external peer included.
+//! An external peer ([`interop::Peer::External`]) on its own terms:
 //!
-//! Skipped (`[interop] SKIPPED`) unless `INTEROP_PEER` names the peer's
-//! executable (README.md, "External peers").
+//! * It knows the commands of the protocol.
+//! * Its generator and its outputs on a C environment are byte-identical
+//!   to those of the C peer.
+//! * Writer loops of all peers of a format run at once, the external peer
+//!   included.
+//!
+//! The tests are skipped (`[interop] SKIPPED`) unless `INTEROP_PEER` names
+//! the executable of the peer (README.md, "External peers").
 
 use interop::scenarios::{self, all_peers, DataSet};
 use interop::{Format, Peer, TestEnv};
@@ -13,9 +16,9 @@ fn register() {
     interop::register_rpeer(option_env!("CARGO_BIN_EXE_rpeer"));
 }
 
-/// Runs `test` unless the external peer cannot run on `format` here (reported
-/// as skipped); fails the test, or reports it as skipped if a peer lacks a
-/// command.
+/// Runs `test`, unless the external peer cannot run on `format` here,
+/// which is reported as skipped. A failure fails the test, or is reported
+/// as skipped if a peer lacks a command.
 fn run(name: &str, format: Format, test: impl FnOnce() -> interop::Result<()>) {
     register();
     if let Some(why) = Peer::External.unavailable(format) {
@@ -32,12 +35,16 @@ fn run(name: &str, format: Format, test: impl FnOnce() -> interop::Result<()>) {
     }
 }
 
-/// `<peer> commands` lists every command the C peer implements, and no
-/// command the C peer does not know; the commands it lists as not
-/// implemented where C implements them are reported as skipped (the
-/// scenarios that need them run them on another peer or are skipped). (C
-/// 0.9 lists `prepare` and `rollback` as not implemented, LMDB 0.9 having
-/// no two-phase commit: a peer of a 0.9 implementation may leave them out.)
+/// `<peer> commands` lists every command that the C peer implements, and
+/// no command that the C peer does not know.
+///
+/// The commands that it lists as not implemented where C implements them
+/// are reported as skipped. The scenarios that need them run them on
+/// another peer or are skipped.
+///
+/// C 0.9 lists `prepare` and `rollback` as not implemented, because
+/// LMDB 0.9 has no two-phase commit. A peer of a 0.9 implementation may
+/// leave them out.
 #[test]
 fn external_peer_knows_every_command() {
     run("external_peer_knows_every_command", Format::V09, || {
@@ -158,7 +165,8 @@ fn four_writers() {
     });
 }
 
-/// The same on LMDB 1.0, with C 1.0 (needs an external peer that opens 1.0).
+/// The same on LMDB 1.0, with C 1.0. It needs an external peer that opens
+/// 1.0.
 #[test]
 fn four_writers10() {
     let peers = [Peer::C10, Peer::Rust, Peer::COnRust, Peer::External];

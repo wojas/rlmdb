@@ -5,64 +5,92 @@
 //! A C cursor is a stack of page *pointers*. Writes move pages around: a
 //! clean page is copied to a dirty buffer (`mdb_page_touch`), a page is
 //! split or merged, a node moves. C keeps every open cursor of the
-//! transaction valid by walking `txn->mt_cursors[dbi]` after each such
-//! change and patching their `mc_pg`/`mc_ki` (the "cursor fixups").
+//! transaction valid. After each such change it walks
+//! `txn->mt_cursors[dbi]` and patches the `mc_pg` and `mc_ki` of the
+//! cursors. These are the "cursor fixups".
 //!
-//! In safe Rust a cursor cannot hold a reference into a buffer that the same
-//! transaction then mutates. So a write cursor ([`WCursor`]) stores page
-//! *numbers*, which identify pages exactly as C's pointers do within one
-//! transaction (a touched page gets a new number, just as it gets a new
-//! pointer in C), and every access looks the page up again: the dirty list
-//! first (directly through the page's slot there, if the cursor knows it;
-//! see below), then the map (`TxnCore::page`). The one page without a
-//! number is a
-//! `P_SUBP` sub-page stored inside a leaf node; a sub-cursor on it records
-//! [`SUBPAGE`] and the page is found through its main cursor's current
-//! node. That makes C's `XCURSOR_REFRESH` (re-pointing a sub-cursor after
-//! its node moved) implicit.
+//! In safe Rust a cursor cannot hold a reference into a buffer that the
+//! same transaction then mutates. So a write cursor ([`WCursor`]) stores
+//! page *numbers*. Within one transaction they identify pages exactly as
+//! C's pointers do: a touched page gets a new number, just as it gets a
+//! new pointer in C.
+//!
+//! Every access looks the page up again. It looks in the dirty list
+//! first, then in the map (`TxnCore::page`). If the cursor knows the slot
+//! of the page in the dirty list, it goes there directly, see below.
+//!
+//! One page has no number: a `P_SUBP` sub-page, which is stored inside a
+//! leaf node. A sub-cursor on it records [`SUBPAGE`], and the page is
+//! found through the current node of its main cursor. That makes C's
+//! `XCURSOR_REFRESH` implicit, which points a sub-cursor at its node
+//! again after the node moved.
 //!
 //! # Dirty-list slots
 //!
-//! Next to each page number a write cursor keeps the page's slot in the
-//! dirty list (`WCursor::pg_slot`, a [`PageSlot`]): the stable place of the
-//! page's buffer in the transaction's list (see `super::dirty`). The
-//! accessors here ([`RwTxn::page_of`], [`RwTxn::page_mut_of`],
-//! [`RwTxn::page_touch`], the reload of read cursors) try that slot first
-//! and reach a page of the transaction's own list in O(1); C follows a
-//! pointer there. The slot is a hint, checked against the page number on
-//! every use, so it needs no upkeep for correctness: wherever a page number
-//! changes without the slot (a split, a merge, a fixup copying another
-//! cursor's stack, a read operation moving the cursor) the old slot simply
-//! misses and the page is searched by number, which is exactly what
-//! happened before slots existed. Slots are recorded where they are known
-//! for free: `mdb_page_touch` finds or creates the dirty page of every
-//! level of a cursor before each change and stores its slot (also in the
-//! other cursors it moves to a new page), and a write through a cursor
-//! stores the slot it found. Spills, nested transactions and commits need
-//! no special handling: see the invalidation rules in `super::dirty`.
+//! Next to each page number a write cursor keeps the slot of the page in
+//! the dirty list (`WCursor::pg_slot`, a [`PageSlot`]). The slot is the
+//! stable place of the buffer of the page in the list of the transaction,
+//! see `super::dirty`.
+//!
+//! The accessors here try that slot first. They then reach a page of the
+//! transaction's own list in O(1), where C follows a pointer. The
+//! accessors are [`RwTxn::page_of`], [`RwTxn::page_mut_of`],
+//! [`RwTxn::page_touch`] and the reload of read cursors.
+//!
+//! The slot is a hint. It is checked against the page number on every
+//! use, so it needs no upkeep for correctness. A page number can change
+//! without the slot: in a split, in a merge, in a fixup that copies the
+//! stack of another cursor, or in a read operation that moves the cursor.
+//! The old slot then simply misses, and the page is searched by number.
+//! That is exactly what happened before slots existed.
+//!
+//! Slots are recorded where they are known for free:
+//!
+//! * `mdb_page_touch` finds or creates the dirty page of every level of a
+//!   cursor before each change, and stores its slot. It also stores it in
+//!   the other cursors that it moves to a new page.
+//! * A write through a cursor stores the slot it found.
+//!
+//! Spills, nested transactions and commits need no special handling, see
+//! the invalidation rules in `super::dirty`.
 //!
 //! # Tracking
 //!
-//! All cursors of a write transaction live in an [`Arena`] owned by the
-//! transaction; a cursor is named by a [`CRef`] (slot index, main or
-//! sub-cursor). A slot is *tracked* when C would link it into
-//! `mt_cursors[dbi]`: user cursors ([`RwCursor`](crate::core::RwCursor)),
-//! the temporary cursor of `mdb_put`, and the temporary copies that
-//! `WITH_CURSOR_TRACKING` links in during splits and rebalances. Fixup loops
-//! iterate the tracked slots of a DBI, exactly like C walks the list.
-//! [`CursorId`](crate::core::txn_rw::CursorId)s handed out for the C API
-//! carry the arena's identity, unique in the process, and a generation
-//! number of their slot, so that neither an id of another transaction (of
-//! any environment) nor one of a closed cursor can reach a slot.
+//! All cursors of a write transaction live in an [`Arena`] that the
+//! transaction owns. A cursor is named by a [`CRef`]: the index of a slot,
+//! and whether it is the main cursor or the sub-cursor.
+//!
+//! A slot is *tracked* when C would link it into `mt_cursors[dbi]`. That
+//! holds for:
+//!
+//! * user cursors ([`RwCursor`](crate::core::RwCursor)),
+//! * the temporary cursor of `mdb_put`,
+//! * the temporary copies that `WITH_CURSOR_TRACKING` links in during
+//!   splits and rebalances.
+//!
+//! Fixup loops iterate the tracked slots of a DBI, exactly like C walks
+//! the list.
+//!
+//! A [`CursorId`](crate::core::txn_rw::CursorId) handed out for the C API
+//! carries two things: the identity of the arena, which is unique in the
+//! process, and a generation number of its slot. So an id of another
+//! transaction, of any environment, cannot reach a slot. Neither can an
+//! id of a closed cursor.
 //!
 //! # Reading through a write cursor
 //!
-//! Searching and moving are the read path's job (`super::cursor`, faithful
-//! ports of `mdb_cursor_set` & co.). [`RwTxn::read_op`] rebuilds a read
-//! `Cursor` from a write cursor's state (resolving each page number),
-//! runs the operation, and stores the resulting positions back, page
-//! numbers taken from the page headers. Values a read operation returns
-//! borrow the transaction, so write code copies what it keeps.
+//! Searching and moving are the job of the read path (`super::cursor`,
+//! faithful ports of `mdb_cursor_set` and its relatives).
+//! [`RwTxn::read_op`] does three things:
+//!
+//! 1. It rebuilds a read `Cursor` from the state of a write cursor, and
+//!    resolves each page number for that.
+//! 2. It runs the operation.
+//! 3. It stores the resulting positions back. The page numbers are taken
+//!    from the page headers.
+//!
+//! Values that a read operation returns borrow the transaction, so write
+//! code copies what it keeps.
 //!
 //! The most common read operation is a step to the next or previous item
 //! on the same page: `MDB_NEXT`, `MDB_PREV` and their `_DUP` and `_NODUP`
@@ -80,14 +108,17 @@
 //!
 //! Every other case is left to the general path.
 //!
-//! The positioning of every `mdb_put` and `mdb_del` (`MDB_SET`, and
-//! `mdb_cursor_last` for `MDB_APPEND`, on the fresh cursor) runs on the
-//! write cursor's own stack instead ([`RwTxn::seek_key`],
-//! [`RwTxn::seek_last`]): the same steps as the read path, leaving the same
-//! state, without building and storing back a read cursor, and finding
-//! each level's page through its slot. Only on a node with duplicates is
-//! the sub-cursor set up as the read path does it, with a read operation
-//! on the sub-cursor alone.
+//! The positioning of every `mdb_put` and `mdb_del` runs on the stack of
+//! the write cursor itself too ([`RwTxn::seek_key`],
+//! [`RwTxn::seek_last`]). That positioning is `MDB_SET`, and
+//! `mdb_cursor_last` for `MDB_APPEND`, on the fresh cursor.
+//!
+//! It takes the same steps as the read path and leaves the same state.
+//! But it does not build a read cursor and store it back, and it finds
+//! the page of each level through its slot.
+//!
+//! Only on a node with duplicates is the sub-cursor set up as the read
+//! path does it, with a read operation on the sub-cursor alone.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -108,13 +139,14 @@ use crate::format::node::{F_DUPDATA, F_SUBDATA};
 use crate::format::page::P_DIRTY;
 use crate::format::{Db, Layout, PageRef};
 
-/// Page number recorded in `pg[0]` of a sub-cursor whose tree is a `P_SUBP`
-/// sub-page: the page lives in the main cursor's current leaf node.
+/// The page number recorded in `pg[0]` of a sub-cursor whose tree is a
+/// `P_SUBP` sub-page. The page lives in the current leaf node of the main
+/// cursor.
 pub(crate) const SUBPAGE: u64 = P_INVALID - 1;
 
-/// Where a cursor's `MDB_db` record lives (`mc_db`): the transaction's
-/// table, or the `mx_db` of a slot's sub-cursor. Copies of a cursor
-/// (`mdb_cursor_copy`) share the record, as in C.
+/// Where the `MDB_db` record of a cursor lives (`mc_db`). That is the
+/// table of the transaction, or the `mx_db` of the sub-cursor of a slot.
+/// Copies of a cursor (`mdb_cursor_copy`) share the record, as in C.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DbRef {
     /// `&txn->mt_dbs[dbi]`.
@@ -133,8 +165,8 @@ pub(crate) struct WCursor {
     pub(crate) db: DbRef,
     /// `mc_pg`, as page numbers (`SUBPAGE` for a sub-page root).
     pub(crate) pg: [u64; CURSOR_STACK],
-    /// Where each page of `pg` was last found in the dirty list: a hint,
-    /// checked before use (see the module documentation).
+    /// Where each page of `pg` was last found in the dirty list. This is a
+    /// hint that is checked before use, see the module documentation.
     pub(crate) pg_slot: [PageSlot; CURSOR_STACK],
     /// `mc_ki`.
     pub(crate) ki: [u16; CURSOR_STACK],
@@ -168,10 +200,12 @@ impl WCursor {
         }
     }
 
-    /// Makes this cursor what [`WCursor::new`] returns, in place (cursors
-    /// are large; building one and moving it into its arena slot was a
-    /// measurable part of every `mdb_put`). The slot hints are left as they
-    /// are: they are checked before use.
+    /// Makes this cursor what [`WCursor::new`] returns, in place. Cursors
+    /// are large, and building one and moving it into its arena slot was
+    /// a measurable part of every `mdb_put`.
+    ///
+    /// The slot hints are left as they are, because they are checked
+    /// before use.
     fn reset(&mut self, dbi: usize, db: DbRef, flags: u8) {
         self.dbi = dbi;
         self.db = db;
@@ -258,9 +292,12 @@ pub(crate) struct Slot {
     /// Bumped whenever the slot is freed, for [`CursorId`](crate::core::CursorId) validation.
     pub(crate) gen: u32,
     /// Nesting depth of the transaction that opened the cursor (0 = the
-    /// top-level transaction). A nested transaction keeps its ancestors'
-    /// cursors up to date (C's `mdb_cursor_shadow`), but only its own are
-    /// usable through it.
+    /// top-level transaction).
+    ///
+    /// A nested transaction keeps the cursors of its ancestors up to date
+    /// (C's `mdb_cursor_shadow`), and they are usable through it
+    /// (`RwTxn::cursor_slot`). It closes only its own
+    /// (`RwTxn::close_cursor`).
     pub(crate) owner: u32,
 }
 
@@ -285,17 +322,19 @@ impl CRef {
 }
 
 /// The cursors of a write transaction. A nested transaction takes over
-/// its parent's arena while it runs (`mdb_cursor_shadow`) and gives it back
-/// when it ends (`mdb_cursors_close`).
+/// the arena of its parent while it runs (`mdb_cursor_shadow`) and gives
+/// it back when it ends (`mdb_cursors_close`).
 ///
 /// Every arena has an identity ([`Arena::id`]) that no other arena of the
-/// process has had: a new arena gets a fresh one, and so does an arena
-/// emptied at the end of a top-level transaction ([`Arena::clear`]), which
-/// the environment then keeps for the next write transaction. A nested
-/// transaction works in its parent's arena, identity included. So the
-/// identity names one top-level transaction and its children, and a
-/// [`CursorId`](crate::core::CursorId) that carries it cannot reach a
-/// cursor of any other transaction, of this environment or another one.
+/// process has had. A new arena gets a fresh one. So does an arena that is
+/// emptied at the end of a top-level transaction ([`Arena::clear`]). The
+/// environment then keeps that arena for the next write transaction.
+///
+/// A nested transaction works in the arena of its parent, identity
+/// included. So the identity names one top-level transaction and its
+/// children. A [`CursorId`](crate::core::CursorId) that carries it cannot
+/// reach a cursor of any other transaction, of this environment or
+/// another one.
 #[derive(Debug)]
 pub(crate) struct Arena {
     slots: Vec<Slot>,
@@ -318,8 +357,8 @@ impl Default for Arena {
     }
 }
 
-/// A fresh [`Arena`] identity: a counter of the process (64 bits do not
-/// wrap; 0 is never handed out).
+/// Returns a fresh [`Arena`] identity from a counter of the process. Its
+/// 64 bits do not wrap. 0 is never handed out.
 fn next_arena_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -348,8 +387,9 @@ impl XState {
 
 impl Arena {
     /// `mdb_cursor_init`: a new slot holding an unpositioned cursor on
-    /// `dbi` and, for a `MDB_DUPSORT` database (`dup_cmp`, the duplicate
-    /// order), its sub-cursor. A free slot is reset in place.
+    /// `dbi`. For a `MDB_DUPSORT` database it also holds the sub-cursor,
+    /// and `dup_cmp` is the duplicate order. A free slot is reset in
+    /// place.
     pub(crate) fn open(&mut self, dbi: usize, dup_cmp: Option<Comparator>, tracked: bool) -> usize {
         let i = match self.free.pop() {
             Some(i) => {
@@ -435,8 +475,9 @@ impl Arena {
     }
 
     /// Puts slots saved by [`Arena::backup`] back (`*mc = *bk` in
-    /// `mdb_cursors_close` without merge). Their generation numbers have not
-    /// changed: a slot is only freed by the transaction that owns it.
+    /// `mdb_cursors_close` without merge). Their generation numbers have
+    /// not changed, because a slot is only freed by the transaction that
+    /// owns it.
     pub(crate) fn restore(&mut self, backup: Vec<(usize, Slot)>) {
         for (i, s) in backup {
             if let Some(dst) = self.slots.get_mut(i) {
@@ -445,8 +486,8 @@ impl Arena {
         }
     }
 
-    /// Frees every slot opened at nesting depth `depth` (the cursors of a
-    /// nested transaction that ends).
+    /// Frees every slot opened at nesting depth `depth`. Those are the
+    /// cursors of a nested transaction that ends.
     pub(crate) fn release_owned(&mut self, depth: u32) {
         for i in 0..self.slots.len() {
             if self.slots[i].owner == depth {
@@ -468,8 +509,8 @@ impl Arena {
     }
 
     /// Frees every slot (`mdb_cursors_close` at the end of a top-level
-    /// transaction) and gives the arena a fresh identity: the ids of the
-    /// transaction's cursors are void from here on, also in the next
+    /// transaction) and gives the arena a fresh identity. The ids of the
+    /// cursors of the transaction are void from here on, also in the next
     /// transaction that reuses the arena.
     pub(crate) fn clear(&mut self) {
         for i in 0..self.slots.len() {
@@ -494,7 +535,7 @@ impl Arena {
     }
 
     /// The cursor `c`. Panics on a dangling `CRef`, which would be a bug in
-    /// the write path (ids from users are validated before use).
+    /// the write path. Ids from users are validated before use.
     pub(crate) fn cur(&self, c: CRef) -> &WCursor {
         let s = &self.slots[c.slot];
         if c.sub {
@@ -516,14 +557,15 @@ impl Arena {
 
     /// The sub-cursor of slot `slot`, for its record (`mc_db` of a
     /// sub-cursor). Panics if there is none, which would be a bug in the
-    /// write path (only sub-cursors refer to it).
+    /// write path, because only sub-cursors refer to it.
     fn sub_record(&self, slot: usize) -> &XState {
         self.slots[slot].x.as_ref().expect("sub-cursor record")
     }
 
-    /// For a fixup loop over `mt_cursors[dbi]` on behalf of a cursor with
-    /// (`sub`) or without `C_SUB`: the cursor of tracked slot `i` to adjust
-    /// (`m3`), if slot `i` is tracked on `dbi`.
+    /// For a fixup loop over `mt_cursors[dbi]`: returns the cursor of
+    /// tracked slot `i` to adjust (`m3`), if slot `i` is tracked on `dbi`.
+    /// With `sub` the loop runs on behalf of a cursor with `C_SUB`, and
+    /// the result is the sub-cursor of the slot.
     pub(crate) fn peer(&self, i: usize, dbi: usize, sub: bool) -> Option<CRef> {
         let s = self.slot(i)?;
         if !s.tracked || s.main.dbi != dbi {
@@ -537,19 +579,21 @@ impl Arena {
     }
 }
 
-/// The identity of a cursor's page at one level, for C's `mc_pg[i] == mp`
-/// comparisons: a page number, or the sub-page in leaf `leaf` at node
-/// `idx`.
+/// The identity of the page of a cursor at one level, for C's
+/// `mc_pg[i] == mp` comparisons. It is a page number, or the sub-page in
+/// leaf `leaf` at node `idx`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageId {
     Pg(u64),
     Sub { leaf: u64, idx: u16 },
 }
 
-/// The sub-page a sub-cursor of `slot` walks: the data of the main
-/// cursor's current node, or `None` if that node holds no sub-page (a
-/// sub-cursor left over from an earlier key, as C allows; the read
-/// operations set the sub-cursor up again before they use it).
+/// Returns the sub-page that a sub-cursor of `slot` walks. That is the
+/// data of the current node of the main cursor.
+///
+/// Returns `None` if that node holds no sub-page. The sub-cursor is then
+/// left over from an earlier key, which C allows. The read operations set
+/// the sub-cursor up again before they use it.
 fn subpage_of<'t>(
     core: &'t TxnCore<'_>,
     arena: &Arena,
@@ -663,22 +707,32 @@ pub(crate) fn write_back(arena: &mut Arena, c: CRef, mc: &Cursor<'_>, mx: Option
 }
 
 /// `mdb_page_search` and `mdb_page_search_root` (mdb.c line 5630) on the
-/// stack of the unpositioned write cursor `w` itself (see
-/// [`RwTxn::seeks_in_place`]): put the root of the tree with record `db`
-/// (not `P_INVALID`) and key order `cmp` on the stack and descend to the
-/// leaf for `key`, or to the last leaf (`None`, `MDB_PS_LAST`). Returns the
-/// leaf.
+/// stack of the unpositioned write cursor `w` itself, see
+/// [`RwTxn::seeks_in_place`].
 ///
-/// These are the steps `Cursor::page_search` takes for an unpositioned
-/// cursor, in the same order, so the stack, the indices and the flags end
-/// up as [`RwTxn::read_op`] would store them back, also when a step fails
-/// (page numbers are taken from the page headers, as there). What is
-/// saved: building the read cursor and storing it back, and most page
-/// lookups. Each level's page is first looked for through the slot the
-/// cursor has for that level (from its last position: the cursor of
-/// `mdb_put` keeps them from put to put, and consecutive operations mostly
-/// pass the same root and branch pages), and the slot found is stored, so
-/// the `mdb_page_touch` that follows needs no search either.
+/// It puts the root of the tree on the stack and descends to the leaf for
+/// `key`. With `None` it descends to the last leaf (`MDB_PS_LAST`). `db`
+/// is the record of the tree, whose root must not be `P_INVALID`, and
+/// `cmp` is its key order. Returns the leaf.
+///
+/// # The same result as the read path
+///
+/// These are the steps that `Cursor::page_search` takes for an
+/// unpositioned cursor, in the same order. So the stack, the indices and
+/// the flags end up as [`RwTxn::read_op`] would store them back, also
+/// when a step fails. Page numbers are taken from the page headers, as
+/// there.
+///
+/// # What is saved
+///
+/// Building the read cursor and storing it back is saved, and so are most
+/// page lookups.
+///
+/// The page of each level is first looked for through the slot that the
+/// cursor has for that level, from its last position. The cursor of
+/// `mdb_put` keeps the slots from put to put, and consecutive operations
+/// mostly pass the same root and branch pages. The slot that is found is
+/// stored, so the `mdb_page_touch` that follows needs no search either.
 #[inline(always)]
 fn descend<'t>(
     core: &'t TxnCore<'_>,
@@ -737,11 +791,16 @@ fn descend<'t>(
     Ok(mp)
 }
 
-/// The key of item `ki` of leaf `mp` (`ksize`: its `P_LEAF2` key size),
-/// read as `read_position` and the end of `cursor_set` read it for a main
-/// cursor: the data is read too (following `F_BIGDATA`) for its checks.
-/// `None` for a node with duplicates, whose key the caller reads after
-/// setting up the sub-cursor ([`RwTxn::enter_dups`]), as those do.
+/// Returns the key of item `ki` of leaf `mp`. `ksize` is the `P_LEAF2` key
+/// size of the leaf.
+///
+/// The item is read as `read_position` and the end of `cursor_set` read
+/// it for a main cursor. So the data is read too, following `F_BIGDATA`,
+/// for its checks.
+///
+/// Returns `None` for a node with duplicates. The caller reads its key
+/// after it has set up the sub-cursor ([`RwTxn::enter_dups`]), as those
+/// functions do.
 fn read_item<'t>(
     core: &'t TxnCore<'_>,
     mp: PageRef<'t>,
@@ -1040,9 +1099,9 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// `mdb_cursor_init`: a new cursor slot on `dbi`, linked into the
-    /// tracked list if `tracked` (`mdb_cursor_open`, `mdb_put`). The DBI's
-    /// record must be fresh.
+    /// `mdb_cursor_init`: a new cursor slot on `dbi`. It is linked into
+    /// the tracked list if `tracked` is set, as for `mdb_cursor_open` and
+    /// `mdb_put`. The record of the DBI must be fresh.
     pub(crate) fn open_slot(&mut self, dbi: usize, tracked: bool) -> usize {
         let dup_cmp = self.core.dbs.borrow()[dbi].dup_order();
         self.w.cursors.open(dbi, dup_cmp, tracked)
@@ -1054,8 +1113,9 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `mdb_cursor_copy(mc, &mn)` with `mn.mc_xcursor = NULL`: a temporary
-    /// copy of `mc`, tracked if `tracked` (`WITH_CURSOR_TRACKING`). A copy of
-    /// a sub-cursor is reached through a dummy main cursor, as in C.
+    /// copy of `mc`. It is tracked if `tracked` is set
+    /// (`WITH_CURSOR_TRACKING`). A copy of a sub-cursor is reached through
+    /// a dummy main cursor, as in C.
     pub(crate) fn copy_cursor(&mut self, mc: CRef, tracked: bool) -> CRef {
         let copy = self.cur(mc).clone();
         if copy.is_sub() {
@@ -1095,10 +1155,11 @@ impl<'env> RwTxn<'env> {
         self.core.env.page_size()
     }
 
-    /// The environment's page layout (a `&'static`, so it can be held
-    /// across a mutable borrow of a page). Re-derived from the format so
-    /// that the page edits it is passed to fold its numbers into constants
-    /// (see `PageRef::l`).
+    /// The page layout of the environment. It is a `&'static`, so it can
+    /// be held across a mutable borrow of a page.
+    ///
+    /// It is derived again from the format. The page edits that it is
+    /// passed to then fold its numbers into constants, see `PageRef::l`.
     #[inline]
     pub(crate) fn layout(&self) -> &'static Layout {
         self.core.layout.format.layout()
@@ -1138,8 +1199,8 @@ impl<'env> RwTxn<'env> {
     }
 
     /// The bytes of the page of `c` at `level`, for writing. The page must
-    /// be dirty (touched); a sub-page is written inside its dirty leaf.
-    /// The slot of the page is stored back into the cursor.
+    /// be dirty, that is, touched. A sub-page is written inside its dirty
+    /// leaf. The slot of the page is stored back into the cursor.
     pub(crate) fn page_mut_of(&mut self, c: CRef, level: usize) -> Result<&mut [u8]> {
         let ps = self.psize();
         let l = self.layout();
@@ -1181,18 +1242,19 @@ impl<'env> RwTxn<'env> {
 
     // --- read operations on write cursors ----------------------------------------
 
-    /// Runs a read-path operation on cursor `c` (and, for a main cursor,
-    /// its sub-cursor), then stores the resulting positions back. The
-    /// state is stored back even if the operation fails, since C cursors
-    /// keep the position a failed search left them at (`mdb_cursor_put`
-    /// relies on that to find the insertion point).
+    /// Runs a read-path operation on cursor `c` and, for a main cursor, on
+    /// its sub-cursor. Then it stores the resulting positions back.
+    ///
+    /// The state is stored back even if the operation fails. C cursors
+    /// keep the position that a failed search left them at, and
+    /// `mdb_cursor_put` relies on that to find the insertion point.
     pub(crate) fn read_op<R>(
         &mut self,
         c: CRef,
         f: impl for<'t> FnOnce(&'t TxnCore<'env>, &mut Cursor<'t>, Option<&mut Cursor<'t>>) -> Result<R>,
     ) -> Result<R> {
         // `read_cursors`, with both cursors built in place on this stack
-        // frame (they are large; moving them is measurably slow).
+        // frame. They are large, and moving them is measurably slow.
         let core = &self.core;
         let arena = &self.w.cursors;
         let (db, cmp) = db_and_cmp(core, arena, c);
@@ -1214,12 +1276,14 @@ impl<'env> RwTxn<'env> {
 
     // --- positioning on a write cursor's own stack -------------------------------
 
-    /// Whether `mc` can be positioned on its own stack ([`RwTxn::seek_key`],
-    /// [`RwTxn::seek_last`]) instead of through [`RwTxn::read_op`]: an
-    /// unpositioned main cursor whose sub-cursor, if it has one, holds no
-    /// pages (as `mdb_cursor_init` leaves it). That is the cursor `mdb_put`
-    /// and `mdb_del` open for every call; everything else takes the read
-    /// path.
+    /// Whether `mc` can be positioned on its own stack
+    /// ([`RwTxn::seek_key`], [`RwTxn::seek_last`]) and need not go through
+    /// [`RwTxn::read_op`].
+    ///
+    /// That holds for an unpositioned main cursor whose sub-cursor, if it
+    /// has one, holds no pages, as `mdb_cursor_init` leaves it. That is
+    /// the cursor that `mdb_put` and `mdb_del` open for every call.
+    /// Everything else takes the read path.
     #[inline]
     pub(crate) fn seeks_in_place(&self, mc: CRef) -> bool {
         let s = &self.w.cursors.slots[mc.slot];
@@ -1230,30 +1294,38 @@ impl<'env> RwTxn<'env> {
     }
 
     /// The `reset_sub` that `cursor_set` and `cursor_last` begin with, for
-    /// a cursor that [`RwTxn::seeks_in_place`]: the sub-cursor is no longer
-    /// on an item. (The read path stores the rest of such a sub-cursor's
-    /// state back unchanged.)
+    /// a cursor that [`RwTxn::seeks_in_place`]. Afterwards the sub-cursor
+    /// is no longer on an item. The read path stores the rest of the state
+    /// of such a sub-cursor back unchanged.
     fn reset_sub_in_place(&mut self, mc: CRef) {
         if let Some(x) = self.w.cursors.slot_mut(mc.slot).and_then(|s| s.x.as_mut()) {
             x.c.flags &= !(C_INITIALIZED | C_EOF);
         }
     }
 
-    /// The duplicates branch of `cursor_set` and `cursor_last` for a main
-    /// cursor `mc` positioned in place on a node with duplicates: point the
-    /// sub-cursor at them ([`RwTxn::xcursor_init1`]) and put it on the first
-    /// (`last`: the last) of them with the read path's `cursor_first` /
-    /// `cursor_last` on the sub-cursor alone. Returns the node's key. The
-    /// sub-cursor and its record end up as through [`RwTxn::read_op`] on
-    /// the main cursor; `mx_dbflag` is also set, as C's `mdb_xcursor_init1`
-    /// sets it.
+    /// The duplicates branch of `cursor_set` and `cursor_last`, for a main
+    /// cursor `mc` that was positioned in place on a node with duplicates.
+    /// Returns the key of the node.
     ///
-    /// A sub-DB record without a root is `MDB_CORRUPTED`: C never writes
-    /// one (a key's node goes with its last duplicate). Through the read
-    /// path its `cursor_first` fails with `MDB_NOTFOUND`, which `mdb_put`
-    /// takes for a missing key and inserts the key a second time (C does
-    /// the same, `_mdb_cursor_put` after `mdb_cursor_set`); in place the
-    /// put fails and changes nothing.
+    /// It points the sub-cursor at the duplicates
+    /// ([`RwTxn::xcursor_init1`]). Then it puts the sub-cursor on the
+    /// first of them, or with `last` on the last. It uses the
+    /// `cursor_first` or `cursor_last` of the read path for that, on the
+    /// sub-cursor alone.
+    ///
+    /// The sub-cursor and its record end up as through [`RwTxn::read_op`]
+    /// on the main cursor. `mx_dbflag` is also set, as C's
+    /// `mdb_xcursor_init1` sets it.
+    ///
+    /// # A sub-DB record without a root
+    ///
+    /// Such a record is `MDB_CORRUPTED`. C never writes one, because the
+    /// node of a key goes with its last duplicate.
+    ///
+    /// Through the read path, the `cursor_first` on it fails with
+    /// `MDB_NOTFOUND`. `mdb_put` takes that for a missing key and inserts
+    /// the key a second time. C does the same, in `_mdb_cursor_put` after
+    /// `mdb_cursor_set`. In place, the put fails and changes nothing.
     fn enter_dups(&mut self, mc: CRef, last: bool) -> Result<&[u8]> {
         if self.w.cursors.slots[mc.slot].x.is_none() {
             // A node with duplicates in a tree without them.
@@ -1268,10 +1340,10 @@ impl<'env> RwTxn<'env> {
             return Err(corrupted());
         }
         if x.c.subp && !last {
-            // `cursor_first` on a sub-page: `xcursor_init1` left the
-            // sub-cursor initialised on its first item, so it does not move
-            // and only `read_position` reads the item, for its checks (a
-            // sub-cursor reads no data).
+            // `cursor_first` on a sub-page. `xcursor_init1` left the
+            // sub-cursor initialised on its first item, so it does not
+            // move. Only `read_position` reads the item, for its checks.
+            // A sub-cursor reads no data.
             let ksize = x.db.pad as usize;
             let sp = self.page_of(CRef::sub(mc.slot), 0)?;
             let item = if !sp.is_leaf() {
@@ -1300,11 +1372,15 @@ impl<'env> RwTxn<'env> {
 
     /// `mdb_cursor_set` with `MDB_SET` for a cursor that
     /// [`RwTxn::seeks_in_place`], in a tree with record `db` and key order
-    /// `cmp`: what `cursor_set(.., CursorOp::Set, true)` through
-    /// [`RwTxn::read_op`] does for such a cursor, step for step (see
-    /// [`descend`]), with the same errors and the same cursor state
-    /// afterwards, also when it fails. Returns `false` where that returns
-    /// `MDB_NOTFOUND` (the cursor then sits where `key` would go).
+    /// `cmp`.
+    ///
+    /// It does what `cursor_set(.., CursorOp::Set, true)` through
+    /// [`RwTxn::read_op`] does for such a cursor, step for step, see
+    /// [`descend`]. The errors are the same, and so is the cursor state
+    /// afterwards, also when it fails.
+    ///
+    /// Returns `false` where that returns `MDB_NOTFOUND`. The cursor then
+    /// sits where `key` would go.
     pub(crate) fn seek_key(
         &mut self,
         mc: CRef,
@@ -1337,11 +1413,15 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `mdb_cursor_last` as `mdb_cursor_put` uses it for `MDB_APPEND`, for
-    /// a cursor that [`RwTxn::seeks_in_place`], in a tree with record `db`:
-    /// what `cursor_last_for_append` through [`RwTxn::read_op`] does for
-    /// such a cursor (see [`RwTxn::seek_key`]). Returns `f` of the last key,
-    /// or of `None` for an empty leaf, where the cursor is left before its
-    /// first slot (`mc_ki` 0xffff) as there.
+    /// a cursor that [`RwTxn::seeks_in_place`], in a tree with record
+    /// `db`.
+    ///
+    /// It does what `cursor_last_for_append` through [`RwTxn::read_op`]
+    /// does for such a cursor, see [`RwTxn::seek_key`].
+    ///
+    /// Returns `f` of the last key, or of `None` for an empty leaf. For an
+    /// empty leaf, the cursor is left before the first slot of the leaf
+    /// (`mc_ki` 0xffff), as there.
     pub(crate) fn seek_last<R>(
         &mut self,
         mc: CRef,
@@ -1373,9 +1453,10 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// `mdb_page_search` with `MDB_PS_MODIFY`: descend to the leaf for
-    /// `key` (or the first/last leaf with `PS_FIRST`/`PS_LAST`) and touch
-    /// every page on the way, root first, as C does while descending.
+    /// `mdb_page_search` with `MDB_PS_MODIFY`: descends to the leaf for
+    /// `key`, or to the first or last leaf with `PS_FIRST` or `PS_LAST`.
+    /// It touches every page on the way, root first, as C does while
+    /// descending.
     pub(crate) fn page_search_modify(
         &mut self,
         mc: CRef,
@@ -1397,25 +1478,36 @@ impl<'env> RwTxn<'env> {
 
     // --- touching ------------------------------------------------------------------
 
-    /// `mdb_page_touch` (mdb.c line 2494): make the top page of `mc`
-    /// writable. A clean page is copied to a newly allocated page number,
-    /// the old number goes on the transaction's free list, the parent
-    /// branch node (or the DB root) is pointed at the copy, and every other
-    /// cursor on the old page moves to the copy.
+    /// `mdb_page_touch` (mdb.c line 2494): makes the top page of `mc`
+    /// writable.
     ///
-    /// Sub-pages live inside a dirty leaf and are always `P_DIRTY` in C, so
-    /// touching them is a no-op. A page this transaction (or an ancestor)
-    /// spilled is copied back under its own number (`mdb_page_unspill`); in
-    /// a nested transaction, a page dirty in an ancestor is copied into
-    /// this transaction's dirty list under its own number. Neither moves a
-    /// cursor: they hold page numbers, which do not change (C's fixups only
-    /// replace the page pointer there).
+    /// For a clean page:
     ///
-    /// The page's slot in the dirty list is stored in the cursor (and in
-    /// the cursors moved to a copy), so that later accesses through the
-    /// cursor need no search. A page already in this transaction's list,
-    /// the common case, is recognised through the slot the cursor already
-    /// has, without a search.
+    /// 1. The page is copied to a newly allocated page number.
+    /// 2. The old number goes on the free list of the transaction.
+    /// 3. The parent branch node, or the DB root, is pointed at the copy.
+    /// 4. Every other cursor on the old page moves to the copy.
+    ///
+    /// # Pages that keep their number
+    ///
+    /// * Sub-pages live inside a dirty leaf and are always `P_DIRTY` in C,
+    ///   so touching them is a no-op.
+    /// * A page that this transaction or an ancestor spilled is copied
+    ///   back under its own number (`mdb_page_unspill`).
+    /// * In a nested transaction, a page that is dirty in an ancestor is
+    ///   copied into the dirty list of this transaction under its own
+    ///   number.
+    ///
+    /// The last two move no cursor. Cursors hold page numbers, which do
+    /// not change. C's fixups only replace the page pointer there.
+    ///
+    /// # Slots
+    ///
+    /// The slot of the page in the dirty list is stored in the cursor, and
+    /// in the cursors moved to a copy. So later accesses through the
+    /// cursor need no search. A page that is already in the list of this
+    /// transaction is the common case. It is recognised through the slot
+    /// that the cursor already has, without a search.
     #[inline]
     pub(crate) fn page_touch(&mut self, mc: CRef) -> Result<()> {
         let top = self.cur(mc).top;
@@ -1425,11 +1517,16 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// The common case of `mdb_page_touch` for the page of `mc` at `level`:
-    /// `None` if there is nothing to do because it is a sub-page or already
-    /// dirty in this transaction's own list (found through the cursor's
-    /// slot, which is then stored; a page there is what `TxnCore::page`
-    /// returns for it). Otherwise whether the page is in that list, for
+    /// The common case of `mdb_page_touch` for the page of `mc` at
+    /// `level`.
+    ///
+    /// Returns `None` if there is nothing to do. That is the case for a
+    /// sub-page, and for a page that is already dirty in the list of this
+    /// transaction itself. Such a page is found through the slot of the
+    /// cursor, which is then stored. A page there is what `TxnCore::page`
+    /// returns for it.
+    ///
+    /// Otherwise it returns whether the page is in that list, for
     /// [`RwTxn::page_touch_slow`].
     #[inline]
     fn touch_needed(&mut self, mc: CRef, level: usize) -> Option<bool> {
@@ -1447,9 +1544,9 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// [`RwTxn::page_touch`] for a page that is not dirty in this
-    /// transaction's own list yet (`in_list`: whether it is in that list at
-    /// all, as [`RwTxn::touch_needed`] found).
+    /// [`RwTxn::page_touch`] for a page that is not dirty in the list of
+    /// this transaction itself yet. `in_list` says whether it is in that
+    /// list at all, as [`RwTxn::touch_needed`] found.
     #[inline(never)]
     fn page_touch_slow(&mut self, mc: CRef, in_list: bool) -> Result<()> {
         let (top, mp, snum, is_sub) = {
@@ -1484,8 +1581,8 @@ impl<'env> RwTxn<'env> {
                 }
             }
         }
-        // The new page starts as a copy of the clean one (`mdb_page_copy`,
-        // done by the allocation; see `page_alloc_copy`).
+        // The new page starts as a copy of the clean one. The allocation
+        // does this `mdb_page_copy`, see `page_alloc_copy`.
         let map = std::sync::Arc::clone(&self.core.map);
         let src = clean_page(&map, self.psize(), mp)?;
         let (np, np_slot) = match self.page_alloc_copy(src) {
@@ -1497,7 +1594,7 @@ impl<'env> RwTxn<'env> {
         };
         // A corrupt file can hand us the page we are copying: a free-DB
         // record naming a live page, or a root on the free list. C goes on
-        // and later reuses the live page; refuse instead.
+        // and later reuses the live page. We refuse.
         if np == mp {
             self.w.flags |= TXN_ERROR;
             return Err(corrupted());
@@ -1538,15 +1635,16 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// The nested branch of `mdb_page_touch`: copy the page (`ps` bytes, or
-    /// the whole overflow run) that an ancestor has dirty into this
-    /// transaction's dirty list under the same number. Returns its slot.
+    /// The nested branch of `mdb_page_touch`: copies the page that an
+    /// ancestor has dirty into the dirty list of this transaction, under
+    /// the same number. The copy has `ps` bytes, or the whole overflow
+    /// run. Returns its slot.
     pub(crate) fn copy_ancestor_page(&mut self, pgno: u64) -> Result<PageSlot> {
         let crate::core::txn::PageSource::Dirty(_, level) = self.core.locate(pgno) else {
             return Err(corrupted());
         };
-        // Level 2 is the parent's layer (level 1, our own list, cannot be:
-        // the callers checked).
+        // Level 2 is the layer of the parent. It cannot be level 1, our
+        // own list, because the callers checked.
         let core = &mut self.core;
         let src = level
             .checked_sub(2)
@@ -1557,8 +1655,9 @@ impl<'env> RwTxn<'env> {
         core.dirty.insert(pgno, buf).ok_or_else(corrupted)
     }
 
-    /// The tail of `mdb_page_touch` for the new dirty page `dst` (in
-    /// `slot`), which holds a copy of the clean page (`page_alloc_copy`):
+    /// The tail of `mdb_page_touch` for the new dirty page `dst` in
+    /// `slot`. The page holds a copy of the clean page
+    /// (`page_alloc_copy`). The tail is
     /// `np->mp_pgno = pgno; np->mp_flags |= P_DIRTY`.
     fn own_copied_page(&mut self, dst: u64, slot: PageSlot) -> Result<()> {
         let l = self.layout();
@@ -1569,10 +1668,12 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// `mdb_cursor_touch` (mdb.c line 6650): touch every page on the
-    /// cursor's stack, root first. For a named DB not yet written in this
-    /// transaction, first touch the path to its record in the main DB (so
-    /// the record can be updated at commit) and mark it `DB_DIRTY`.
+    /// `mdb_cursor_touch` (mdb.c line 6650): touches every page on the
+    /// stack of the cursor, root first.
+    ///
+    /// For a named DB that is not yet written in this transaction, it
+    /// first touches the path to its record in the main DB, so that the
+    /// record can be updated at commit. It marks the DB `DB_DIRTY`.
     pub(crate) fn cursor_touch(&mut self, mc: CRef) -> Result<()> {
         let dbi = self.cur(mc).dbi;
         if dbi >= CORE_DBS as usize && self.dbflag(mc) & (DB_DIRTY | DB_DUPDATA) == 0 {
@@ -1592,11 +1693,12 @@ impl<'env> RwTxn<'env> {
         self.cur_mut(mc).top = 0;
         if snum > 0 {
             // Most of the time every page on the stack is already dirty in
-            // this transaction's list and the cursor's slots say where:
-            // check that in one pass over the stack. From the first level
-            // where it does not hold, take the general path; the levels
-            // before it are exactly those for which `touch_needed` would
-            // have found nothing to do.
+            // the list of this transaction, and the slots of the cursor
+            // say where. Check that in one pass over the stack.
+            //
+            // From the first level where it does not hold, take the
+            // general path. The levels before it are exactly those for
+            // which `touch_needed` would have found nothing to do.
             let first = {
                 let l = self.layout();
                 let dirty = &self.core.dirty;
@@ -1614,7 +1716,7 @@ impl<'env> RwTxn<'env> {
             };
             let mut rc = Ok(());
             for level in first..snum {
-                // `page_touch` with `mc_top` at each level in turn; the
+                // `page_touch` with `mc_top` at each level in turn. The
                 // common case does not look at `mc_top`.
                 let Some(in_list) = self.touch_needed(mc, level) else {
                     continue;
@@ -1631,8 +1733,9 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// `mdb_xcursor_init1` (mdb.c line 7735) for the write path: point the
-    /// sub-cursor of main cursor `mc` at the duplicates in its current node.
+    /// `mdb_xcursor_init1` (mdb.c line 7735) for the write path: points
+    /// the sub-cursor of main cursor `mc` at the duplicates in its current
+    /// node.
     pub(crate) fn xcursor_init1(&mut self, mc: CRef) -> Result<()> {
         let parent_flags = u32::from(self.db_of(mc).flags);
         let (sub_db, subpage) = {
@@ -1692,10 +1795,12 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// Re-reads the duplicates' record of the node at main cursor `mc` into
-    /// its sub-cursor (`mx_db`), keeping the sub-cursor's position. C trusts
-    /// the cached copy, which goes stale when another cursor changes the
-    /// same key's duplicates (KNOWN_C_BUGS.md row 14).
+    /// Reads the record of the duplicates of the node at main cursor `mc`
+    /// again into its sub-cursor (`mx_db`). The position of the sub-cursor
+    /// is kept.
+    ///
+    /// C trusts the cached copy, which goes stale when another cursor
+    /// changes the duplicates of the same key (`KNOWN_C_BUGS.md` row 14).
     pub(crate) fn refresh_xdb(&mut self, mc: CRef) -> Result<()> {
         let parent_flags = u32::from(self.db_of(mc).flags);
         let db = {
@@ -1738,10 +1843,12 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// After the duplicates of `mc`'s current key changed: give every other
-    /// tracked cursor on the same key whose sub-cursor is set up the new
-    /// record (their positions are kept up to date by the fixups; C leaves
-    /// their `mx_db` stale, KNOWN_C_BUGS.md row 14).
+    /// Gives the new record to every other tracked cursor on the same key
+    /// whose sub-cursor is set up. It is called after the duplicates of
+    /// the current key of `mc` changed.
+    ///
+    /// The fixups keep the positions of those cursors up to date. C leaves
+    /// their `mx_db` stale (`KNOWN_C_BUGS.md` row 14).
     pub(crate) fn share_xdb(&mut self, mc: CRef) {
         let (dbi, top, pg, ki) = {
             let w = self.cur(mc);
@@ -1775,9 +1882,9 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// `mdb_xcursor_init2` (mdb.c line 7786): bring the sub-cursor of
-    /// `m2` up to date with `src`'s after `src` changed the duplicates both
-    /// cursors are on.
+    /// `mdb_xcursor_init2` (mdb.c line 7786): brings the sub-cursor of
+    /// `m2` up to date with that of `src`, after `src` changed the
+    /// duplicates that both cursors are on.
     pub(crate) fn xcursor_init2(&mut self, m2: usize, src: usize, new_dupdata: bool) {
         let Some(sx) = self.w.cursors.slot(src).and_then(|s| s.x.clone()) else {
             return;
@@ -1792,11 +1899,14 @@ impl<'env> RwTxn<'env> {
         if new_dupdata {
             x.c.snum = 1;
             x.c.top = 0;
-            // On the key's first item now. C ORs in C_INITIALIZED, so a
-            // C_DEL or C_EOF left from an earlier delete or move makes the
-            // next MDB_NEXT return the item again (KNOWN_C_BUGS.md row 29);
-            // only a main cursor that sits before the item (after a
-            // delete, C_DEL) must not skip it.
+            // The sub-cursor is on the first item of the key now.
+            //
+            // C ORs in C_INITIALIZED. A C_DEL or C_EOF left from an
+            // earlier delete or move then makes the next MDB_NEXT return
+            // the item again (KNOWN_C_BUGS.md row 29). Here the flags are
+            // set anew. Only the C_DEL of the main cursor is kept: a main
+            // cursor that sits before the item after a delete must not
+            // skip it.
             x.c.flags = C_SUB | C_INITIALIZED | (main_flags & C_DEL);
             x.c.ki[0] = 0;
             x.dbflag = DB_VALID | DB_USRVALID | DB_DUPDATA;
@@ -1819,8 +1929,8 @@ mod tests {
     use crate::flags::{DatabaseFlags, EnvironmentFlags, WriteFlags};
     use crate::format::layout::Format;
 
-    /// Keys of 400 bytes, so that a few thousand make a three-level tree
-    /// on any page size; ordered by `i`.
+    /// Keys of 400 bytes, ordered by `i`. A few thousand of them make a
+    /// three-level tree on any page size.
     fn key(i: u32) -> Vec<u8> {
         let mut k = vec![b'k'; 400];
         k[..4].copy_from_slice(&i.to_be_bytes());
@@ -1836,8 +1946,9 @@ mod tests {
         assert_eq!(a.pg[..a.snum], b.pg[..b.snum]);
     }
 
-    /// The main cursors of slots `a` and `b` and their sub-cursors (with
-    /// the duplicates' records and order) are in the same state.
+    /// Asserts that the main cursors of slots `a` and `b` and their
+    /// sub-cursors are in the same state. That includes the records and
+    /// the order of the duplicates.
     fn same_slots(txn: &RwTxn<'_>, a: usize, b: usize) {
         same_state(txn.cur(CRef::main(a)), txn.cur(CRef::main(b)));
         let x = |i: usize| txn.w.cursors.slot(i).unwrap().x.as_ref();
@@ -1853,11 +1964,12 @@ mod tests {
     }
 
     /// Positions two fresh cursors of `dbi`, one on its own stack and one
-    /// through the read path, for `MDB_SET` on `probe` and for
-    /// `mdb_cursor_last`, and checks that results and cursor states agree.
+    /// through the read path. It does so for `MDB_SET` on `probe` and for
+    /// `mdb_cursor_last`, and checks that the results and the cursor
+    /// states agree.
     fn check(txn: &mut RwTxn<'_>, dbi: usize, probe: &[u8]) {
-        // Resolve the DBI's record as `mdb_put` does on first use in a
-        // transaction (`open_slot` reads the entry as it is).
+        // Resolve the record of the DBI as `mdb_put` does on first use in
+        // a transaction. `open_slot` reads the entry as it is.
         txn.core.fresh_dbi(Dbi(dbi as u32), DB_USRVALID).unwrap();
         let (a, b) = (txn.open_slot(dbi, false), txn.open_slot(dbi, false));
         let (ca, cb) = (CRef::main(a), CRef::main(b));
@@ -1984,10 +2096,12 @@ mod tests {
         dup_positioning_matches(Format::V10);
     }
 
-    /// Puts the items of key `i` of the `MDB_DUPSORT` test tree: one item
-    /// for every third key, a sub-DB for one key in 300 (and so for the
-    /// first key with duplicates, key(4)), else a sub-page of two or three
-    /// items.
+    /// Puts the items of key `i` of the `MDB_DUPSORT` test tree:
+    ///
+    /// * one item for every third key,
+    /// * a sub-DB for one key in 300, and so for the first key with
+    ///   duplicates, key(4),
+    /// * otherwise a sub-page of two or three items.
     fn put_dups(txn: &mut RwTxn<'_>, db: Dbi, i: u32, tag: &[u8]) {
         let count = match i % 3 {
             0 => 1,
@@ -2060,7 +2174,7 @@ mod tests {
         check_db(&mut txn, db);
     }
 
-    /// A sub-page whose first item is damaged: positioning on its key in
+    /// A sub-page whose first item is damaged. Positioning on its key in
     /// place fails as through the read path, and leaves the same state.
     #[test]
     fn positioning_on_a_damaged_sub_page_matches_the_read_path() {
@@ -2082,7 +2196,8 @@ mod tests {
             .unwrap();
         txn.commit().unwrap();
         let l = env.layout();
-        // Each damages the sub-page of key(2) (its key's three items).
+        // Each damages the sub-page of key(2), which holds the three items
+        // of that key.
         let damages: [fn(&Layout, &mut [u8]); 3] = [
             // Not a leaf.
             |l, sp| page_ops::set_flags(l, sp, page_ops::flags(l, sp) & !P_LEAF),
@@ -2116,10 +2231,10 @@ mod tests {
         }
     }
 
-    /// A sub-DB record without a root: positioning on its key in place
+    /// A sub-DB record without a root. Positioning on its key in place
     /// fails with `MDB_CORRUPTED`, and `mdb_put` and `mdb_del` on the key
-    /// change nothing (through the read path the put would insert the key
-    /// a second time, as C does).
+    /// change nothing. Through the read path the put would insert the key
+    /// a second time, as C does.
     #[test]
     fn a_sub_db_record_without_a_root_is_corrupt() {
         use crate::format::layout::DB_ROOT;

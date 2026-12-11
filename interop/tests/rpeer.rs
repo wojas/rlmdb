@@ -1,7 +1,10 @@
-//! The Rust peer on its own terms: its outputs are byte-identical to the C
-//! peer's where the harness compares them (also for the writing commands
-//! and for non-UTF-8 database names), its checkers reject bad data, and it
-//! implements every command of the protocol.
+//! The Rust peer on its own terms:
+//!
+//! * Its outputs are byte-identical to those of the C peer where the
+//!   harness compares them, also for the writing commands and for
+//!   non-UTF-8 database names.
+//! * Its checkers reject bad data.
+//! * It implements every command of the protocol.
 
 mod common;
 
@@ -12,7 +15,7 @@ fn register() {
     interop::register_rpeer(option_env!("CARGO_BIN_EXE_rpeer"));
 }
 
-/// Run `args` on both peers; return both outputs.
+/// Runs `args` on both peers. Returns both outputs.
 fn both(args: &[&str]) -> interop::Result<(Output, Output)> {
     let c = Peer::C.cmd(args[0]).args(&args[1..]).output()?;
     let r = Peer::Rust.cmd(args[0]).args(&args[1..]).output()?;
@@ -81,10 +84,11 @@ fn gen_matches_c() -> interop::Result<()> {
     Ok(())
 }
 
-/// rpeer implements every command of the protocol (the C peer's list), and
-/// says so in `rpeer commands`, which is what `Peer::supports` asks. (A
-/// command that needs a part of `rlmdb` that does not exist yet would
-/// be listed with `implemented=0` and exit with status 4.)
+/// rpeer implements every command of the protocol, which is the list of
+/// the C peer. It says so in `rpeer commands`, which is what
+/// `Peer::supports` asks. A command that needs a part of `rlmdb` that does
+/// not exist yet would be listed with `implemented=0` and would exit with
+/// status 4.
 #[test]
 fn rpeer_implements_every_command() -> interop::Result<()> {
     register();
@@ -112,8 +116,9 @@ fn rpeer_implements_every_command() -> interop::Result<()> {
 }
 
 /// `fill`, `delete` and `create` print exactly what the C peer prints for
-/// the same operations on fresh environments (the same transactions, the
-/// same entries, and the same tree shapes: depth and page counts).
+/// the same operations on fresh environments. That means the same
+/// transactions, the same entries, and the same tree shapes: depth and
+/// page counts.
 #[test]
 fn write_outputs_equal_c() -> interop::Result<()> {
     register();
@@ -348,8 +353,8 @@ fn verify_rejects_wrong_data() -> interop::Result<()> {
     Ok(())
 }
 
-/// Any step back of `#commits` fails rpeer's reader loop (`rlmdb` readers
-/// cannot see C's reader meta race).
+/// Any step back of `#commits` fails the reader loop of rpeer. Readers of
+/// `rlmdb` cannot see the reader meta race of C.
 #[test]
 fn reader_loop_rejects_a_step_back() -> interop::Result<()> {
     register();

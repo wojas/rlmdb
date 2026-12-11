@@ -1,16 +1,23 @@
-//! Incremental backups of LMDB 1.0 environments through the Rust API
-//! (`Environment::incr_dump`, `incr_dump_to_path`, `incr_load`; C 1.0's
-//! `mdb_env_incr_dumpfd`, `mdb_env_incr_dump`, `mdb_env_incr_loadfd`): a
-//! chain of dumps turns an old copy, or an empty environment, into the
-//! source byte for byte at every page size; free pages that C's walk
-//! takes for pages, which are no records here, and every page of the
-//! snapshot in the dump (`KNOWN_C_BUGS.md` row 72); malformed input to the
-//! load (row 66);
-//! what the load needs (the environment to itself) and leaves (the loaded
-//! snapshot current, row 65).
+//! Incremental backups of LMDB 1.0 environments through the Rust API:
+//! `Environment::incr_dump`, `incr_dump_to_path` and `incr_load`. In C 1.0
+//! these are `mdb_env_incr_dumpfd`, `mdb_env_incr_dump` and
+//! `mdb_env_incr_loadfd`.
 //!
-//! That the bytes are C 1.0's, and that C 1.0 and rlmdb load each other's
-//! dumps, is checked across processes in `interop/tests/incr10.rs`.
+//! The tests cover:
+//!
+//! * A chain of dumps turns an old copy, or an empty environment, into
+//!   the source byte for byte, at every page size.
+//! * Free pages that the walk of C takes for pages are no records here,
+//!   and every page of the snapshot is in the dump (`KNOWN_C_BUGS.md`
+//!   row 72).
+//! * Malformed input to the load (row 66).
+//! * What the load needs, which is the environment to itself.
+//! * What the load leaves, which is the loaded snapshot as the current one
+//!   (row 65).
+//!
+//! That the bytes are those of C 1.0, and that C 1.0 and rlmdb load the
+//! dumps of each other, is checked across processes in
+//! `interop/tests/incr10.rs`.
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -46,12 +53,14 @@ fn data(path: &Path) -> Vec<u8> {
     std::fs::read(path.join("data.mdb")).unwrap()
 }
 
-/// Whether two data files hold the same pages: the same bytes as far as
-/// both go, and only zeros past the shorter one's end. On Windows a 1.0
-/// writer grows the file by whole OS pages as it takes pages from the end
-/// of the map (C 1.0's `VirtualAlloc(MEM_COMMIT)`), so with pages smaller
-/// than the OS's a source can end in zeros past its last page, which no
-/// dump holds: no page was ever written there.
+/// Whether two data files hold the same pages. They hold the same bytes
+/// as far as both go, and only zeros past the end of the shorter one.
+///
+/// On Windows a 1.0 writer grows the file by whole OS pages as it takes
+/// pages from the end of the map (`VirtualAlloc(MEM_COMMIT)` in C 1.0).
+/// So with pages smaller than those of the OS, a source can end in zeros
+/// past its last page. No dump holds those: no page was ever written
+/// there.
 fn same_pages(a: &[u8], b: &[u8]) -> bool {
     let n = a.len().min(b.len());
     a[..n] == b[..n] && a[n..].iter().chain(&b[n..]).all(|&x| x == 0)
@@ -93,8 +102,8 @@ fn records(dump: &[u8], ps: usize) -> Vec<(u64, u64, u64)> {
     out
 }
 
-/// The dump's data pages come in file order, none beginning inside a
-/// record before it: no stale header made a record overlap (row 72).
+/// The data pages of the dump come in file order, and none begins inside a
+/// record before it. So no stale header made a record overlap (row 72).
 fn assert_sane(dump: &[u8], ps: usize) {
     let mut next = 2;
     for (pgno, _, pages) in records(dump, ps).into_iter().filter(|r| r.0 >= 2) {
@@ -141,14 +150,17 @@ fn create_dbs(env: &Environment) -> Dbs {
 }
 
 /// `txns` small write transactions of puts, updates and deletes in three
-/// databases, with values that fit their pages and, now and then, a value
-/// on overflow pages under a new key. Nothing frees an overflow run: the
-/// big values are never overwritten or deleted, and transactions free few
-/// enough pages that the free list keeps its records on its leaves. The
-/// pages of a run freed after the copy change without a header of their
-/// own, so no dump holds them, and the restored file would differ from the
-/// source there (on pages its snapshot does not use); with C (row 72) the
-/// dump would also differ from rlmdb's.
+/// databases. The values fit their pages. Now and then a value goes on
+/// overflow pages under a new key.
+///
+/// Nothing frees an overflow run. The big values are never overwritten or
+/// deleted, and transactions free few enough pages that the free list
+/// keeps its records on its leaves.
+///
+/// The pages of a run freed after the copy change without a header of
+/// their own. So no dump holds them, and the restored file would differ
+/// from the source there, on pages that its snapshot does not use. With C
+/// the dump would also differ from that of rlmdb (row 72).
 fn work(env: &Environment, dbs: &Dbs, rng: &mut Rng, txns: usize) {
     let ps = env.page_size() as u64;
     for _ in 0..txns {
@@ -280,8 +292,8 @@ fn incr_dump_to_path_writes_a_new_file() {
     let out = dir.path().join("dump.1");
     env.incr_dump_to_path(&out, 1).unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), dump(&env, 1));
-    // The file must not exist; with NO_SUB_DIR or without, the path is
-    // the file.
+    // The file must not exist. With NO_SUB_DIR or without, the path is the
+    // file.
     let e = env.incr_dump_to_path(&out, 1).unwrap_err();
     let exists = if cfg!(windows) { 80 } else { libc::EEXIST };
     assert_eq!(code(&e), exists, "{e:?}");
@@ -308,10 +320,13 @@ fn lmdb_0_9_environments_are_not_supported() {
     assert!(data(dir.path()) == before);
 }
 
-/// An environment in `dir/src` whose first overflow run (a value of
-/// `byte`s in the named database "big", txn 1) is freed (txn 2) and partly
-/// reused by four small transactions, as `interop/tests/incr10.rs` builds
-/// it with C; and a plain copy of it after txn 1 in `dir/base`.
+/// Builds two environments, as `interop/tests/incr10.rs` builds them with
+/// C.
+///
+/// * `dir/src`: its first overflow run is freed in txn 2 and partly reused
+///   by four small transactions. The run is a value of `byte`s in the
+///   named database "big", written in txn 1.
+/// * `dir/base`: a plain copy of it after txn 1.
 fn freed_run(dir: &Path, byte: u8) -> (Environment, std::path::PathBuf) {
     let src = dir.join("src");
     std::fs::create_dir(&src).unwrap();
@@ -335,13 +350,16 @@ fn freed_run(dir: &Path, byte: u8) -> (Environment, std::path::PathBuf) {
     (env, base)
 }
 
-/// Row 72: after an overflow run is freed and its first pages reused, C's
-/// walk takes the rest of the old value for headers (records of page
-/// 0x6161616161616161 with 'a's; with 'e's, which set `P_OVERFLOW` in the
-/// bytes taken for the flags, a "run" past the file and `EFAULT`). Here
-/// those pages name no page of their own position: no record. The reused
-/// pages, which hold their own headers, are dumped, and the dump restores
-/// the source.
+/// Row 72: an overflow run is freed and its first pages are reused.
+///
+/// The walk of C takes the rest of the old value for headers. With 'a's
+/// that gives records of page 0x6161616161616161. With 'e's, which set
+/// `P_OVERFLOW` in the bytes taken for the flags, it gives a "run" past
+/// the file and `EFAULT`.
+///
+/// Here those pages name no page of their own position, so they are no
+/// records. The reused pages, which hold their own headers, are dumped,
+/// and the dump restores the source.
 #[test]
 fn stale_overflow_pages_are_not_records() {
     for byte in *b"ae" {
@@ -380,12 +398,16 @@ fn free_pages(env: &Environment) -> std::collections::BTreeSet<u64> {
     free
 }
 
-/// A source with free pages below a live overflow run written after its
-/// base copy: `(source, base, base txnid, the run's head, its pages, a free
-/// page below it, next page)`. Txn 1 fills a database, txn 2 drops it (its
-/// pages become free), two small commits make them reusable, the copy
-/// follows, then a value of 64 pages, which no free range holds, goes to
-/// the end of the file.
+/// A source with free pages below a live overflow run that was written
+/// after its base copy. Returns `(source, base, base txnid, the head of
+/// the run, its pages, a free page below it, next page)`.
+///
+/// 1. Txn 1 fills a database.
+/// 2. Txn 2 drops it, so its pages become free.
+/// 3. Two small commits make them reusable.
+/// 4. The copy follows.
+/// 5. A value of 64 pages, which no free range holds, goes to the end of
+///    the file.
 struct LiveRun {
     src: std::path::PathBuf,
     base: std::path::PathBuf,
@@ -491,22 +513,27 @@ fn same_but(a: &[u8], b: &[u8], except: u64) -> bool {
     same_pages(&a, &b)
 }
 
-/// Free pages that hold headers C's walk follows (crafted here as they
-/// arise from freed and reused runs): every page of the snapshot written
-/// since the copy is still dumped, and the dump restores the source.
+/// Free pages that hold headers which the walk of C follows. They are
+/// crafted here as they arise from freed and reused runs. Every page of
+/// the snapshot written since the copy is still dumped, and the dump
+/// restores the source.
 ///
-/// * A stale overflow header in the range whose run covers the head of a
-///   live run that goes on past it: both runs are dumped (the live one
-///   overlapping), not just the bytes up to the stale run's end.
-/// * A stale overflow header older than the copy over the live run: not a
-///   record, and the walk goes on page by page (C steps over the live run
-///   and leaves it out).
-/// * A stale header whose run ends past the snapshot, one of 0 pages (C:
-///   `EFAULT`, an endless loop), and a page from a transaction after the
-///   snapshot (a free page a writer rewrote): no record.
+/// * A stale overflow header in the range, whose run covers the head of a
+///   live run that goes on past it. Both runs are dumped, the live one
+///   overlapping, not just the bytes up to the end of the stale run.
+/// * A stale overflow header older than the copy, over the live run. It
+///   is not a record, and the walk goes on page by page. C steps over the
+///   live run and leaves it out.
+/// * Three pages that are no record:
 ///
-/// Where the crafted page itself is no record, the restored file lacks it
-/// (it is free in the snapshot).
+///   * a stale header whose run ends past the snapshot, where C fails
+///     with `EFAULT`,
+///   * a stale header with a run of 0 pages, where C loops without end,
+///   * a page from a transaction after the snapshot, which is a free page
+///     that a writer rewrote.
+///
+/// Where the crafted page itself is no record, the restored file lacks
+/// it. It is free in the snapshot.
 #[test]
 fn every_page_of_the_snapshot_is_dumped() {
     let dir = tmp();
@@ -599,8 +626,8 @@ impl Read for Failing {
     }
 }
 
-/// Row 66: the load reports input C mishandles, never panics, and leaves
-/// the file alone when it fails before the first page.
+/// Row 66: the load reports input that C mishandles and never panics. It
+/// leaves the file alone when it fails before the first page.
 #[test]
 fn the_load_refuses_malformed_input() {
     let ps = 1024;
@@ -654,8 +681,8 @@ fn load_shared(env: &Environment, dump: &[u8]) -> Result<(), Error> {
     env.incr_load_shared(dump)
 }
 
-/// The load needs the environment to itself: transactions of this process
-/// make it fail with `EBUSY`; a reset one may stay and sees the loaded
+/// The load needs the environment to itself. Transactions of this process
+/// make it fail with `EBUSY`. A reset one may stay. It sees the loaded
 /// snapshot when it renews, as does every later transaction.
 #[test]
 fn the_load_needs_the_environment_to_itself() {
@@ -709,9 +736,9 @@ fn the_load_needs_the_environment_to_itself() {
     assert_eq!(last_txnid(&env), t1 + 1);
 }
 
-/// Without a lock file, every handle of the file in this process counts:
-/// a read transaction of another handle, even a reset one, makes the load
-/// fail; once there is none, the other handle sees the loaded snapshot.
+/// Without a lock file, every handle of the file in this process counts.
+/// A read transaction of another handle, even a reset one, makes the load
+/// fail. Once there is none, the other handle sees the loaded snapshot.
 #[test]
 fn without_a_lock_file_other_handles_count() {
     let dir = tmp();
@@ -748,10 +775,10 @@ fn without_a_lock_file_other_handles_count() {
     assert!(same_pages(&data(&base), &data(&src_path)));
 }
 
-/// A dump whose meta pages raise the map size: the load writes the pages
-/// past the loading handle's map, whose next transaction then fails with
-/// `MDB_MAP_RESIZED` until the map size is adopted, as for a commit of
-/// another process.
+/// A dump whose meta pages raise the map size. The load writes the pages
+/// past the map of the loading handle. The next transaction of that
+/// handle then fails with `MDB_MAP_RESIZED` until the map size is adopted,
+/// as for a commit of another process.
 #[test]
 fn the_load_may_grow_the_file_past_the_map() {
     let dir = tmp();
@@ -792,8 +819,9 @@ fn the_load_may_grow_the_file_past_the_map() {
 }
 
 /// A dump taken while another thread commits shows the snapshot of its
-/// start: loaded into the base copy, it gives an environment that reads
-/// whole, holding a prefix of the writer's records that matches its txnid.
+/// start. Loaded into the base copy, it gives an environment that reads
+/// whole. It holds a prefix of the records of the writer that matches its
+/// txnid.
 #[test]
 fn a_dump_while_writing_is_a_snapshot() {
     let dir = tmp();
@@ -831,8 +859,8 @@ fn a_dump_while_writing_is_a_snapshot() {
         for _ in 0..5 {
             dumps.push(dump(src, t0));
         }
-        // The writer may already have stopped on its own (after its last
-        // key, on a fast machine), dropping the receiver; that is fine.
+        // The writer may already have stopped on its own, after its last
+        // key, on a fast machine. That drops the receiver, which is fine.
         let _ = stop_tx.send(());
         writer.join().unwrap();
         dumps
@@ -856,9 +884,10 @@ fn a_dump_while_writing_is_a_snapshot() {
     }
 }
 
-/// `lmdb.h` asks for `MDB_WRITEMAP`; neither C's load nor this one needs
-/// it, and with it the load writes the same file (pages go through the
-/// file either way). OpenBSD refuses a write open with the flag.
+/// `lmdb.h` asks for `MDB_WRITEMAP`. Neither the load of C nor this one
+/// needs it. With it the load writes the same file, because pages go
+/// through the file either way. OpenBSD refuses a write open with the
+/// flag.
 #[cfg(not(target_os = "openbsd"))]
 #[test]
 fn the_load_writes_the_same_with_write_map() {
@@ -896,9 +925,9 @@ fn the_load_writes_the_same_with_write_map() {
     }
 }
 
-/// A read-only environment: an empty input loads, and the first page
-/// fails with the error of the write, as in C (`EBADF` on Unix, whose
-/// descriptor is read-only); nothing changes.
+/// A read-only environment: an empty input loads, and the first page fails
+/// with the error of the write, as in C. On Unix that is `EBADF`, because
+/// the descriptor is read-only. Nothing changes.
 #[test]
 fn a_read_only_environment_fails_at_the_first_write() {
     let dir = tmp();
@@ -920,8 +949,8 @@ fn a_read_only_environment_fails_at_the_first_write() {
     assert!(data(dir.path()) == before);
 }
 
-/// What the databases of [`work`] (and the main DB's records of the named
-/// ones) hold in the newest snapshot of `env`.
+/// What the databases of [`work`] hold in the newest snapshot of `env`,
+/// with the records of the named ones in the main DB.
 fn contents(env: &Environment) -> Vec<(u8, Vec<u8>, Vec<u8>)> {
     let txn = env.begin_ro_txn().unwrap();
     let mut out = Vec::new();
@@ -935,16 +964,16 @@ fn contents(env: &Environment) -> Vec<(u8, Vec<u8>, Vec<u8>)> {
     out
 }
 
-/// A source after 30 write transactions, its copy and contents then, and
-/// after `commits` more (some may change nothing, and commit no txnid) the
-/// dump since the copy.
+/// A source after 30 write transactions, with its copy and contents then,
+/// and the dump since the copy after `commits` more. Some of those may
+/// change nothing and commit no txnid.
 struct Increment {
     src: std::path::PathBuf,
     base: std::path::PathBuf,
     base_txnid: u64,
     base_contents: Vec<(u8, Vec<u8>, Vec<u8>)>,
     dump: Vec<u8>,
-    /// The source's newest txnid, the dump's snapshot.
+    /// The newest txnid of the source, which is the snapshot of the dump.
     txnid: u64,
 }
 
@@ -986,12 +1015,15 @@ fn load_copy(
     (path, rc)
 }
 
-/// Row 65: the meta pages are written last, after a sync, so a load that
-/// stops inside a page leaves the base copy's meta pages, and with an
-/// increment of two commits (which cannot reuse a page the base tree
-/// names) the base snapshot whole. A stream cut at a record boundary
-/// cannot be told from a whole one (C's format has neither a count nor a
-/// checksum): the load commits the new snapshot without the dropped page.
+/// Row 65: the meta pages are written last, after a sync.
+///
+/// * A load that stops inside a page leaves the meta pages of the base
+///   copy. With an increment of two commits, which cannot reuse a page
+///   that the base tree names, it leaves the base snapshot whole.
+/// * A stream cut at a record boundary cannot be told from a whole one,
+///   because the format of C has neither a count nor a checksum. The load
+///   commits the new snapshot without the dropped page.
+///
 /// Loading the whole dump again completes either.
 #[test]
 fn an_interrupted_load_keeps_the_base_snapshot() {
@@ -1016,7 +1048,7 @@ fn an_interrupted_load_keeps_the_base_snapshot() {
     drop(env);
     assert!(same_pages(&data(&path), &source));
 
-    // The last record dropped: a "whole" stream, the new snapshot, the
+    // The last record dropped: a "whole" stream, the new snapshot, and the
     // dropped page as the base copy had it.
     let boundary = inc.dump.len() - last.2 as usize * 4096;
     let (path, rc) = load_copy(&inc, dir.path(), "dropped", &inc.dump[..boundary]);
@@ -1029,11 +1061,11 @@ fn an_interrupted_load_keeps_the_base_snapshot() {
     assert!(same_pages(&data(&path), &source));
 }
 
-/// With more commits since the base, the increment may hold pages the base
-/// tree still names (LMDB reuses a page from the third commit after it
-/// was freed on): a load cut inside a page leaves the base meta pages, but
-/// not necessarily the base tree. Loading the whole dump again makes the
-/// file the source's.
+/// With more commits since the base, the increment may hold pages that the
+/// base tree still names. LMDB reuses a page from the third commit after
+/// it was freed on. So a load cut inside a page leaves the base meta
+/// pages, but not necessarily the base tree. Loading the whole dump again
+/// makes the file that of the source.
 #[test]
 fn a_longer_interrupted_increment_needs_the_dump_again() {
     let dir = tmp();
@@ -1047,10 +1079,10 @@ fn a_longer_interrupted_increment_needs_the_dump_again() {
     assert!(same_pages(&data(&path), &data(&inc.src)));
 }
 
-/// Two dumps back to back in one stream: each dump's meta pages are
-/// written once its data pages are (a meta page after data pages begins
-/// the next dump), so a stream cut inside the second leaves the first
-/// loaded; the whole stream gives what the two loads in turn give.
+/// Two dumps back to back in one stream. The meta pages of each dump are
+/// written once its data pages are: a meta page after data pages begins
+/// the next dump. So a stream cut inside the second leaves the first
+/// loaded. The whole stream gives what the two loads in turn give.
 #[test]
 fn dumps_back_to_back_commit_one_by_one() {
     let dir = tmp();
@@ -1090,11 +1122,13 @@ fn dumps_back_to_back_commit_one_by_one() {
     assert!(same_pages(&data(&whole), &data(&src)));
 }
 
-/// `PREV_SNAPSHOT`: the dump is one of the previous snapshot (no meta
-/// page or page of the latest commit), which restores it; a load into an
-/// environment opened with the flag ends it as a commit does once it has
-/// written meta pages (an empty or cut stream leaves it), with a lock file
-/// and without.
+/// `PREV_SNAPSHOT`, with a lock file and without.
+///
+/// * The dump is one of the previous snapshot, without a meta page or page
+///   of the latest commit. It restores that snapshot.
+/// * A load into an environment opened with the flag ends the flag as a
+///   commit does, once it has written meta pages. An empty or cut stream
+///   leaves the flag.
 #[test]
 fn prev_snapshot_dumps_and_loads() {
     for no_lock in [false, true] {
@@ -1145,8 +1179,8 @@ fn prev_snapshot_dumps_and_loads() {
         assert!(contents(&env) == at_prev, "no_lock {no_lock}");
         drop(env);
 
-        // A load with the flag: kept while no meta page is written, ended
-        // after.
+        // A load with the flag: the flag is kept while no meta page is
+        // written, and ended after.
         let target = dir.path().join("flag");
         std::fs::create_dir(&target).unwrap();
         std::fs::copy(base.join("data.mdb"), target.join("data.mdb")).unwrap();

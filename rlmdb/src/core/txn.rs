@@ -1,51 +1,72 @@
 //! Read transactions: pinning a snapshot in the reader table.
 //!
-//! Beginning a read transaction (`mdb_txn_begin(MDB_RDONLY)` →
-//! `mdb_txn_renew0`, mdb.c line 2758):
+//! # Beginning a read transaction
+//!
+//! This is `mdb_txn_begin(MDB_RDONLY)` → `mdb_txn_renew0` (mdb.c line
+//! 2758):
 //!
 //! 1. Claim a reader slot (`LockRegion::acquire_slot`). Like C with
-//!    `MDB_NOTLS`, every transaction owns its slot; [`RoTxn::reset`] keeps it
-//!    for a later [`InactiveTxn::renew`].
-//! 2. Publish the last committed txnid (`mti_txnid`) in the slot, re-reading
-//!    until stable. From then on writers will not reuse pages this snapshot
-//!    needs.
-//! 3. Read the meta page of that txnid (`txnid & 1`) and take the free/main
-//!    DB records and `last_pgno` from it. C's read-only handles take the
-//!    newest meta page instead while `mti_txnid` is 0; we do not
-//!    (`KNOWN_C_BUGS.md` row 45).
+//!    `MDB_NOTLS`, every transaction owns its slot. [`RoTxn::reset`] keeps
+//!    it for a later [`InactiveTxn::renew`].
+//! 2. Publish the last committed txnid (`mti_txnid`) in the slot, and read
+//!    it again until it is stable. From then on writers will not reuse
+//!    pages that this snapshot needs.
+//! 3. Read the meta page of that txnid (`txnid & 1`) and take the free DB
+//!    record, the main DB record and `last_pgno` from it. C's read-only
+//!    handles take the newest meta page instead while `mti_txnid` is 0.
+//!    This crate does not (`KNOWN_C_BUGS.md` row 45).
 //!
-//! Step 3 races with writers: a writer committing txn `N+2` rewrites the
-//! meta page our txn `N` uses. C accepts that (very unlikely) torn read.
-//! We additionally re-check `mti_txnid` after copying the meta: if it is
-//! still `N`, no writer can have started rewriting that page, so the copy is
-//! consistent; otherwise we retry with the newer snapshot. The same holds
-//! for a copy that fails validation: only if `mti_txnid` moved can a commit
-//! have torn it, and then we retry too (a bounded number of times); if it
-//! did not move, the page is bad and begin fails.
+//! # The race with writers
 //!
-//! If the snapshot's pages extend past our map (another process grew the
-//! database beyond our `map_size`), begin fails with `MDB_MAP_RESIZED`.
+//! Step 3 races with writers: a writer that commits txn `N+2` rewrites the
+//! meta page that our txn `N` uses. C accepts that torn read, which is
+//! very unlikely.
+//!
+//! Here `mti_txnid` is checked again after the meta is copied. If it is
+//! still `N`, no writer can have started to rewrite that page, so the
+//! copy is consistent. Otherwise the transaction tries again with the
+//! newer snapshot.
+//!
+//! The same holds for a copy that fails validation. A commit can have
+//! torn it only if `mti_txnid` moved, and then the transaction tries
+//! again too, a bounded number of times. If `mti_txnid` did not move, the
+//! page is bad and the begin fails.
+//!
+//! # A snapshot past the map
+//!
+//! If the pages of the snapshot extend past our map, the begin fails with
+//! `MDB_MAP_RESIZED`. That happens when another process grew the database
+//! beyond our `map_size`.
+//!
+//! # `MDB_PREVSNAPSHOT`
 //!
 //! With `MDB_PREVSNAPSHOT` the snapshot is the previous one, the older of
-//! the two meta pages. Where the environment holds the lock file
-//! exclusively (it opened it with the flag, as a writer must and a
-//! read-only handle that is alone does), it published that snapshot's
-//! txnid in `mti_txnid` at the open, so the steps above find it. A
-//! read-only handle that shares the environment with other processes does
-//! not touch `mti_txnid`, which they use (`KNOWN_C_BUGS.md` row 68): it
-//! copies the older meta page holding the writer lock, since the next
-//! commit rewrites that page, and pins its txnid
-//! (`RoTxn::take_previous`).
+//! the two meta pages. There are two cases:
 //!
-//! Without a lock file there is no `mti_txnid` and C does not track readers
-//! (`mdb_txn_renew0` just takes the newest meta page, and may copy a page a
-//! writer of the process is rewriting). Here the transaction takes an entry
-//! of the environment's in-memory reader table (`reader::LocalReaders`)
-//! instead of a slot, and steps 2 and 3 use the last committed txnid that
-//! the file's `NO_LOCK` handles in the process share
-//! (`registry::LocalShared`), which their writers set as they would set
-//! `mti_txnid`; see `RoTxn::take_snapshot`. Writers of the process then
-//! keep its pages as they would for a lock-file slot.
+//! * **The environment holds the lock file exclusively.** That is so for
+//!   an environment opened with the flag for writing, which must be the
+//!   only user, and for a read-only handle that happens to be alone. At
+//!   the open it published the txnid of that snapshot in `mti_txnid`, so
+//!   the steps above find it.
+//! * **A read-only handle shares the environment with other processes.**
+//!   It does not touch `mti_txnid`, which the others use
+//!   (`KNOWN_C_BUGS.md` row 68). It copies the older meta page while it
+//!   holds the writer lock, because the next commit rewrites that page.
+//!   Then it pins the txnid of the page (`RoTxn::take_previous`).
+//!
+//! # Without a lock file
+//!
+//! Without a lock file there is no `mti_txnid`, and C does not track
+//! readers. C's `mdb_txn_renew0` just takes the newest meta page, and may
+//! copy a page that a writer of the process is rewriting.
+//!
+//! Here the transaction takes an entry of the in-memory reader table of
+//! the environment (`reader::LocalReaders`) instead of a slot. Steps 2
+//! and 3 use the last committed txnid that the `NO_LOCK` handles of the
+//! file in this process share (`registry::LocalShared`). Their writers
+//! set it as they would set `mti_txnid`. See `RoTxn::take_snapshot`.
+//! Writers of the process then keep the pages of the snapshot, as they
+//! would for a slot in the lock file.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -66,10 +87,12 @@ use crate::format::{Layout, PageRef};
 use crate::os::DataMap;
 
 /// Capacity of the page stacks of the temporary cursors of
-/// [`Transaction::get`] (`mdb_get`); see [`TxnCore::get`]. Only trees of
-/// very long keys on small pages get deeper: with 16-byte keys a tree of
-/// 4 KiB pages has 4 levels at a million entries, with 511-byte keys
-/// (7 per branch page) it passes 8 levels at a few hundred thousand.
+/// [`Transaction::get`] (`mdb_get`). See [`TxnCore::get`].
+///
+/// Only trees of very long keys on small pages get deeper. With 16-byte
+/// keys, a tree of 4 KiB pages has 4 levels at a million entries. With
+/// 511-byte keys, 7 per branch page, it passes 8 levels at a few hundred
+/// thousand entries.
 const GET_STACK: usize = 8;
 
 /// Operations shared by read and write transactions.
@@ -77,41 +100,45 @@ pub trait Transaction {
     /// The environment this transaction belongs to (`mdb_txn_env`).
     fn env(&self) -> &Environment;
 
-    /// The transaction id (`mdb_txn_id`): for a read transaction, the id of
-    /// the snapshot it reads.
+    /// The transaction id (`mdb_txn_id`). For a read transaction this is
+    /// the id of the snapshot it reads.
     fn id(&self) -> u64;
 
     /// `mdb_dbi_open` without `MDB_CREATE`: the handle of an existing
-    /// database (`None` = the main DB). `MdbError::NotFound` if it does not
-    /// exist in this transaction's snapshot.
+    /// database. `None` names the main DB. Returns `MdbError::NotFound` if
+    /// the database does not exist in the snapshot of this transaction.
     fn open_db(&self, name: Option<&str>) -> Result<Dbi> {
         self.open_db_bytes(name.map(str::as_bytes))
     }
 
-    /// [`Transaction::open_db`] for a name given as bytes: C database
-    /// names are arbitrary bytes without NUL (`EINVAL` for a name with a
-    /// NUL byte), not necessarily UTF-8.
+    /// [`Transaction::open_db`] for a name given as bytes. C database
+    /// names are arbitrary bytes without NUL, not necessarily UTF-8. A
+    /// name with a NUL byte gives `EINVAL`.
     fn open_db_bytes(&self, name: Option<&[u8]>) -> Result<Dbi>;
 
-    /// `mdb_set_compare(txn, db, cmp)`: order the keys of `db` with `cmp`
-    /// (`None` = the default order again). As in C the setting belongs to
-    /// the environment's handle; unlike [`Environment::set_compare`] it
-    /// also takes effect in this transaction at once, also for its cursors
-    /// opened before. Use it before anything is read or written with the
-    /// handle, and use the same order in every process (`lmdb.h`).
-    /// `EINVAL` for the free DB or an invalid handle.
+    /// `mdb_set_compare(txn, db, cmp)`: order the keys of `db` with `cmp`.
+    /// `None` restores the default order.
+    ///
+    /// As in C, the setting belongs to the environment's handle. Unlike
+    /// [`Environment::set_compare`] it also takes effect in this
+    /// transaction at once, also for cursors that were opened before.
+    ///
+    /// Use it before anything is read or written with the handle, and use
+    /// the same order in every process (`lmdb.h`). Returns `EINVAL` for
+    /// the free DB or an invalid handle.
     fn set_compare(&self, db: Dbi, cmp: Option<CmpFn>) -> Result<()>;
 
-    /// `mdb_set_dupsort(txn, db, cmp)`: as [`Transaction::set_compare`] for
-    /// the order of duplicate data items (`DUP_SORT` databases). As in C, a
-    /// cursor opened earlier uses it for a key's single data item but
-    /// keeps the order it started with for a key's duplicates (C copies
-    /// that order into the cursor when it opens it).
+    /// `mdb_set_dupsort(txn, db, cmp)`: as [`Transaction::set_compare`],
+    /// for the order of duplicate data items (`DUP_SORT` databases).
+    ///
+    /// As in C, a cursor opened earlier uses the new order for a key's
+    /// single data item, but keeps the order it started with for a key's
+    /// duplicates. C copies that order into the cursor when it opens it.
     fn set_dupsort(&self, db: Dbi, cmp: Option<CmpFn>) -> Result<()>;
 
     /// The comparators this transaction uses for `db`: the key order and,
-    /// for `DUP_SORT` databases, the duplicate order (what `mdb_cmp` and
-    /// `mdb_dcmp` call).
+    /// for `DUP_SORT` databases, the duplicate order. These are what
+    /// `mdb_cmp` and `mdb_dcmp` call.
     fn comparators(&self, db: Dbi) -> Result<(Comparator, Option<Comparator>)>;
 
     /// `mdb_get`: the value stored under `key`, or `None`. For `DUP_SORT`
@@ -128,14 +155,14 @@ pub trait Transaction {
     fn stat(&self, db: Dbi) -> Result<Stat>;
 }
 
-/// The state every transaction has: its snapshot and its view of the DBI
-/// table (`MDB_txn` minus the write-only parts).
+/// The state that every transaction has: its snapshot and its view of the
+/// DBI table. It is `MDB_txn` without the write-only parts.
 ///
 /// All page access goes through `TxnCore::page` and
 /// `TxnCore::overflow_data`. A write transaction keeps its dirty pages in
-/// `dirty`, which both consult first (`mdb_page_get`), so cursors work
-/// unchanged on read and write transactions. A read transaction has no
-/// written pages, so both go straight to the map.
+/// `dirty`, and both functions look there first (`mdb_page_get`). So
+/// cursors work unchanged on read and write transactions. A read
+/// transaction has no written pages, so both go straight to the map.
 pub(crate) struct TxnCore<'env> {
     pub(crate) env: &'env Environment,
     /// `true` for a read transaction (`MDB_RDONLY`): `dirty`, `spilled`
@@ -152,8 +179,8 @@ pub(crate) struct TxnCore<'env> {
     pub(crate) map: Arc<DataMap>,
     /// `mt_txnid`.
     pub(crate) txnid: u64,
-    /// `mt_next_pgno`: first page not in this snapshot (write transactions:
-    /// first page never allocated).
+    /// `mt_next_pgno`: the first page that is not in this snapshot. In a
+    /// write transaction it is the first page that was never allocated.
     pub(crate) next_pgno: u64,
     /// `mt_dbs` + `mt_dbflags` (+ seqs and comparators), one per DBI slot.
     pub(crate) dbs: RefCell<Vec<TxnDb>>,
@@ -164,18 +191,19 @@ pub(crate) struct TxnCore<'env> {
     /// before commit to make room in the dirty list (`mdb_page_spill`).
     pub(crate) spilled: SpillSet,
     /// For a nested transaction: the dirty and spilled pages of its parent,
-    /// grandparent, … (nearest first), consulted after its own.
+    /// grandparent, …, nearest first. They are consulted after its own.
     pub(crate) parents: Vec<Layer>,
-    /// Pages a write transaction (with its committed children) allocated
-    /// so far, each run counted once: part of [`TxnCore::walk_limit`].
+    /// The number of pages that a write transaction and its committed
+    /// children allocated so far. Each run is counted once. It is part of
+    /// [`TxnCore::walk_limit`].
     pub(crate) allocations: u64,
 }
 
 /// Where `mdb_page_get` finds a page of a write transaction, and at which
 /// `level` (1 = this transaction, 2 = its parent, …).
 pub(crate) enum PageSource<'a> {
-    /// In the dirty list of the transaction at `level` (the whole run for
-    /// overflow pages).
+    /// In the dirty list of the transaction at `level`. For overflow pages
+    /// the buffer is the whole run.
     Dirty(&'a [u8], usize),
     /// Spilled by the transaction at `level`: read it from the map.
     Spilled(usize),
@@ -209,9 +237,10 @@ impl<'env> TxnCore<'env> {
         }
     }
 
-    /// The `mt_parent` walk of `mdb_page_get`: at each level the spill list
-    /// is checked before the dirty list, so a page this transaction spilled
-    /// is read from the map even if a parent still has an older dirty copy.
+    /// The `mt_parent` walk of `mdb_page_get`. At each level the spill
+    /// list is checked before the dirty list. So a page that this
+    /// transaction spilled is read from the map, even if a parent still
+    /// has an older dirty copy.
     #[inline]
     pub(crate) fn locate(&self, pgno: u64) -> PageSource<'_> {
         self.locate_in(pgno, true)
@@ -276,11 +305,13 @@ impl<'env> TxnCore<'env> {
     }
 
     /// How many leaf pages a cursor may step onto in one direction before
-    /// its walk counts as one over a damaged tree ([`Walk`]): the pages of
-    /// the snapshot, plus the allocations of a write transaction, each of
-    /// which may put a leaf ahead of a walking cursor again. No sound tree
-    /// has more leaves than the snapshot has pages; a damaged tree
-    /// overshoots it by powers of the fan-out.
+    /// its walk counts as a walk over a damaged tree ([`Walk`]).
+    ///
+    /// The limit is the number of pages of the snapshot, plus the
+    /// allocations of a write transaction. Each allocation may put a leaf
+    /// ahead of a walking cursor again. No sound tree has more leaves than
+    /// the snapshot has pages. A damaged tree overshoots the limit by
+    /// powers of the fan-out.
     ///
     /// [`Walk`]: crate::core::cursor::Walk
     #[inline]
@@ -303,23 +334,26 @@ impl<'env> TxnCore<'env> {
             return Err(MdbError::Panic.into());
         }
         // C takes `mm_last_pg + 1` as it is. Every snapshot holds the meta
-        // pages: a smaller last page would make a writer hand out meta page
-        // 1 as a new page and overwrite it at commit, `u64::MAX` page 0.
-        // The open checks the meta page it reads, but a transaction may
-        // take one written since (`KNOWN_C_BUGS.md` row 49).
+        // pages. With a smaller last page, a writer would hand out meta
+        // page 1 as a new page and overwrite it at commit. With `u64::MAX`
+        // it would do that to page 0. The open checks the meta page that
+        // it reads, but a transaction may take one written since
+        // (`KNOWN_C_BUGS.md` row 49).
         if meta.last_pgno < NUM_METAS as u64 - 1 || meta.last_pgno == u64::MAX {
             return Err(MdbError::Corrupted.into());
         }
         let mut max_pgno = self.max_pgno();
         if max_pgno < self.next_pgno {
-            // A map shorter than the map size covers the file as it was when
-            // it was made (a read-only environment on Windows, see
-            // `os::windows`); a map of the file as it is now holds every
-            // page of the snapshot, which were written before it was
-            // published. The file may still end before `next_pgno` (pages
-            // allocated and freed again were never written; the snapshot
-            // does not use them), so the limit is then the map size, C's
-            // `me_maxpg`.
+            // A map can be shorter than the map size: it then covers the
+            // file as it was when the map was made. That is a read-only
+            // environment on Windows, see `os::windows`. A map of the file
+            // as it is now holds every page of the snapshot, because they
+            // were written before the snapshot was published.
+            //
+            // The file may still end before `next_pgno`. Pages that were
+            // allocated and freed again were never written, and the
+            // snapshot does not use them. So the limit is then the map
+            // size, C's `me_maxpg`.
             if let Some(map) = self.env.renew_short_map(&self.map)? {
                 self.map = map;
                 max_pgno = (self.env.map_size() / self.env.page_size()) as u64;
@@ -331,10 +365,12 @@ impl<'env> TxnCore<'env> {
         Ok(())
     }
 
-    /// `mdb_page_get`: page `pgno` of this snapshot: a dirty page of this
-    /// transaction or an ancestor, else the mapped page. Meta pages are
-    /// never returned (they change under readers), nor pages past the
-    /// snapshot's end (`MDB_PAGE_NOTFOUND`).
+    /// `mdb_page_get`: page `pgno` of this snapshot. It is a dirty page of
+    /// this transaction or of an ancestor, else the mapped page.
+    ///
+    /// Meta pages are never returned, because they change under readers.
+    /// Pages past the end of the snapshot are not returned either
+    /// (`MDB_PAGE_NOTFOUND`).
     #[inline]
     pub(crate) fn page(&self, pgno: u64) -> Result<PageRef<'_>> {
         if self.read_only {
@@ -344,11 +380,13 @@ impl<'env> TxnCore<'env> {
         }
     }
 
-    /// [`TxnCore::page`] for a page of a write cursor, whose slot in this
-    /// transaction's dirty list may be known (`slot`, a hint checked
-    /// against `pgno`; see `super::dirty`). A page found there is the one
-    /// `mdb_page_get` returns: a page in a transaction's own dirty list is
-    /// never in its spill set.
+    /// [`TxnCore::page`] for a page of a write cursor, whose slot in the
+    /// dirty list of this transaction may be known. `slot` is a hint that
+    /// is checked against `pgno` (see `super::dirty`).
+    ///
+    /// A page found there is the one that `mdb_page_get` returns, because
+    /// a page in a transaction's own dirty list is never in its spill
+    /// set.
     #[inline]
     pub(crate) fn page_by_slot(&self, pgno: u64, slot: PageSlot) -> Result<PageRef<'_>> {
         match self.dirty.at(slot, pgno) {
@@ -358,10 +396,11 @@ impl<'env> TxnCore<'env> {
         }
     }
 
-    /// [`TxnCore::page_by_slot`] that also returns the page's slot in this
-    /// transaction's own dirty list ([`PageSlot::NONE`] if it is not
-    /// there), for a write cursor to remember: `hint` if it still holds the
-    /// page, else the slot the search finds. A write transaction only.
+    /// [`TxnCore::page_by_slot`] that also returns the slot of the page in
+    /// the dirty list of this transaction, for a write cursor to
+    /// remember. The slot is `hint` if `hint` still holds the page, else
+    /// the slot that the search finds, and [`PageSlot::NONE`] if the page
+    /// is not in the list. For a write transaction only.
     #[inline]
     pub(crate) fn page_and_slot(
         &self,
@@ -382,15 +421,17 @@ impl<'env> TxnCore<'env> {
                 Ok((page, slot))
             }
             // A page of this transaction's own list is never in its own
-            // spill set, so looking there first is `mdb_page_get`'s order;
-            // otherwise the rest of `locate` finds it.
+            // spill set. So looking in the list first gives the order of
+            // `mdb_page_get`. For a page that is not in the list, the
+            // rest of `locate` finds it.
             None => Ok((self.page_not_dirty_here(pgno)?, PageSlot::NONE)),
         }
     }
 
-    /// [`TxnCore::page`] in a write transaction for a page the caller
-    /// already looked for in this transaction's own dirty list, and did not
-    /// find: the same page, without searching that list again.
+    /// [`TxnCore::page`] in a write transaction, for a page that the
+    /// caller already looked for in the dirty list of this transaction
+    /// and did not find. It returns the same page without searching that
+    /// list again.
     pub(crate) fn page_not_dirty_here(&self, pgno: u64) -> Result<PageRef<'_>> {
         match self.locate_in(pgno, false) {
             PageSource::Dirty(buf, _) => PageRef::with_layout(&buf[..self.page_size], self.layout)
@@ -493,14 +534,16 @@ impl<'env> TxnCore<'env> {
 
     /// `mdb_get`: a `MDB_SET` on a temporary cursor.
     ///
-    /// For a tree of at most [`GET_STACK`] levels (`md_depth`) the cursor,
-    /// and the sub-cursor of a `MDB_DUPSORT` database, get stacks of that
-    /// size instead of C's [`CURSOR_STACK`], which spares filling the
-    /// unused slots on every call (see [`Cursor`]). A tree deeper than its
-    /// record says (a corrupt one), or a sub-DB of duplicates deeper than
-    /// the short stack, makes that search fail with `MDB_CURSOR_FULL`; the
-    /// lookup is then repeated with full stacks. That gives exactly C's
-    /// result: the search only reads the snapshot.
+    /// For a tree of at most [`GET_STACK`] levels (`md_depth`), the cursor
+    /// gets stacks of that size instead of C's [`CURSOR_STACK`]. So does
+    /// the sub-cursor of a `MDB_DUPSORT` database. That spares filling the
+    /// unused slots on every call (see [`Cursor`]).
+    ///
+    /// The search with short stacks fails with `MDB_CURSOR_FULL` in two
+    /// cases: a tree that is deeper than its record says, which is a
+    /// corrupt tree, and a sub-DB of duplicates that is deeper than the
+    /// short stack. The lookup is then repeated with full stacks. The
+    /// result is exactly C's, because the search only reads the snapshot.
     pub(crate) fn get(&self, dbi: Dbi, key: &[u8]) -> Result<Option<&[u8]>> {
         let entry = self.fresh_dbi(dbi, DB_USRVALID)?;
         if usize::from(entry.db.depth) <= GET_STACK {
@@ -549,14 +592,14 @@ enum ReaderSlot<'env> {
         lock: &'env LockRegion,
         index: usize,
     },
-    /// An entry of the in-memory table of `shared` (no lock file);
-    /// released when dropped.
+    /// An entry of the in-memory table of `shared`, for an environment
+    /// without a lock file. It is released when dropped.
     Local {
         shared: &'env LocalShared,
         slot: LocalSlot,
     },
-    /// None: given to the [`InactiveTxn`] by a reset, or taken from us
-    /// (`MDB_BAD_RSLOT`).
+    /// No slot. It was given to the [`InactiveTxn`] by a reset, or it was
+    /// taken from us (`MDB_BAD_RSLOT`).
     None,
 }
 
@@ -590,32 +633,40 @@ impl ReaderSlot<'_> {
     }
 }
 
-/// Whether the data file holds a commit newer than snapshot `txnid`, whose
-/// meta page we copied (`meta`): that page holds another one, or the other
-/// meta page a newer one. Only possible without a lock file, where other
-/// processes do not publish their commits to us.
+/// Whether the data file holds a commit newer than snapshot `txnid`.
+/// `meta` is our copy of the meta page of that snapshot.
+///
+/// There is a newer commit if that page holds another txnid, or if the
+/// other meta page holds a newer one. This is only possible without a
+/// lock file, where other processes do not publish their commits to us.
 fn newer_commit_on_file(env: &Environment, txnid: u64, meta: &Meta) -> bool {
     let other = ((txnid & 1) ^ 1) as usize;
     meta.txnid != txnid || env.meta_ids(other).is_some_and(|(_, t)| t > txnid)
 }
 
-/// The snapshot of a read transaction of a read-only environment with
-/// `MDB_PREVSNAPSHOT` that shares the environment with other processes
-/// ([`Environment::reads_prev_shared`]), in lock-file slot `index`: the
-/// older meta page, as `mdb_env_pick_meta` picks it with the flag.
+/// Takes the snapshot of a read transaction that reads the previous
+/// snapshot next to other processes. That is a transaction of a read-only
+/// environment with `MDB_PREVSNAPSHOT` that shares the environment
+/// ([`Environment::reads_prev_shared`]). `index` is the lock-file slot of
+/// the transaction. The snapshot is the older meta page, as
+/// `mdb_env_pick_meta` picks it with the flag.
 ///
-/// The next commit rewrites that page, without the protection a reader
-/// slot gives the page of `mti_txnid`, so it is copied holding the writer
-/// lock (`lock_writer`, unless the caller holds it: `writer_held`), as a
-/// plain copy snapshots the meta pages (`mdb_env_copyfd0`). Holding it,
-/// nothing changes either meta page or `mti_txnid`. The slot pins the
-/// snapshot's txnid, or `mti_txnid` if that is older (after damage, or a
-/// lock file reset by an opener that failed): every page of the older
-/// snapshot is in the newer one or on the free list under a later txnid,
-/// which no writer reuses while a reader pins this one.
+/// The next commit rewrites that page. A reader slot protects the page of
+/// `mti_txnid`, but not this one. So the page is copied while the writer
+/// lock is held, as a plain copy snapshots the meta pages
+/// (`mdb_env_copyfd0`). This function takes the lock with `lock_writer`,
+/// unless `writer_held` says that the caller holds it. While the lock is
+/// held, nothing changes either meta page or `mti_txnid`.
 ///
-/// C instead publishes the older snapshot's txnid in `mti_txnid` at the
-/// open, and so moves every other process back a snapshot
+/// The slot pins the txnid of the snapshot, or `mti_txnid` if that is
+/// older. `mti_txnid` can be older after damage, or after an opener that
+/// failed reset the lock file. Pinning the older txnid is enough: every
+/// page of the older snapshot is in the newer one, or on the free list
+/// under a later txnid, and no writer reuses such a page while a reader
+/// pins the older txnid.
+///
+/// C instead publishes the txnid of the older snapshot in `mti_txnid` at
+/// the open. That moves every other process back a snapshot
 /// (`KNOWN_C_BUGS.md` row 68).
 fn take_previous(
     env: &Environment,
@@ -645,23 +696,33 @@ const MAX_TORN_COPIES: u32 = 16;
 /// The copies of a meta page that failed validation during one
 /// [`RoTxn::take_snapshot`].
 ///
-/// A reader copies the meta page of the txnid it published (`mti_txnid`,
-/// or without a lock file the committed txnid the file's handles share).
-/// A commit rewrites that page only once the published txnid has moved
-/// past it, so a copy can be torn only if the txnid moved by the time the
-/// copy is done. A copy that fails validation is therefore retried if the
-/// txnid moved, as a consistent copy is, and reported if it did not: then
-/// the page really is bad. (Today validation checks magic and version,
-/// which no writer, ours or C's, rewrites, so a torn copy still passes it;
-/// the rule keeps a check of rewritten fields from failing on a race.)
+/// A reader copies the meta page of the txnid that it published. That
+/// txnid is `mti_txnid`, or without a lock file the committed txnid that
+/// the handles of the file share. A commit rewrites that page only once
+/// the published txnid has moved past it. So a copy can be torn only if
+/// the txnid moved by the time the copy is done.
+///
+/// A copy that fails validation is therefore handled like this:
+///
+/// * If the txnid moved, the copy is made again, as it is after a
+///   consistent copy.
+/// * If the txnid did not move, the error is reported: the page really is
+///   bad.
+///
+/// So far validation checks the magic and the version. No writer, ours
+/// or C's, rewrites those, so a torn copy still passes it. The rule keeps
+/// a check of rewritten fields from failing on a race.
 #[derive(Debug, Default)]
 struct TornCopies(u32);
 
 impl TornCopies {
-    /// The meta page `copy` if it validated; `None` (retry) if it did not
-    /// and the published txnid `moved` since it was published; the
-    /// validation error if it did not move, or after [`MAX_TORN_COPIES`]
-    /// failed copies.
+    /// Judges one copy of a meta page.
+    ///
+    /// * `Ok(Some(meta))` if `copy` validated.
+    /// * `Ok(None)`, which means "copy again", if it did not validate and
+    ///   the published txnid `moved` since it was published.
+    /// * The validation error if the txnid did not move, or after
+    ///   [`MAX_TORN_COPIES`] failed copies.
     fn check(&mut self, copy: Result<Meta>, moved: impl FnOnce() -> bool) -> Result<Option<Meta>> {
         match copy {
             Ok(meta) => Ok(Some(meta)),
@@ -676,9 +737,9 @@ impl TornCopies {
 
 /// A read-only transaction (`MDB_txn` with `MDB_RDONLY`).
 ///
-/// Pins one snapshot until it is dropped, [`aborted`](RoTxn::abort),
-/// [`committed`](RoTxn::commit) or [`reset`](RoTxn::reset). Not tied to a
-/// thread: it may be sent to another thread (`Send`).
+/// It pins one snapshot until it is dropped, [`aborted`](RoTxn::abort),
+/// [`committed`](RoTxn::commit) or [`reset`](RoTxn::reset). It is not tied
+/// to a thread and may be sent to another thread (`Send`).
 pub struct RoTxn<'env> {
     core: TxnCore<'env>,
     /// Our reader slot: in the lock file, or in the environment's in-memory
@@ -701,8 +762,8 @@ impl<'env> RoTxn<'env> {
         RoTxn::begin_with(env, Environment::read_meta)
     }
 
-    /// [`RoTxn::begin`] with `copy_meta` copying and validating the meta
-    /// page (see [`RoTxn::take_snapshot`]).
+    /// [`RoTxn::begin`], where `copy_meta` copies and validates the meta
+    /// page. See [`RoTxn::take_snapshot`].
     fn begin_with(
         env: &'env Environment,
         copy_meta: impl FnMut(&Environment, usize) -> Result<Meta>,
@@ -727,10 +788,14 @@ impl<'env> RoTxn<'env> {
         Ok(txn)
     }
 
-    /// The read-only branch of `mdb_txn_renew0`. `copy_meta` copies and
-    /// validates a meta page (`Environment::read_meta`; tests pass one that
-    /// fails as a torn copy would). `writer_held`: the caller holds the
-    /// lock file's writer mutex (a plain copy).
+    /// The read-only branch of `mdb_txn_renew0`.
+    ///
+    /// `copy_meta` copies and validates a meta page. Normally it is
+    /// `Environment::read_meta`. Tests pass one that fails as a torn copy
+    /// would.
+    ///
+    /// `writer_held` says that the caller holds the writer mutex of the
+    /// lock file. A plain copy does.
     fn take_snapshot(
         &mut self,
         mut copy_meta: impl FnMut(&Environment, usize) -> Result<Meta>,
@@ -743,10 +808,11 @@ impl<'env> RoTxn<'env> {
                 take_previous(env, lock, *index, writer_held, copy_meta)?
             }
             ReaderSlot::Shared { lock, index } => loop {
-                // The snapshot `mti_txnid` names, also while it is 0, where
-                // C's read-only handles take the newest meta page instead:
-                // that can be the first commit's, written but not yet
-                // published, or failed, and writers build on `mti_txnid`
+                // Take the snapshot that `mti_txnid` names, also while it
+                // is 0. C's read-only handles take the newest meta page
+                // instead while it is 0. That page can be the one of the
+                // first commit, which may be written but not yet published,
+                // or may have failed. Writers build on `mti_txnid`
                 // (`KNOWN_C_BUGS.md` row 45).
                 let txnid = lock.publish_current_txnid(*index);
                 let copy = copy_meta(env, (txnid & 1) as usize);
@@ -760,16 +826,23 @@ impl<'env> RoTxn<'env> {
                 }
             },
             ReaderSlot::Local { shared, slot } => loop {
-                // No lock file: the same protocol, with the txnid that the
-                // file's writers in this process set where they would set
-                // `mti_txnid` (`LocalShared`). It never goes back, and
-                // while a writer of ours rewrites a meta page it names the
-                // snapshot that writer began from, on the other meta page
-                // (`RwTxn::write_meta`). So if it did not move, no writer
-                // of ours touched our meta page while we copied it, and
-                // every writer that may reuse the snapshot's pages (from
-                // txnid + 3 on, see `find_oldest`) begins after the
-                // re-check and sees our publication.
+                // No lock file: the same protocol. The txnid is the one
+                // that the writers of the file in this process set where
+                // they would set `mti_txnid` (`LocalShared`).
+                //
+                // That txnid never goes back. While a writer of ours
+                // rewrites a meta page, it names the snapshot that the
+                // writer began from, which is on the other meta page
+                // (`RwTxn::write_meta`).
+                //
+                // So if the txnid did not move, two things hold:
+                //
+                // * No writer of ours touched our meta page while we
+                //   copied it.
+                // * Every writer that may reuse the pages of the snapshot
+                //   begins after the second check and sees our
+                //   publication. Such a writer has txnid + 3 or more, see
+                //   `find_oldest`.
                 let txnid = shared.publish_current_txnid(slot);
                 let copy = copy_meta(env, (txnid & 1) as usize);
                 let Some(meta) = torn.check(copy, || shared.txnid() != txnid)? else {
@@ -781,15 +854,20 @@ impl<'env> RoTxn<'env> {
                 if !newer_commit_on_file(env, txnid, &meta) {
                     break (txnid, meta);
                 }
-                // The file holds a newer commit: one of another process
-                // (which `NO_LOCK` leaves to the caller to keep apart from
-                // ours, as in C), or one of ours being written. Without a
-                // writer of ours, nobody in this process writes meta pages:
-                // adopt it and start over. With one, keep this snapshot
-                // (the copy is consistent; a newer snapshot of another
-                // process's on our meta page is newer than the one we pin,
-                // so its pages are kept too): the writer publishes its
-                // commit, which builds on the newest one, when it is done.
+                // The file holds a newer commit. It is one of another
+                // process, or one of ours that is being written. `NO_LOCK`
+                // leaves it to the caller to keep other processes apart
+                // from ours, as in C.
+                //
+                // Without a writer of ours, nobody in this process writes
+                // meta pages: adopt the newer commit and start over.
+                //
+                // With a writer of ours, keep this snapshot. The copy is
+                // consistent. If our meta page holds a newer snapshot of
+                // another process, that snapshot is newer than the one we
+                // pin, so its pages are kept too. The writer builds on the
+                // newest commit and publishes its own commit when it is
+                // done.
                 let Some(writer) = shared.try_lock_writer() else {
                     break (txnid, meta);
                 };
@@ -806,8 +884,8 @@ impl<'env> RoTxn<'env> {
     /// Same as dropping it.
     pub fn abort(self) {}
 
-    /// `mdb_txn_commit` for a read-only transaction: ends it. Handles opened
-    /// in it stay valid (they always do, see [`crate::core::dbi`]).
+    /// `mdb_txn_commit` for a read-only transaction: ends it. Handles
+    /// opened in it stay valid. They always do, see [`crate::core::dbi`].
     pub fn commit(self) -> Result<()> {
         Ok(())
     }
@@ -830,10 +908,10 @@ impl<'env> RoTxn<'env> {
         &self.core
     }
 
-    /// The index of the lock-file reader slot this transaction occupies,
-    /// if any (`None` without a lock file: the transaction is tracked in
-    /// the environment's in-memory table, see
-    /// [`Environment::in_memory_readers`]).
+    /// The index of the lock-file reader slot that this transaction
+    /// occupies, if any. `None` without a lock file: the transaction is
+    /// then tracked in the in-memory table of the environment, see
+    /// [`Environment::in_memory_readers`].
     pub fn reader_slot(&self) -> Option<usize> {
         match self.slot {
             ReaderSlot::Shared { index, .. } => Some(index),
@@ -892,8 +970,9 @@ impl Transaction for RoTxn<'_> {
     }
 }
 
-/// A reset read transaction (`mdb_txn_reset`): owns a reader slot but no
-/// snapshot. [`renew`](InactiveTxn::renew) it to read the latest snapshot.
+/// A reset read transaction (`mdb_txn_reset`). It owns a reader slot but
+/// no snapshot. [`renew`](InactiveTxn::renew) it to read the latest
+/// snapshot.
 pub struct InactiveTxn<'env> {
     env: &'env Environment,
     slot: ReaderSlot<'env>,
@@ -910,14 +989,15 @@ impl std::fmt::Debug for InactiveTxn<'_> {
 
 impl<'env> InactiveTxn<'env> {
     /// `mdb_txn_renew`: start reading the latest snapshot again, reusing the
-    /// reader slot. `MdbError::BadRslot` if the slot was taken from us (e.g.
-    /// cleared by a reader check in another process).
+    /// reader slot. Returns `MdbError::BadRslot` if the slot was taken from
+    /// us, for example cleared by a reader check in another process.
     pub fn renew(self) -> Result<RoTxn<'env>> {
         self.renew_with(false)
     }
 
-    /// [`InactiveTxn::renew`] by a caller that holds the lock file's writer
-    /// mutex (a plain copy, which snapshots the meta pages under it).
+    /// [`InactiveTxn::renew`] by a caller that holds the writer mutex of
+    /// the lock file. A plain copy does: it snapshots the meta pages under
+    /// that mutex.
     pub(crate) fn renew_holding_writer(self) -> Result<RoTxn<'env>> {
         self.renew_with(true)
     }
@@ -988,9 +1068,9 @@ mod tests {
         e.to_err_code() == MdbError::Corrupted.to_err_code()
     }
 
-    /// A copy that fails validation while a commit lands (the published
-    /// txnid moves) is torn, not bad: begin copies again and reads the
-    /// new snapshot.
+    /// A copy that fails validation while a commit lands is torn, not
+    /// bad. "A commit lands" means that the published txnid moves. The
+    /// begin copies again and reads the new snapshot.
     #[test]
     fn a_torn_copy_is_retried_when_the_txnid_moved() {
         for no_lock in [false, true] {
@@ -1013,10 +1093,10 @@ mod tests {
         }
     }
 
-    /// A copy that fails validation while the published txnid stays is of
-    /// a bad page: begin fails after that one copy, with the validation
-    /// error, as it did before torn copies were retried, and gives its
-    /// reader slot back.
+    /// A copy that fails validation while the published txnid stays is a
+    /// copy of a bad page. The begin fails after that one copy, with the
+    /// validation error, as it did before torn copies were retried. It
+    /// gives its reader slot back.
     #[test]
     fn a_bad_copy_fails_when_the_txnid_did_not_move() {
         for no_lock in [false, true] {
@@ -1046,8 +1126,8 @@ mod tests {
         }
     }
 
-    /// Torn copies are retried a bounded number of times: if every copy
-    /// fails while a commit lands, begin gives up after
+    /// Torn copies are retried a bounded number of times. If every copy
+    /// fails while a commit lands, the begin gives up after
     /// [`MAX_TORN_COPIES`] copies with the validation error.
     #[test]
     fn torn_copies_are_retried_a_bounded_number_of_times() {

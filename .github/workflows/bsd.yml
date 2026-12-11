@@ -1,16 +1,22 @@
-# The tests in virtual machines of systems the CI has no runners for.
+# The tests in virtual machines of systems that the CI has no runners for.
 #
-# FreeBSD (EXPERIMENTAL): the tests of rlmdb and rlmdb-capi, the way to run
-# them on a BSD without a BSD machine. FreeBSD is marked untested in
-# COMPATIBILITY.md until this has passed and someone has read the results;
-# until then a failure does not fail the workflow. The VM gets Rust from
-# the FreeBSD packages; the C compiler the tests use to build the reference
-# library is the base system's cc (clang). The interop suite is not run
-# there.
+# FreeBSD (EXPERIMENTAL):
 #
-# illumos: the whole workspace suite, the interop matrix included, in an
-# OmniOS VM. Its "-build" image has GCC, which builds the C reference
-# libraries; Rust comes from rustup.
+# * The job runs the tests of rlmdb and rlmdb-capi. It is the way to run
+#   them on a BSD without a BSD machine. The interop suite is not run
+#   there.
+# * FreeBSD is marked untested in COMPATIBILITY.md until this has passed
+#   and someone has read the results. Until then a failure does not fail
+#   the workflow.
+# * The VM gets Rust from the FreeBSD packages. The tests build the C
+#   reference library with the cc of the base system, which is clang.
+#
+# illumos:
+#
+# * The job runs the whole workspace suite, the interop matrix included,
+#   in an OmniOS VM.
+# * The "-build" image of OmniOS has GCC, which builds the C reference
+#   libraries. Rust comes from rustup.
 name: BSD and illumos VMs
 
 on:

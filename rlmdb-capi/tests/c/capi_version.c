@@ -1,13 +1,15 @@
-/* Checks rlmdb.h's version functions and mdb_version against librlmdb
- * (C LMDB has no rlmdb.h, so there is no C build).
+/* Checks the version functions of rlmdb.h and mdb_version against
+ * librlmdb. C LMDB has no rlmdb.h, so there is no C build.
  *
  *   capi_version <crate-version> <version-line> <mdb-version-string>
  *
  * The arguments are what the Rust side expects: the rlmdb crate version
- * ("0.0.0"), the line of rlmdb_version_string and the string mdb_version
- * returns, which in librlmdb are the same. Built with rlmdb's lmdb.h
- * (LMDB 1.0's) and with LMDB 0.9's; also compiled as C++ (and linked
- * against the library), which checks the extern "C" guards of rlmdb.h.
+ * ("0.0.0"), the line of rlmdb_version_string and the string that
+ * mdb_version returns. In librlmdb the last two are the same.
+ *
+ * It is built with the lmdb.h of rlmdb, which is that of LMDB 1.0, and
+ * with that of LMDB 0.9. It is also compiled as C++ and linked against
+ * the library, which checks the extern "C" guards of rlmdb.h.
  *
  * Prints "capi_version: N checks, F failures" and exits 1 on failures.
  */

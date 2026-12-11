@@ -1,17 +1,19 @@
 //! `tests/c/capi_dlopen.c`: threads that each load the library with
 //! `dlopen` and open one environment `MDB_RDONLY | MDB_NOLOCK` with their
-//! own handle, all at once (several embedded interpreters in one process),
-//! then `dlclose`; then the library is loaded and unloaded again. The same
-//! program runs against the C library and the Rust one (shared builds);
-//! both must report no failures and print the same trace.
+//! own handle, all at once, then `dlclose`. This is several embedded
+//! interpreters in one process. Then the library is loaded and unloaded
+//! again.
 //!
-//! It also reports whether `dlclose` unloaded the library (`U` lines): the
+//! The same program runs against the C library and the Rust one (shared
+//! builds). Both must report no failures and print the same trace.
+//!
+//! It also reports whether `dlclose` unloaded the library (`U` lines). The
 //! C library is unloaded, the Rust one stays loaded (see `build.rs`).
 //!
 //! This is the pattern of dnsdist, which loads several copies of LMDB with
-//! `dlopen`, each reading one environment `MDB_RDONLY | MDB_NOLOCK`; it
-//! runs on every platform, with MSVC too, where the C library's DLL exports
-//! what `lmdb.h` declares through a module-definition file
+//! `dlopen`, each reading one environment `MDB_RDONLY | MDB_NOLOCK`. The
+//! test runs on every platform, with MSVC too. There the DLL of the C
+//! library exports what `lmdb.h` declares through a module-definition file
 //! (`Builder::c_shared_lib`).
 
 mod common;
@@ -50,10 +52,11 @@ fn threads_dlopen_the_library_and_open_one_environment() {
     let rust = run_capi_dlopen(&rust_cdylib(), &env);
     assert_eq!(lines(&c, "T "), lines(&rust, "T "));
     assert!(lines(&rust, "T ").len() > 2 * 4);
-    // C's library is unloaded by its last dlclose; ours never is (`-z
-    // nodelete` on Linux, a dyld rule on macOS; see build.rs), so later
-    // dlopens get the loaded copy with its process-wide state. On Windows
-    // both DLLs are unloaded by their last FreeLibrary and loaded afresh.
+    // The library of C is unloaded by its last dlclose. Ours never is
+    // (`-z nodelete` on Linux, a dyld rule on macOS, see build.rs). So
+    // later dlopens get the loaded copy with its process-wide state. On
+    // Windows both DLLs are unloaded by their last FreeLibrary and loaded
+    // afresh.
     let unloads = lines(&rust, "U ");
     assert_eq!(unloads.len(), 5);
     if cfg!(windows) {

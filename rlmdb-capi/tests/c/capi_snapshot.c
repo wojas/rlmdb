@@ -4,20 +4,27 @@
  *   capi_snapshot stability <env-dir> <dump-file>
  *   capi_snapshot resize <env-dir>
  *
- * Both modes create the environment (so it has no recorded map address and
- * C writers may reopen it with MDB_FIXEDMAP) with MDB_NOTLS (one thread
- * holds several read transactions), print "READY ...", and then wait for
- * "step" lines; each "step" means the driver has run a writer.
+ * Both modes create the environment with MDB_NOTLS, print "READY ...",
+ * and then wait for "step" lines. Each "step" means that the driver has
+ * run a writer.
  *
- * stability: holds T0 on the empty environment; after the first step
- *   checks T0 is unchanged, begins T1, records every main-DB pair (the
- *   pointers into the map and copies of the bytes) and writes them as hex
- *   to <dump-file>; after the second step checks that T0 and T1 still see
- *   exactly the same bytes at the same addresses, then resets and renews
- *   T1 onto the latest snapshot.
- * resize: maps only the two meta pages; after the step (a writer grew the
- *   file) a new transaction and a renew must fail with MDB_MAP_RESIZED, and
- *   mdb_env_set_mapsize(env, 0) must recover.
+ * - They create the environment so that it has no recorded map address
+ *   and C writers may reopen it with MDB_FIXEDMAP.
+ * - MDB_NOTLS lets one thread hold several read transactions.
+ *
+ * stability:
+ *   1. Holds T0 on the empty environment.
+ *   2. After the first step, checks that T0 is unchanged and begins T1.
+ *      It records every main-DB pair (the pointers into the map and
+ *      copies of the bytes) and writes them as hex to <dump-file>.
+ *   3. After the second step, checks that T0 and T1 still see exactly the
+ *      same bytes at the same addresses. Then it resets and renews T1
+ *      onto the latest snapshot.
+ *
+ * resize:
+ *   Maps only the two meta pages. After the step, in which a writer grew
+ *   the file, a new transaction and a renew must fail with
+ *   MDB_MAP_RESIZED, and mdb_env_set_mapsize(env, 0) must recover.
  *
  * Prints "DONE <checks> <failures>" at the end; exit status 1 on failures.
  */
@@ -89,9 +96,10 @@ static int stability(const char *path, const char *dumpfile)
 	OK(mdb_env_create(&env));
 	OK(mdb_env_set_maxdbs(env, 4));
 #ifdef _WIN32
-	/* C 0.9 sets the data file to its map size when it opens it on Windows,
-	 * which fails while another process maps more: not more than the
-	 * 10 MiB of the mtest that writes next to this reader. */
+	/* C 0.9 sets the data file to its map size when it opens it on
+	 * Windows. That fails while another process maps more. So the map is
+	 * not more than the 10 MiB of the mtest that writes next to this
+	 * reader. */
 	OK(mdb_env_set_mapsize(env, 10UL << 20));
 #else
 	OK(mdb_env_set_mapsize(env, 64UL << 20));
@@ -141,7 +149,7 @@ static int stability(const char *path, const char *dumpfile)
 	fflush(stdout);
 
 	wait_step();
-	/* The writers committed more transactions; both snapshots are intact,
+	/* The writers committed more transactions. Both snapshots are intact,
 	 * byte for byte and at the same addresses (zero copy, pinned pages). */
 	CHECK(mdb_txn_id(t0) == 0 && entries(t0) == 0);
 	RC(mdb_cursor_get(c0, &k, &d, MDB_LAST), MDB_NOTFOUND);

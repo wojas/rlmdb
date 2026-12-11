@@ -1,19 +1,25 @@
-//! Crafted-file cases mirroring the LMDB hardening patches that py-lmdb
-//! (https://github.com/jnwatson/py-lmdb, `lib/py-lmdb/*.patch`) carries on
-//! top of upstream 0.9.36: the CVE-2019-16224..16228 fixes and the
-//! `validate-*` series. Each case applies the exact on-disk edit the patch
-//! guards against to a valid file written by the Rust engine, then opens
-//! the file and drives reads, writes, nested transactions, drops and copies
-//! through it.
+//! Crafted-file cases that mirror the LMDB hardening patches of py-lmdb.
 //!
-//! The requirement is the one the Rust port makes for corrupt input: no
-//! panic (debug builds also trap integer overflow) and no endless loop; any
-//! error is fine. A few cases additionally assert the error the patch
-//! produces in C (`MDB_INVALID` for a bad page size) or a property the C
-//! bug violated (a forged `P_DIRTY` must not let a write land on a snapshot
-//! page).
+//! py-lmdb (https://github.com/jnwatson/py-lmdb, `lib/py-lmdb/*.patch`)
+//! carries these patches on top of upstream 0.9.36: the fixes for
+//! CVE-2019-16224..16228 and the `validate-*` series.
 //!
-//! Not committed to the repository: produced by the py-lmdb patch audit.
+//! Each case applies the exact on-disk edit that the patch guards against
+//! to a valid file written by the Rust engine. Then it opens the file and
+//! drives reads, writes, nested transactions, drops and copies through it.
+//!
+//! The requirement is the one that the Rust port makes for corrupt input:
+//! no panic and no endless loop. Debug builds also trap integer overflow.
+//! Any error is fine.
+//!
+//! A few cases assert more:
+//!
+//! * the error that the patch produces in C (`MDB_INVALID` for a bad page
+//!   size),
+//! * a property that the C bug violated: a forged `P_DIRTY` must not let a
+//!   write land on a snapshot page.
+//!
+//! This file was produced by the py-lmdb patch audit.
 
 mod common;
 
@@ -529,9 +535,9 @@ fn write_env(env: &Environment) -> Vec<Error> {
 }
 
 fn copy_env(env: &Environment, dir: &Path) {
-    // Next to the environment, on the scratch: any copy error is accepted
-    // here, so a disk's `O_DIRECT` checks (see `common::disk_tempdir`)
-    // would not fail the test either.
+    // Next to the environment, on the scratch. Any copy error is accepted
+    // here, so the `O_DIRECT` checks of a disk (see
+    // `common::disk_tempdir`) would not fail the test either.
     for (i, compact) in [false, true].into_iter().enumerate() {
         let target = dir.join(format!("copy{i}"));
         std::fs::create_dir_all(&target).unwrap();
@@ -567,8 +573,8 @@ fn exercise(dir: &Path) -> Option<Error> {
     let _ = write_env(&env);
     copy_env(&env, dir);
     drop(env);
-    // Reopen after the writes (the file may now be larger or carry a new
-    // snapshot).
+    // Reopen after the writes. The file may now be larger or carry a new
+    // snapshot.
     if let Ok(env) = open(dir) {
         read_env(&env);
     }
@@ -662,7 +668,8 @@ fn run_case<T: Send + 'static>(
     (outcome, None, path)
 }
 
-/// Runs the standard exercise on the mutated image; fails on panic/hang.
+/// Runs the standard exercise on the mutated image. Fails on a panic or a
+/// hang.
 fn check(name: &str, mutate: impl FnOnce(&mut Img)) -> Option<Error> {
     let (outcome, r, _) = run_case(name, mutate, exercise);
     match outcome {
@@ -677,8 +684,8 @@ fn is_mdb(e: &Option<Error>, want: MdbError) -> bool {
 }
 
 /// The crafted-file cases run in the full scope (Linux x86-64 CI, nightly,
-/// scripts/check-all.sh), with the mutation suite: they test the parser,
-/// not the platform (and take minutes on Windows).
+/// scripts/check-all.sh), with the mutation suite. They test the parser,
+/// not the platform, and take minutes on Windows.
 fn full_scope() -> bool {
     common::full_scope_only("pylmdb_patch_audit")
 }
@@ -699,7 +706,7 @@ fn base_is_well_formed() {
     };
     // The shapes the cases rely on must exist.
     assert!(!img.subpage_nodes().is_empty(), "no sub-pages");
-    // (Stale copies of records survive on freed pages, so "at least".)
+    // Stale copies of records survive on freed pages, so "at least".
     assert!(img.subdb_records().len() >= 2, "sub-DB records");
     assert!(img.named_db_records().len() >= 2, "named DB records");
     assert!(!img.freedb_nodes().is_empty(), "no free DB records");
@@ -722,8 +729,9 @@ fn base_is_well_formed() {
     assert!(r.unwrap().is_none());
 }
 
-/// CVE-2019-16228 (`cve-2019-16228-validate-psize`): `mm_psize` of 0, not a
-/// power of two, or absurd divides by zero / addresses outside the map.
+/// CVE-2019-16228 (`cve-2019-16228-validate-psize`). An `mm_psize` that is
+/// 0, not a power of two, or absurd makes C divide by zero or address
+/// memory outside the map.
 #[test]
 fn cve_2019_16228_page_size() {
     if full_scope() {
@@ -740,10 +748,11 @@ fn cve_2019_16228_page_size() {
             let e = check(&format!("psize-{what}-m{meta}"), |img| {
                 img.put32(meta * img.ps + 16 + 24, v);
             });
-            // Both metas carry the bad size, or the one we did not touch
-            // is older: C validates the newer header. Whatever the engine
-            // picks, a bad page size must be refused with MDB_INVALID, or
-            // (if the untouched, older meta was picked) open may succeed.
+            // Both metas carry the bad size, or the one that we did not
+            // touch is older. C validates the newer header. Whatever the
+            // engine picks, a bad page size must be refused with
+            // MDB_INVALID. If the untouched, older meta was picked, open
+            // may succeed.
             if let Some(e) = &e {
                 assert!(
                     matches!(e, Error::Mdb(MdbError::Invalid | MdbError::Corrupted)),
@@ -762,7 +771,7 @@ fn cve_2019_16228_page_size() {
             "psize {what} both metas: {e:?}"
         );
     }
-    // A power of two that is not the real size: the second meta is read
+    // A power of two that is not the real size. The second meta is read
     // from the wrong offset and nothing lines up.
     for v in [256u32, 512, 32768] {
         let e = check(&format!("psize-wrong-{v}"), |img| {
@@ -776,8 +785,8 @@ fn cve_2019_16228_page_size() {
     }
 }
 
-/// CVE-2019-16224 (`cve-2019-16224-validate-db-flags`): `MDB_DUPFIXED`
-/// (and the other DUPSORT-only flags) without `MDB_DUPSORT` in an on-disk
+/// CVE-2019-16224 (`cve-2019-16224-validate-db-flags`). `MDB_DUPFIXED`, or
+/// another DUPSORT-only flag, without `MDB_DUPSORT` in an on-disk
 /// `md_flags` makes C build `P_LEAF2` pages for a DB without a sub-cursor.
 #[test]
 fn cve_2019_16224_db_flags() {
@@ -803,18 +812,19 @@ fn cve_2019_16224_db_flags() {
             }
         });
     }
-    // The main DB record carrying DUPSORT (so named DBs cannot be opened,
-    // and sub-cursors appear on a DB with no duplicates).
+    // The main DB record carrying DUPSORT. Then named DBs cannot be
+    // opened, and sub-cursors appear on a DB with no duplicates.
     check("dbflags-main-dupsort", |img| {
         let m = img.meta();
         img.put16(m + 16 + 24 + 48 + 4, 0x04);
     });
 }
 
-/// CVE-2019-16225 (`cve-2019-16225-reject-dirty-pages`): a page in the file
-/// with `P_DIRTY` set makes `mdb_page_touch` skip the copy-on-write, so C
-/// writes through the read-only map (SIGSEGV), or with `MDB_WRITEMAP`
-/// modifies the previous snapshot in place (`abort` does not roll back).
+/// CVE-2019-16225 (`cve-2019-16225-reject-dirty-pages`). A page in the
+/// file with `P_DIRTY` set makes `mdb_page_touch` skip the copy-on-write.
+/// So C writes through the read-only map (SIGSEGV). With `MDB_WRITEMAP` it
+/// modifies the previous snapshot in place, and `abort` does not roll that
+/// back.
 #[test]
 fn cve_2019_16225_dirty_flag_on_disk() {
     if full_scope() {
@@ -848,7 +858,7 @@ fn cve_2019_16225_dirty_flag_on_disk() {
     }
     let (r1, r2, r3, unchanged) = r.unwrap();
     // Either the engine refuses to write through such a page, or it
-    // copies it properly; it must never write the snapshot in place.
+    // copies it properly. It must never write the snapshot in place.
     assert!(
         unchanged,
         "a write with forged P_DIRTY changed the file after abort"
@@ -872,7 +882,7 @@ fn cve_2019_16225_dirty_flag_on_disk() {
 
 /// CVE-2019-16226 (`cve-2019-16226-validate-node-del-size`) and
 /// `validate-node-read-size`, `validate-nodedsz-cursor-put`,
-/// `validate-nodedsz-page-split`: a node whose `NODEDSZ` (mn_lo/mn_hi)
+/// `validate-nodedsz-page-split`. A node whose `NODEDSZ` (mn_lo/mn_hi)
 /// runs past the page is read, memmoved, copied and split by C.
 #[test]
 fn cve_2019_16226_node_data_size() {
@@ -919,7 +929,7 @@ fn cve_2019_16226_node_data_size() {
 }
 
 /// CVE-2019-16227 (`cve-2019-16227-guard-xcursor-null`) and
-/// `guard-xcursor-null-d3d4`: `F_DUPDATA` on a node of a database without
+/// `guard-xcursor-null-d3d4`. `F_DUPDATA` on a node of a database without
 /// `MDB_DUPSORT` makes C follow a NULL sub-cursor pointer.
 #[test]
 fn cve_2019_16227_dupdata_in_plain_db() {
@@ -932,7 +942,7 @@ fn cve_2019_16227_dupdata_in_plain_db() {
                 img.put16(n + 4, flags);
             }
         });
-        // Only some of them (the cursor then meets a mix).
+        // Only some of them. The cursor then meets a mix.
         check(&format!("plainflags-some-{flags:#x}"), |img| {
             for (i, n) in img.main_nodes().into_iter().enumerate() {
                 if i % 3 == 0 {
@@ -943,9 +953,9 @@ fn cve_2019_16227_dupdata_in_plain_db() {
     }
 }
 
-/// `validate-page-bounds`: `mp_lower` below the header, `mp_upper` past
-/// the page, or `mp_lower > mp_upper`: `NUMKEYS` wraps, `SIZELEFT`
-/// underflows.
+/// `validate-page-bounds`. `mp_lower` is below the header, `mp_upper` is
+/// past the page, or `mp_lower > mp_upper`. Then `NUMKEYS` wraps and
+/// `SIZELEFT` underflows.
 #[test]
 fn validate_page_bounds() {
     if full_scope() {
@@ -983,9 +993,9 @@ fn validate_page_bounds() {
     }
 }
 
-/// `validate-leaf2-keysize` and `validate-md-pad`: the LEAF2 key size on
+/// `validate-leaf2-keysize` and `validate-md-pad`. The LEAF2 key size on
 /// the page (`mp_pad`) and in the DB record (`md_pad`) are used as pointer
-/// strides and as memcpy lengths; nothing bounds them and nothing makes
+/// strides and as memcpy lengths. Nothing bounds them and nothing makes
 /// them agree.
 #[test]
 fn validate_leaf2_key_size() {
@@ -1043,8 +1053,8 @@ fn validate_leaf2_key_size() {
     }
 }
 
-/// `validate-md-depth`: `md_depth > CURSOR_STACK` overruns the cursor's
-/// page stack in C.
+/// `validate-md-depth`. `md_depth > CURSOR_STACK` overruns the page stack
+/// of the cursor in C.
 #[test]
 fn validate_md_depth() {
     if full_scope() {
@@ -1065,8 +1075,9 @@ fn validate_md_depth() {
     }
 }
 
-/// `validate-md-root`: a root page number naming a meta page (0 or 1); plus
-/// the other bogus roots and child pointers the Rust port must reject.
+/// `validate-md-root`. A root page number that names a meta page (0 or 1),
+/// plus the other bogus roots and child pointers that the Rust port must
+/// reject.
 #[test]
 fn validate_md_root() {
     if full_scope() {
@@ -1132,9 +1143,9 @@ fn validate_md_root() {
     });
 }
 
-/// `validate-node-shrink-delta` and `validate-subpage-bounds`: a sub-page
+/// `validate-node-shrink-delta` and `validate-subpage-bounds`. A sub-page
 /// whose `mp_lower`/`mp_upper` lie about its size makes `mdb_node_shrink`
-/// underflow and the sub-page growth `memcpy` wrap.
+/// underflow and the `memcpy` of the sub-page growth wrap.
 #[test]
 fn validate_subpage_bounds() {
     if full_scope() {
@@ -1171,10 +1182,11 @@ fn validate_subpage_bounds() {
     }
 }
 
-/// `validate-xcursor-nodedsz`: an `F_SUBDATA` node whose data is shorter
-/// than `sizeof(MDB_db)` is memcpy'd as a DB record. Also sub-page nodes
-/// whose data is shorter than a page header (the Rust port must not index
-/// a header into a too-short slice).
+/// `validate-xcursor-nodedsz`. An `F_SUBDATA` node whose data is shorter
+/// than `sizeof(MDB_db)` is memcpy'd as a DB record.
+///
+/// The case also covers sub-page nodes whose data is shorter than a page
+/// header. The Rust port must not index a header into a too-short slice.
 #[test]
 fn validate_xcursor_node_data_size() {
     if full_scope() {
@@ -1191,8 +1203,8 @@ fn validate_xcursor_node_data_size() {
                 img.set_node_dsize(n, size);
             }
         });
-        // Only the sub-page nodes of the DUPFIXED DB (the LEAF2 branch of
-        // the put path reads mp_pad from the short data).
+        // Only the sub-page nodes of the DUPFIXED DB. The LEAF2 branch of
+        // the put path reads mp_pad from the short data.
         check(&format!("subpage-fixed-dsize-{size}"), |img| {
             for n in img.subpage_nodes() {
                 if img.node_key(n).starts_with(b"f") {
@@ -1204,10 +1216,10 @@ fn validate_xcursor_node_data_size() {
 }
 
 /// `validate-overflow-pages`, `validate-ovpage-free` and
-/// `fix-overflow-page-size-mul`: an overflow run's `mp_pages` (and the node
-/// data size it is compared with) are used as allocation sizes, free-list
-/// extents and `memcpy` lengths without a bound; `num * psize` wraps in
-/// 32-bit arithmetic.
+/// `fix-overflow-page-size-mul`. The `mp_pages` of an overflow run, and
+/// the node data size that it is compared with, are used as allocation
+/// sizes, free-list extents and `memcpy` lengths without a bound. And
+/// `num * psize` wraps in 32-bit arithmetic.
 #[test]
 fn validate_overflow_pages() {
     if full_scope() {
@@ -1229,8 +1241,8 @@ fn validate_overflow_pages() {
             }
         });
     }
-    // Not an overflow page at all: the run's first page claims to be a
-    // leaf, a branch, a meta page, or nothing.
+    // Not an overflow page at all. The first page of the run claims to be
+    // a leaf, a branch, a meta page, or nothing.
     for flags in [P_LEAF, P_BRANCH, 0x08, 0, P_LEAF2 | P_LEAF] {
         check(&format!("ovflags-{flags:#x}"), |img| {
             for pg in img.pages_with(|f| f & P_OVERFLOW != 0) {
@@ -1269,10 +1281,10 @@ fn validate_overflow_pages() {
     }
 }
 
-/// `validate-freedb-record`: a free DB record whose count lies about the
-/// node size, lists meta pages, pages past the end or the same page twice;
-/// C merges garbage into `me_pghead`, hands out arbitrary page numbers and
-/// aborts on a duplicate.
+/// `validate-freedb-record`. A free DB record whose count lies about the
+/// node size, or that lists meta pages, pages past the end or the same
+/// page twice. C merges garbage into `me_pghead`, hands out arbitrary page
+/// numbers and aborts on a duplicate.
 #[test]
 fn validate_freedb_record() {
     if full_scope() {
@@ -1313,8 +1325,8 @@ fn validate_freedb_record() {
             }
         });
     }
-    // Duplicates within a record and across records; a live page (the
-    // first leaf) listed as free.
+    // Duplicates within a record and across records. And a live page, the
+    // first leaf, listed as free.
     check("freedb-dup-within", |img| {
         for n in img.freedb_nodes() {
             let d = img.node_data(n);
@@ -1337,16 +1349,16 @@ fn validate_freedb_record() {
             }
         }
     });
-    // The live main DB root listed as free: the first write touches the
-    // root, and the copy-on-write may be handed the root's own page
-    // number by the allocator (C: the page is then both live and on the
-    // free list, so a later transaction overwrites it).
+    // The live main DB root listed as free. The first write touches the
+    // root, and the allocator may hand the copy-on-write the page number
+    // of the root itself. In C the page is then both live and on the free
+    // list, so a later transaction overwrites it.
     check("freedb-live-root", |img| {
         let m = img.meta();
         let root = img.get64(m + 16 + 24 + 48 + 40).unwrap();
-        // Every record becomes a one-entry record naming the root (the
+        // Every record becomes a one-entry record naming the root. The
         // allocator prefers the lowest free page number, so the root must
-        // be the only candidate).
+        // be the only candidate.
         for n in img.freedb_nodes() {
             let d = img.node_data(n);
             img.set_node_dsize(n, 16);
@@ -1366,7 +1378,8 @@ fn validate_freedb_record() {
             }
         }
     });
-    // The record's node data size too short for the count (and odd).
+    // The node data size of the record is too short for the count, and
+    // odd.
     check("freedb-short-node", |img| {
         for n in img.freedb_nodes() {
             img.set_node_dsize(n, 12);
@@ -1374,10 +1387,10 @@ fn validate_freedb_record() {
     });
 }
 
-/// `cursor-next-prev-uninitialized`: not a hardening patch (an API
-/// behaviour change in py-lmdb). Recorded here only so the mapping is
-/// complete: MDB_NEXT on a cursor that was left uninitialised by a delete
-/// must not loop forever or panic.
+/// `cursor-next-prev-uninitialized`. This is not a hardening patch but an
+/// API behaviour change in py-lmdb. It is recorded here only so that the
+/// mapping is complete. MDB_NEXT on a cursor that a delete left
+/// uninitialised must not loop forever or panic.
 #[test]
 fn cursor_next_after_delete_leaves_tree_empty() {
     if full_scope() {
@@ -1395,7 +1408,7 @@ fn cursor_next_after_delete_leaves_tree_empty() {
         let mut c = txn.cursor_mut(db).unwrap();
         c.first().unwrap();
         c.del(WriteFlags::NO_DUP_DATA).unwrap();
-        // Tree is now empty; next/prev must terminate.
+        // The tree is now empty. next/prev must terminate.
         for _ in 0..3 {
             let _ = c.next();
             let _ = c.prev();
@@ -1412,8 +1425,9 @@ fn cursor_next_after_delete_leaves_tree_empty() {
     txn.commit().unwrap();
 }
 
-/// Meta page fields beyond the page size: `mm_last_pg`, `mm_mapsize`,
-/// `mm_txnid` lies (the Rust port reads them at every transaction begin).
+/// Meta page fields beyond the page size: lies in `mm_last_pg`,
+/// `mm_mapsize` and `mm_txnid`. The Rust port reads them at every
+/// transaction begin.
 #[test]
 fn meta_page_lies() {
     if full_scope() {

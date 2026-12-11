@@ -1,6 +1,6 @@
 //! Environments of both formats open at once
-//! (`interop::scenarios::mixed`): one rlmdb process (`rpeer formats-loop`)
-//! with an LMDB 0.9 and an LMDB 1.0 environment, next to C 0.9 on the
+//! (`interop::scenarios::mixed`). One rlmdb process (`rpeer formats-loop`)
+//! has an LMDB 0.9 and an LMDB 1.0 environment open, next to C 0.9 on the
 //! first and C 1.0 on the second.
 
 use interop::scenarios::mixed;

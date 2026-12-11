@@ -1,9 +1,13 @@
 //! Unix system calls used by the environment: memory maps, record locks,
 //! positional I/O and syncing.
 //!
-//! C counterparts: `mdb_env_map` (mmap of the data file), the `mmap` in
-//! `mdb_env_setup_locks` (lock file), `mdb_env_excl_lock`/`mdb_env_share_locks`
-//! and `mdb_reader_pid` (fcntl locks), `MDB_FDATASYNC`, `GET_PAGESIZE`.
+//! The C counterparts:
+//!
+//! * `mdb_env_map` for the mmap of the data file,
+//! * the `mmap` in `mdb_env_setup_locks` for the lock file,
+//! * `mdb_env_excl_lock`, `mdb_env_share_locks` and `mdb_reader_pid` for
+//!   the fcntl locks,
+//! * `MDB_FDATASYNC` and `GET_PAGESIZE`.
 
 use std::ffi::CStr;
 use std::fs::File;
@@ -13,8 +17,8 @@ use std::os::unix::fs::FileExt;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
-/// The OS memory page size (`sysconf(_SC_PAGE_SIZE)`); 4096 on x86-64 Linux,
-/// 16384 on Apple Silicon macOS.
+/// The OS memory page size (`sysconf(_SC_PAGE_SIZE)`). It is 4096 on
+/// x86-64 Linux and 16384 on Apple Silicon macOS.
 pub fn os_page_size() -> usize {
     // SAFETY: sysconf has no preconditions.
     let n = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -30,8 +34,8 @@ pub fn getpid() -> i32 {
     std::process::id() as i32
 }
 
-/// The calling thread's `pthread_self()` as an integer, as stored in
-/// `mr_tid` (only used for diagnostics such as `mdb_reader_list`).
+/// The `pthread_self()` of the calling thread as an integer, as stored in
+/// `mr_tid`. It is only used for diagnostics such as `mdb_reader_list`.
 pub fn thread_id() -> u64 {
     // SAFETY: pthread_self has no preconditions and always succeeds.
     let t = unsafe { libc::pthread_self() };
@@ -41,8 +45,8 @@ pub fn thread_id() -> u64 {
 /// `strerror(code)` of the C library.
 pub fn strerror(code: i32) -> String {
     let mut buf = [0 as libc::c_char; 256];
-    // SAFETY: buf is a valid writable buffer of the given length; the XSI
-    // strerror_r (which the libc crate binds on both glibc and Darwin)
+    // SAFETY: buf is a valid writable buffer of the given length. The libc
+    // crate binds the XSI strerror_r on both glibc and Darwin. It
     // NUL-terminates on success.
     let rc = unsafe { libc::strerror_r(code, buf.as_mut_ptr(), buf.len()) };
     if rc != 0 {
@@ -80,14 +84,14 @@ fn flock_for(kind: libc::c_short, offset: u64) -> libc::flock {
     fl
 }
 
-/// Sets a one-byte `fcntl` lock at `offset` (`F_SETLK`, or `F_SETLKW` if
-/// `wait`), retrying on `EINTR`. A conflicting lock yields the error
-/// (`EAGAIN`/`EACCES`) for `F_SETLK`.
+/// Sets a one-byte `fcntl` lock at `offset`, retrying on `EINTR`. It uses
+/// `F_SETLKW` if `wait` is set, and `F_SETLK` otherwise. With `F_SETLK` a
+/// conflicting lock yields the error (`EAGAIN` or `EACCES`).
 ///
-/// POSIX record locks belong to the process: re-locking a byte we already
-/// hold converts the lock, and closing *any* descriptor of the file drops
-/// all of the process's locks on it. This is why an environment must not be
-/// opened twice in one process.
+/// POSIX record locks belong to the process. Locking a byte that we
+/// already hold converts the lock. Closing *any* descriptor of the file
+/// drops all locks of the process on it. This is why an environment must
+/// not be opened twice in one process.
 pub fn lock_byte(file: &File, offset: u64, kind: LockKind, wait: bool) -> io::Result<()> {
     let ty = match kind {
         LockKind::Shared => libc::F_RDLCK,
@@ -96,8 +100,8 @@ pub fn lock_byte(file: &File, offset: u64, kind: LockKind, wait: bool) -> io::Re
     let fl = flock_for(ty, offset);
     let cmd = if wait { libc::F_SETLKW } else { libc::F_SETLK };
     loop {
-        // SAFETY: the fd is valid for the lifetime of `file`; `fl` is a valid
-        // flock struct that fcntl only reads for F_SETLK/F_SETLKW.
+        // SAFETY: the fd is valid for the lifetime of `file`. `fl` is a
+        // valid flock struct that fcntl only reads for F_SETLK/F_SETLKW.
         let rc = unsafe { libc::fcntl(file.as_raw_fd(), cmd, &fl) };
         if rc == 0 {
             return Ok(());
@@ -109,14 +113,15 @@ pub fn lock_byte(file: &File, offset: u64, kind: LockKind, wait: bool) -> io::Re
     }
 }
 
-/// Probes whether another process holds a lock on the byte at `offset`
-/// (`F_GETLK` with an `F_WRLCK` request, as `mdb_reader_pid(Pidcheck)`).
-/// Returns `Ok(true)` if a conflicting lock exists. Locks held by this
-/// process never conflict and report `false`.
+/// Probes whether another process holds a lock on the byte at `offset`.
+/// It uses `F_GETLK` with an `F_WRLCK` request, as
+/// `mdb_reader_pid(Pidcheck)` does. Returns `Ok(true)` if a conflicting
+/// lock exists. Locks held by this process never conflict and report
+/// `false`.
 pub fn probe_lock(file: &File, offset: u64) -> io::Result<bool> {
     loop {
         let mut fl = flock_for(libc::F_WRLCK as libc::c_short, offset);
-        // SAFETY: valid fd; `fl` is a valid, writable flock struct.
+        // SAFETY: the fd is valid. `fl` is a valid, writable flock struct.
         let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut fl) };
         if rc == 0 {
             return Ok(fl.l_type != libc::F_UNLCK as libc::c_short);
@@ -132,8 +137,8 @@ pub fn probe_lock(file: &File, offset: u64) -> io::Result<bool> {
 // Positional I/O and syncing
 // ---------------------------------------------------------------------------
 
-/// `pread` the whole of `buf` at `offset`, returning how many bytes were
-/// read (fewer only at end of file).
+/// `pread` of the whole of `buf` at `offset`. Returns how many bytes were
+/// read, which is fewer only at the end of the file.
 pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     let mut done = 0;
     while done < buf.len() {
@@ -155,8 +160,8 @@ pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
 #[cfg(not(target_os = "solaris"))]
 use libc::pwritev as sys_pwritev;
 
-// `pwritev`, which the `libc` crate does not bind for Solaris (11.4 has it,
-// `<sys/uio.h>`).
+// `pwritev`, which the `libc` crate does not bind for Solaris. Solaris 11.4
+// has it, in `<sys/uio.h>`.
 #[cfg(target_os = "solaris")]
 extern "C" {
     #[link_name = "pwritev"]
@@ -168,9 +173,9 @@ extern "C" {
     ) -> libc::ssize_t;
 }
 
-/// `pwritev`: write `bufs` back to back starting at `offset`, in one system
-/// call where possible. Returns the number of bytes written by that call
-/// (callers loop on short writes, as `mdb_page_flush` does).
+/// `pwritev`: writes `bufs` back to back starting at `offset`, in one
+/// system call where possible. Returns the number of bytes written by that
+/// call. Callers loop on short writes, as `mdb_page_flush` does.
 #[allow(dead_code)] // used by the write path (stage 2)
 pub fn pwritev(file: &File, bufs: &[&[u8]], offset: u64) -> io::Result<usize> {
     let iov: Vec<libc::iovec> = bufs
@@ -182,7 +187,7 @@ pub fn pwritev(file: &File, bufs: &[&[u8]], offset: u64) -> io::Result<usize> {
         .collect();
     loop {
         // SAFETY: every iovec points at a live, readable slice of the stated
-        // length for the duration of the call; the fd is valid.
+        // length for the duration of the call. The fd is valid.
         let n = unsafe {
             sys_pwritev(
                 file.as_raw_fd(),
@@ -201,14 +206,17 @@ pub fn pwritev(file: &File, bufs: &[&[u8]], offset: u64) -> io::Result<usize> {
     }
 }
 
-/// `MDB_FDATASYNC`: `fdatasync` on Linux and FreeBSD, `fcntl(F_FULLFSYNC)`
-/// on macOS (plain `fsync` does not flush the drive cache there), `fsync`
-/// on OpenBSD, NetBSD, DragonFly and Android, as C 0.9 picks for them
-/// (mdb.c lines 136-151; FreeBSD has `fdatasync` from 11.1 on).
+/// `MDB_FDATASYNC`, as C 0.9 picks it for each system (mdb.c lines
+/// 136-151):
+///
+/// * `fdatasync` on Linux and FreeBSD. FreeBSD has it from 11.1 on.
+/// * `fcntl(F_FULLFSYNC)` on macOS, where a plain `fsync` does not flush
+///   the drive cache.
+/// * `fsync` on OpenBSD, NetBSD, DragonFly and Android.
 pub fn fdatasync(file: &File) -> io::Result<()> {
     loop {
         #[cfg(target_vendor = "apple")]
-        // SAFETY: valid fd; F_FULLFSYNC takes no argument.
+        // SAFETY: the fd is valid. F_FULLFSYNC takes no argument.
         let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) };
         #[cfg(any(
             target_os = "openbsd",
@@ -253,25 +261,30 @@ pub fn fsync(file: &File) -> io::Result<()> {
     }
 }
 
-/// Asks the OS not to cache what is written through `file` (as
-/// `mdb_fopen` does for `mdb_env_copy` targets): `F_NOCACHE` on macOS,
-/// `O_DIRECT` elsewhere, nothing on OpenBSD and Solaris (which have
-/// neither; the `libc` crate has a value for Solaris, which Solaris does
-/// not know). Best
-/// effort, failures are ignored like in C. With `O_DIRECT`, writes must
-/// come from buffers aligned to the OS page size and have sizes that are
-/// multiples of it.
+/// Asks the OS not to cache what is written through `file`, as `mdb_fopen`
+/// does for the targets of `mdb_env_copy`:
+///
+/// * `F_NOCACHE` on macOS,
+/// * `O_DIRECT` elsewhere,
+/// * nothing on OpenBSD and Solaris, which have neither. The `libc` crate
+///   has a value for Solaris, which Solaris does not know.
+///
+/// This is best effort. Failures are ignored, like in C.
+///
+/// With `O_DIRECT`, writes must come from buffers aligned to the OS page
+/// size, and their sizes must be multiples of it.
 pub fn set_nocache(file: &File) {
     let fd = file.as_raw_fd();
     #[cfg(target_vendor = "apple")]
-    // SAFETY: valid fd; F_NOCACHE takes an int argument.
+    // SAFETY: the fd is valid. F_NOCACHE takes an int argument.
     unsafe {
         libc::fcntl(fd, libc::F_NOCACHE, 1);
     }
     #[cfg(target_os = "openbsd")]
     let _ = fd;
     #[cfg(not(any(target_vendor = "apple", target_os = "openbsd")))]
-    // SAFETY: valid fd; F_GETFL/F_SETFL take no pointer arguments.
+    // SAFETY: the fd is valid. F_GETFL and F_SETFL take no pointer
+    // arguments.
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL);
         if flags != -1 && !cfg!(target_os = "solaris") {
@@ -280,12 +293,13 @@ pub fn set_nocache(file: &File) {
     }
 }
 
-/// Closes `file`, reporting an error from `close` (which `File`'s `Drop`
-/// ignores; `mdb_env_copy2` reports it).
+/// Closes `file` and reports an error from `close`. The `Drop` of `File`
+/// ignores such an error, and `mdb_env_copy2` reports it.
 pub fn close(file: File) -> io::Result<()> {
     use std::os::fd::IntoRawFd;
     let fd = file.into_raw_fd();
-    // SAFETY: we own fd (taken from the File) and close it exactly once.
+    // SAFETY: we own the fd, which was taken from the File, and close it
+    // exactly once.
     if unsafe { libc::close(fd) } == 0 {
         Ok(())
     } else {
@@ -294,20 +308,20 @@ pub fn close(file: File) -> io::Result<()> {
 }
 
 /// `MDB_DSYNC`, the flag that makes writes through the meta-page
-/// descriptor (`me_mfd`) synchronous: `O_DSYNC`, or `O_SYNC` where there is
-/// none (DragonFly), as mdb.c (line 457) chooses.
+/// descriptor (`me_mfd`) synchronous. It is `O_DSYNC`, or `O_SYNC` where
+/// there is none, which is DragonFly. mdb.c (line 457) chooses the same.
 #[cfg(not(target_os = "dragonfly"))]
 pub const MDB_DSYNC: libc::c_int = libc::O_DSYNC;
 /// `MDB_DSYNC`, the flag that makes writes through the meta-page
-/// descriptor (`me_mfd`) synchronous: `O_DSYNC`, or `O_SYNC` where there is
-/// none (DragonFly), as mdb.c (line 457) chooses.
+/// descriptor (`me_mfd`) synchronous. It is `O_DSYNC`, or `O_SYNC` where
+/// there is none, which is DragonFly. mdb.c (line 457) chooses the same.
 #[cfg(target_os = "dragonfly")]
 pub const MDB_DSYNC: libc::c_int = libc::O_SYNC;
 
 /// `true` where data written to the file through a descriptor does not
-/// show in a shared map of it until the map's copy is invalidated
-/// ([`DataMap::invalidate`], C's `MDB_Invalidate`): OpenBSD, which has no
-/// unified buffer cache (mdb.c lines 86-93).
+/// show in a shared map of it until the copy of the map is invalidated
+/// ([`DataMap::invalidate`], C's `MDB_Invalidate`). That is OpenBSD, which
+/// has no unified buffer cache (mdb.c lines 86-93).
 pub const MAP_NEEDS_INVALIDATE: bool = cfg!(target_os = "openbsd");
 
 /// `ftruncate`.
@@ -330,44 +344,56 @@ pub fn file_size(file: &File) -> io::Result<u64> {
 /// into it ([`MapPage`](super::MapPage)) and write the meta page through it
 /// ([`DataMap::write_meta`]).
 ///
-/// The map may be longer than the file (`map_size` is the maximum database
-/// size); touching a page beyond the end of the file would raise `SIGBUS`,
-/// so [`DataMap::slice`] also checks against the file size, re-reading it
-/// (one `fstat`) only when an access goes past the last size seen.
+/// The map may be longer than the file, because `map_size` is the maximum
+/// database size. Touching a page beyond the end of the file would raise
+/// `SIGBUS`. So [`DataMap::slice`] also checks against the file size. It
+/// reads the size again, with one `fstat`, only when an access goes past
+/// the last size seen.
 ///
 /// # Why handing out `&[u8]` into this map is sound
 ///
-/// Other processes write the file while we read it. LMDB's MVCC invariant,
-/// which the C implementation relies on just the same, is that a page
-/// reachable from a snapshot is never modified while a reader slot pins that
-/// snapshot: writers only reuse pages freed by transactions older than every
-/// active reader (`mdb_find_oldest`). Without a lock file (`MDB_NOLOCK`) the
-/// environment's in-memory reader table stands in for the slots of this
-/// process's readers (C has none there); other processes then must not
-/// write while we read, which `MDB_NOLOCK` makes the caller's job, as in C.
-/// Slices handed out by `slice` are only
-/// for such pages, and their lifetime is bounded by the read transaction
-/// that pins the snapshot. The two meta pages *are* rewritten under readers;
-/// they are only ever read through [`DataMap::read_volatile`] into a private
-/// copy, and `slice` refuses them ([`DataMap::with_meta_pages`]).
+/// Other processes write the file while we read it. LMDB's MVCC invariant
+/// is that a page reachable from a snapshot is never modified while a
+/// reader slot pins that snapshot. Writers only reuse pages freed by
+/// transactions older than every active reader (`mdb_find_oldest`). The C
+/// implementation relies on the invariant just the same.
 ///
-/// What `slice` cannot check is that a page belongs to a pinned snapshot:
-/// that is the contract of its (crate-internal) callers, `TxnCore::page`
-/// and friends, which bound every page number by the snapshot's
-/// `next_pgno`. Pages past the end of the file are refused, so a file that
-/// is shorter than its meta pages claim yields errors, not `SIGBUS`. A file
-/// that shrinks *while mapped* (truncated by another program, outside the
-/// LMDB protocol) can still raise `SIGBUS` for pages seen before, as in C.
+/// Without a lock file (`MDB_NOLOCK`) the in-memory reader table of the
+/// environment stands in for the slots of the readers of this process. C
+/// has none there. Other processes then must not write while we read.
+/// `MDB_NOLOCK` makes that the job of the caller, as in C.
 ///
-/// The MVCC invariant is upheld by the writers, so it also rests on what
-/// they read: the data file and the reader table in the lock file. Some
-/// damage breaks it, for C and for us alike, and cannot be detected
-/// cheaply. Each of these makes a writer, in this process or another,
-/// rewrite a page that a read transaction may be looking at:
+/// Slices handed out by `slice` are only for such pages. Their lifetime is
+/// bounded by the read transaction that pins the snapshot.
 ///
-/// * A free-list record that lists a page still reachable from a live
-///   snapshot. Records that name meta pages or pages past the snapshot
-///   are refused (see `core::freelist`).
+/// The two meta pages *are* rewritten under readers. They are only ever
+/// read through [`DataMap::read_volatile`] into a private copy, and
+/// `slice` refuses them ([`DataMap::with_meta_pages`]).
+///
+/// # What `slice` cannot check
+///
+/// `slice` cannot check that a page belongs to a pinned snapshot. That is
+/// the contract of its callers, which are internal to the crate:
+/// `TxnCore::page` and friends. They bound every page number by the
+/// `next_pgno` of the snapshot.
+///
+/// Pages past the end of the file are refused. So a file that is shorter
+/// than its meta pages claim yields errors, not `SIGBUS`. A file that
+/// shrinks *while mapped* can still raise `SIGBUS` for pages seen before,
+/// as in C. That happens when another program truncates it, outside the
+/// LMDB protocol.
+///
+/// # Damage that breaks the invariant
+///
+/// The writers uphold the MVCC invariant. So it also rests on what they
+/// read: the data file and the reader table in the lock file. Some damage
+/// breaks it, for C and for us alike, and cannot be detected cheaply.
+/// Each of these makes a writer, in this process or another, rewrite a
+/// page that a read transaction may be looking at:
+///
+/// * A free-list record that lists a page which is still reachable from a
+///   live snapshot. Free-list records that name meta pages or pages past
+///   the snapshot are refused, see `core::freelist`.
 /// * A lock file into which another program wrote a too-high `mti_txnid`,
 ///   or in which it cleared a live reader slot.
 /// * A data file in which two trees, or two places of one tree, reference
@@ -376,21 +402,28 @@ pub fn file_size(file: &File) -> io::Result<u64> {
 ///   points at it. Finding this would take a walk of the whole database
 ///   before every write, so it is not checked, as in C.
 /// * A process that writes an `MDB_NOLOCK` environment that another
-///   process reads. This is the misuse `lmdb.h` warns about.
+///   process reads. This is the misuse that `lmdb.h` warns about.
 ///
-/// The page then changes under a live `&[u8]`. Every access to page
-/// contents is a bounds check against the slice's length, which does not
-/// change. So in practice the reader sees wrong data or gets
-/// `MDB_CORRUPTED`. Formally it is undefined behaviour in Rust, which is
-/// why it is listed with the residual risks (`rlmdb-capi/DETAILS.md`,
-/// "Undefined behaviour that remains").
+/// The page then changes under a live `&[u8]`.
 ///
-/// A writable map adds this process's own writer to those writers: it
-/// writes the pages it allocated (free pages, which no snapshot reaches)
-/// through [`MapPage`](super::MapPage)s, of which there is at most one per
-/// page (see there), and the meta pages with volatile writes. Readers in
-/// this process see those pages only after a commit made them part of a
-/// snapshot, just as they see pages written with `pwrite`.
+/// Every access to page contents is a bounds check against the length of
+/// the slice, which does not change. So in practice the reader sees wrong
+/// data or gets `MDB_CORRUPTED`. Formally it is undefined behaviour in
+/// Rust. That is why it is listed with the residual risks
+/// (`rlmdb-capi/DETAILS.md`, "Undefined behaviour that remains").
+///
+/// # A writable map
+///
+/// With `MDB_WRITEMAP`, the writer of this process writes through the map
+/// too. It writes two kinds of pages:
+///
+/// * The pages it allocated, through [`MapPage`](super::MapPage)s. They
+///   are free pages, which no snapshot reaches. There is at most one
+///   `MapPage` for a page, see there.
+/// * The meta pages, with volatile writes.
+///
+/// Readers in this process see those pages only after a commit made them
+/// part of a snapshot. The same holds for pages written with `pwrite`.
 pub struct DataMap {
     ptr: *mut u8,
     len: usize,
@@ -403,10 +436,11 @@ pub struct DataMap {
     known_file_size: AtomicU64,
 }
 
-// SAFETY: the mapping itself is never changed after creation; concurrent
-// reads from several threads are fine. Writes go only to pages that no
-// other thread reads (a write transaction's own pages, `MapPage`) or are
-// volatile (the meta pages), see the type documentation.
+// SAFETY: the mapping itself is never changed after creation. Concurrent
+// reads from several threads are fine. Writes go only to two kinds of
+// pages, see "A writable map" above. No other thread reads the pages of a
+// write transaction (`MapPage`). The meta pages are written and read with
+// volatile accesses.
 unsafe impl Send for DataMap {}
 // SAFETY: see above.
 unsafe impl Sync for DataMap {}
@@ -429,11 +463,12 @@ impl DataMap {
         if len == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        // Before the mmap: from it until the `DataMap` that unmaps on drop
-        // exists, nothing may fail (an early return would leak the map).
-        // A file that grows meanwhile is seen by `refresh_size`.
+        // The size is read before the mmap. From the mmap until the
+        // `DataMap` that unmaps on drop exists, nothing may fail, because
+        // an early return would leak the map. A file that grows meanwhile
+        // is seen by `refresh_size`.
         let size = file_size(&file)?;
-        // SAFETY: a fresh mapping (addr = NULL) of a valid fd; the kernel
+        // SAFETY: a fresh mapping (addr = NULL) of a valid fd. The kernel
         // validates length and offset.
         let ptr = unsafe {
             libc::mmap(
@@ -453,8 +488,8 @@ impl DataMap {
             return Err(last_error());
         }
         if random {
-            // SAFETY: ptr/len describe the mapping we just created. Failure
-            // is harmless (C ignores it too).
+            // SAFETY: ptr/len describe the mapping we just created. A
+            // failure is harmless, and C ignores it too.
             unsafe {
                 libc::madvise(ptr, len, libc::MADV_RANDOM);
             }
@@ -470,8 +505,8 @@ impl DataMap {
     }
 
     /// Declares the first `len` bytes of the map to be the meta pages,
-    /// which writers rewrite under readers: [`DataMap::slice`] refuses
-    /// them, only [`DataMap::read_volatile`] reads them.
+    /// which writers rewrite under readers. [`DataMap::slice`] refuses
+    /// them. Only [`DataMap::read_volatile`] reads them.
     pub fn with_meta_pages(mut self, len: usize) -> DataMap {
         self.meta_end = len;
         self
@@ -483,7 +518,8 @@ impl DataMap {
         self.len
     }
 
-    /// `true` if the mapping is empty (never: `map_readonly` rejects 0).
+    /// `true` if the mapping is empty. It never is, because `map_readonly`
+    /// rejects 0.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -492,8 +528,8 @@ impl DataMap {
     /// Returns `len` bytes at `offset`, or `None` if the range is outside the
     /// map, overlaps the meta pages or is beyond the end of the data file.
     ///
-    /// Callers must only ask for pages of a snapshot they hold pinned (see
-    /// the type documentation).
+    /// Callers must only ask for pages of a snapshot they hold pinned, see
+    /// the type documentation.
     #[inline]
     pub fn slice(&self, offset: usize, len: usize) -> Option<&[u8]> {
         let end = offset.checked_add(len)?;
@@ -503,10 +539,11 @@ impl DataMap {
         if end as u64 > self.known_file_size.load(Ordering::Relaxed) && !self.refresh_size(end) {
             return None;
         }
-        // SAFETY: [offset, end) lies inside the live mapping (checked above)
-        // and inside the file (so no SIGBUS), past the meta pages. The
-        // mapping lives as long as `self`, and the bytes are not modified
-        // while the caller's snapshot is pinned (type-level documentation).
+        // SAFETY: [offset, end) lies inside the live mapping, which was
+        // checked above. It lies inside the file, so there is no SIGBUS,
+        // and past the meta pages. The mapping lives as long as `self`.
+        // The bytes are not modified while the snapshot of the caller is
+        // pinned, see the type documentation.
         Some(unsafe { std::slice::from_raw_parts(self.ptr.add(offset), len) })
     }
 
@@ -602,15 +639,17 @@ impl DataMap {
         }
     }
 
-    /// `MDB_Invalidate` (OpenBSD only, see [`MAP_NEEDS_INVALIDATE`]): after
-    /// `len` bytes at `offset` of the file were written through a
-    /// descriptor, `msync(MS_INVALIDATE)` drops the map's stale copy of
-    /// them, so the next access reads them from the file. C passes its
-    /// range as is, which `msync` refuses unless it starts on an OS page
-    /// (LMDB 1.0 pages may be smaller); here it is widened to whole OS
-    /// pages. Errors are ignored, as in C. The bytes of every page a
-    /// snapshot can reach do not change (they are re-read as they were),
-    /// so slices handed out stay valid.
+    /// `MDB_Invalidate`, for OpenBSD only, see [`MAP_NEEDS_INVALIDATE`].
+    /// After `len` bytes at `offset` of the file were written through a
+    /// descriptor, `msync(MS_INVALIDATE)` drops the stale copy that the
+    /// map has of them. The next access then reads them from the file.
+    ///
+    /// C passes its range as is. `msync` refuses that unless the range
+    /// starts on an OS page, and LMDB 1.0 pages may be smaller. Here the
+    /// range is widened to whole OS pages. Errors are ignored, as in C.
+    ///
+    /// The bytes of every page that a snapshot can reach do not change:
+    /// they are read again as they were. So slices handed out stay valid.
     pub fn invalidate(&self, offset: u64, len: usize) {
         let os_page = os_page_size();
         let Ok(offset) = usize::try_from(offset) else {
@@ -622,7 +661,7 @@ impl DataMap {
             return;
         }
         // SAFETY: [start, end) lies inside our mapping and starts on an OS
-        // page. MS_INVALIDATE changes no file contents; it only makes the
+        // page. MS_INVALIDATE changes no file contents. It only makes the
         // next access to these pages read them from the file again.
         unsafe {
             libc::msync(
@@ -633,9 +672,10 @@ impl DataMap {
         }
     }
 
-    /// Copies `out.len()` bytes at `offset` with volatile reads, for data
-    /// that other processes may be writing concurrently (the meta pages).
-    /// Returns `false` if the range is not mapped or beyond the file.
+    /// Copies `out.len()` bytes at `offset` with volatile reads. This is
+    /// for data that other processes may be writing concurrently, which
+    /// is the meta pages. Returns `false` if the range is not mapped or
+    /// beyond the file.
     pub fn read_volatile(&self, offset: usize, out: &mut [u8]) -> bool {
         let Some(end) = offset.checked_add(out.len()) else {
             return false;
@@ -648,7 +688,7 @@ impl DataMap {
         }
         for (i, b) in out.iter_mut().enumerate() {
             // SAFETY: offset + i < end <= len, inside the mapping and file.
-            // A volatile byte read cannot be torn or elided; concurrent
+            // A volatile byte read cannot be torn or elided. Concurrent
             // writes by other processes are expected and tolerated.
             *b = unsafe { ptr::read_volatile(self.ptr.add(offset + i)) };
         }
@@ -669,7 +709,8 @@ impl std::fmt::Debug for DataMap {
 impl Drop for DataMap {
     fn drop(&mut self) {
         // SAFETY: ptr/len describe a mapping created in map_readonly that has
-        // not been unmapped; no slices outlive `self` (they borrow it).
+        // not been unmapped. No slices outlive `self`, because they borrow
+        // it.
         unsafe {
             libc::munmap(self.ptr as *mut libc::c_void, self.len);
         }
@@ -683,18 +724,20 @@ impl Drop for DataMap {
 /// A read/write `MAP_SHARED` map of the lock file (`me_txns`).
 ///
 /// All accesses to the shared reader table go through atomic operations on
-/// naturally aligned words, which is how the C code's `volatile` fields
-/// behave on every supported CPU, and is well defined for memory shared
-/// between processes. Offsets come from `format::lockfile`; an offset
-/// outside the map or misaligned is a programming error and panics.
+/// naturally aligned words. That is how the `volatile` fields of the C
+/// code behave on every supported CPU, and it is well defined for memory
+/// shared between processes.
+///
+/// Offsets come from `format::lockfile`. An offset outside the map or a
+/// misaligned one is a programming error and panics.
 pub struct LockMap {
     ptr: *mut u8,
     len: usize,
 }
 
 // SAFETY: the mapping is shared memory designed for concurrent access from
-// many threads and processes; every access is atomic (or happens while the
-// caller has exclusive use, see `write_bytes`).
+// many threads and processes. Every access is atomic, or happens while the
+// caller has exclusive use, see `write_bytes`.
 unsafe impl Send for LockMap {}
 // SAFETY: as above.
 unsafe impl Sync for LockMap {}
@@ -731,7 +774,8 @@ impl LockMap {
         self.len
     }
 
-    /// `true` if the mapping is empty (never: `map` rejects 0).
+    /// `true` if the mapping is empty. It never is, because `map` rejects
+    /// 0.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -744,7 +788,7 @@ impl LockMap {
             "lock file access out of bounds or misaligned: {offset}+{size} of {}",
             self.len
         );
-        // SAFETY: offset + size <= len (asserted), so the result stays
+        // SAFETY: offset + size <= len was asserted, so the result stays
         // inside the mapping.
         unsafe { self.ptr.add(offset) }
     }
@@ -752,9 +796,9 @@ impl LockMap {
     #[inline]
     fn atomic_u32(&self, offset: usize) -> &AtomicU32 {
         let p = self.checked_ptr(offset, 4) as *mut u32;
-        // SAFETY: p is in bounds, 4-byte aligned (mmap is page aligned and
-        // offset % 4 == 0), and valid for the lifetime of &self. All access
-        // to this word is atomic.
+        // SAFETY: p is in bounds and 4-byte aligned, because mmap is page
+        // aligned and offset % 4 == 0. It is valid for the lifetime of
+        // &self. All access to this word is atomic.
         unsafe { AtomicU32::from_ptr(p) }
     }
 
@@ -808,9 +852,9 @@ impl LockMap {
         self.atomic_u64(offset).store(v, Ordering::SeqCst)
     }
 
-    /// Copies `len` bytes at `offset` (volatile byte reads), e.g. a
-    /// semaphore name or the header. Used by the lock-file layouts that
-    /// store semaphore names; dead code on the mutex layouts.
+    /// Copies `len` bytes at `offset` with volatile byte reads, e.g. a
+    /// semaphore name or the header. The lock-file layouts that store
+    /// semaphore names use it. It is dead code on the mutex layouts.
     #[cfg_attr(
         not(any(
             target_vendor = "apple",
@@ -829,8 +873,9 @@ impl LockMap {
             .collect()
     }
 
-    /// Writes bytes at `offset` (volatile byte writes). Only used while the
-    /// caller holds the exclusive file lock and initialises the table.
+    /// Writes bytes at `offset` with volatile byte writes. It is only used
+    /// while the caller holds the exclusive file lock and initialises the
+    /// table.
     #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
     pub fn write_bytes(&self, offset: usize, bytes: &[u8]) {
         let p = self.checked_ptr(offset, 1);
@@ -839,14 +884,15 @@ impl LockMap {
             "lock file write out of bounds"
         );
         for (i, b) in bytes.iter().enumerate() {
-            // SAFETY: in bounds (asserted); nobody else uses the table while
-            // we hold the exclusive lock.
+            // SAFETY: in bounds, which was asserted. Nobody else uses the
+            // table while we hold the exclusive lock.
             unsafe { ptr::write_volatile(p.add(i), *b) };
         }
     }
 
-    /// Raw pointer to `size` bytes at `offset` with the given alignment, for
-    /// the pthread mutexes that live in the lock file (Linux).
+    /// Returns a raw pointer to `size` bytes at `offset` with the given
+    /// alignment. It is for the pthread mutexes that live in the lock file
+    /// (Linux).
     #[cfg_attr(target_vendor = "apple", allow(dead_code))]
     pub(crate) fn raw_ptr(&self, offset: usize, size: usize, align: usize) -> *mut u8 {
         assert!(offset % align == 0, "misaligned lock file object");
@@ -857,7 +903,7 @@ impl LockMap {
 
 impl Drop for LockMap {
     fn drop(&mut self) {
-        // SAFETY: ptr/len describe our mapping; nothing borrows it any more.
+        // SAFETY: ptr/len describe our mapping. Nothing borrows it any more.
         unsafe {
             libc::munmap(self.ptr as *mut libc::c_void, self.len);
         }
@@ -865,9 +911,10 @@ impl Drop for LockMap {
 }
 
 // ---------------------------------------------------------------------------
-// The parts of the interface Windows does differently (`windows.rs`): how
-// files are opened and identified, the lock-file protocol steps, process
-// liveness. On Unix they are the plain calls the engine used to make itself.
+// The parts of the interface that Windows does differently (`windows.rs`):
+// how files are opened and identified, the steps of the lock-file protocol,
+// and process liveness. On Unix they are the plain calls that the engine
+// used to make itself.
 // ---------------------------------------------------------------------------
 
 /// The descriptor type `copy_to_fd` takes (`mdb_filehandle_t` is an `int`).
@@ -887,9 +934,9 @@ pub fn sync_write_options(opts: &mut std::fs::OpenOptions) -> &mut std::fs::Open
     opts.custom_flags(MDB_DSYNC)
 }
 
-/// `MDB_O_COPY`: creates the target of `mdb_env_copy2` (`O_EXCL`, mode
-/// `0666` before the umask); `nocache` then asks the OS not to cache it
-/// ([`set_nocache`]).
+/// `MDB_O_COPY`: creates the target of `mdb_env_copy2`, with `O_EXCL` and
+/// mode `0666` before the umask. `nocache` then asks the OS not to cache
+/// it ([`set_nocache`]).
 pub fn open_copy_target(path: &std::path::Path, nocache: bool) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
@@ -903,9 +950,9 @@ pub fn open_copy_target(path: &std::path::Path, nocache: bool) -> io::Result<Fil
     Ok(file)
 }
 
-/// `true` if `e`, from opening `_path`, says the file does not exist
-/// (`ENOENT`, also for a missing directory; a file where a directory should
-/// be is `ENOTDIR`).
+/// `true` if `e`, from opening `_path`, says that the file does not exist.
+/// That is `ENOENT`, also for a missing directory. A file where a
+/// directory should be is `ENOTDIR`.
 pub fn is_missing(e: &io::Error, _path: &std::path::Path) -> bool {
     e.kind() == io::ErrorKind::NotFound
 }
@@ -922,11 +969,13 @@ pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
     Ok((meta.dev(), meta.ino()))
 }
 
-/// Maps the data file of an environment (of any format), read-only or
-/// (`writable`, `MDB_WRITEMAP`) for writing too: [`DataMap::map`]. (Windows
-/// maps 0.9 and 1.0 files the way their C releases do there.) A writable
-/// map needs the file to be as long as the map
-/// ([`map_needs_file_length`]).
+/// Maps the data file of an environment, of any format, with
+/// [`DataMap::map`]. The map is read-only, or also writable with
+/// `writable` (`MDB_WRITEMAP`). Windows maps 0.9 and 1.0 files the way
+/// their C releases do there.
+///
+/// A writable map needs the file to be as long as the map, see
+/// [`map_needs_file_length`].
 pub fn map_data(
     file: File,
     len: usize,
@@ -938,17 +987,21 @@ pub fn map_data(
 }
 
 /// Whether a map of a `format` data file needs the file to be as long as
-/// the map before it is mapped: only a writable one (`MDB_WRITEMAP`; C's
-/// `mdb_env_map` sets the length with `ftruncate`), whose pages are
-/// written through it, which past the end of the file would raise
-/// `SIGBUS`. A read-only map may reach past the end of the file.
+/// the map before it is mapped.
+///
+/// Only a writable map (`MDB_WRITEMAP`) needs that. Its pages are written
+/// through the map, and a write past the end of the file would raise
+/// `SIGBUS`. C's `mdb_env_map` sets the length with `ftruncate`. A
+/// read-only map may reach past the end of the file.
 pub fn map_needs_file_length(_format: crate::format::layout::Format, writable: bool) -> bool {
     writable
 }
 
-/// Extends `file` to `len` bytes if it is shorter, never shortening it
-/// (C's `ftruncate` may shorten it, `KNOWN_C_BUGS.md` row 57). Needed
-/// before a writable map ([`map_needs_file_length`]).
+/// Extends `file` to `len` bytes if it is shorter. It never shortens the
+/// file. C's `ftruncate` may shorten it (`KNOWN_C_BUGS.md` row 57).
+///
+/// A writable map needs this before mapping, see
+/// [`map_needs_file_length`].
 pub fn extend_file(file: &File, len: u64) -> io::Result<()> {
     if file_size(file)? >= len {
         return Ok(());
@@ -957,13 +1010,13 @@ pub fn extend_file(file: &File, len: u64) -> io::Result<()> {
 }
 
 /// `mdb_env_share_locks`: turns our exclusive lock on byte 0 of the lock
-/// file into a shared one (an `F_SETLK` converts it).
+/// file into a shared one. An `F_SETLK` converts it.
 pub fn downgrade_lock(file: &File) -> io::Result<()> {
     lock_byte(file, 0, LockKind::Shared, false)
 }
 
-/// Nothing to do before the lock file is closed: closing it releases the
-/// process's record locks.
+/// Nothing to do before the lock file is closed. Closing it releases the
+/// record locks of the process.
 pub fn unlock_lock_file(_file: &File) {}
 
 /// `mdb_reader_pid(Pidset)`: the exclusive lock on byte `pid` of the lock
@@ -972,18 +1025,20 @@ pub fn set_pid_lock(file: &File, pid: i32) -> io::Result<()> {
     lock_byte(file, pid as u64, LockKind::Exclusive, false)
 }
 
-/// `mdb_reader_pid(Pidcheck)`: `false` only if the process is certainly
-/// dead (nobody holds the lock on byte `pid`).
+/// `mdb_reader_pid(Pidcheck)`: returns `false` only if the process is
+/// certainly dead, which means that nobody holds the lock on byte `pid`.
 pub fn pid_alive(file: &File, pid: i32) -> bool {
     probe_lock(file, pid as u64).unwrap_or(true)
 }
 
-/// For tests on OpenBSD ([`flush_file_maps`](super::flush_file_maps),
-/// [`invalidate_file`](super::invalidate_file)): `msync(flags)` over a
-/// temporary read-only map of the whole of `file`, through the caller's
-/// descriptor. No second descriptor: closing one would release every
-/// `fcntl` lock the process holds on the file (the environment's shared
-/// lock on a lock file among them).
+/// `msync(flags)` over a temporary read-only map of the whole of `file`,
+/// through the descriptor of the caller. It is for tests on OpenBSD
+/// ([`flush_file_maps`](super::flush_file_maps),
+/// [`invalidate_file`](super::invalidate_file)).
+///
+/// It opens no second descriptor. Closing one would release every `fcntl`
+/// lock that the process holds on the file, among them the shared lock of
+/// the environment on a lock file.
 #[cfg(target_os = "openbsd")]
 pub fn msync_file(file: &File, flags: libc::c_int) -> io::Result<()> {
     let len =
@@ -991,8 +1046,8 @@ pub fn msync_file(file: &File, flags: libc::c_int) -> io::Result<()> {
     if len == 0 {
         return Ok(());
     }
-    // SAFETY: a fresh read-only shared mapping of a valid descriptor,
-    // unmapped below; msync changes no file contents.
+    // SAFETY: a fresh read-only shared mapping of a valid descriptor, which
+    // is unmapped below. msync changes no file contents.
     unsafe {
         let ptr = libc::mmap(
             ptr::null_mut(),
@@ -1054,9 +1109,9 @@ mod tests {
         assert_eq!(buf, [7, 7, 9, 9]);
     }
 
-    /// `invalidate` (only called on OpenBSD) accepts any range: pages
-    /// written through the descriptor read back through the map, and ranges
-    /// that are unaligned or reach past the map do no harm.
+    /// `invalidate` accepts any range. It is only called on OpenBSD. Pages
+    /// written through the descriptor read back through the map, and
+    /// ranges that are unaligned or reach past the map do no harm.
     #[test]
     fn data_map_invalidate() {
         let f = tempfile::tempfile().unwrap();
@@ -1084,9 +1139,9 @@ mod tests {
         m.write_bytes(8, b"/MDBr");
         assert_eq!(m.read_bytes(8, 5), b"/MDBr");
         // The stores reach the file. Not on OpenBSD, whose page cache is
-        // not the buffer cache: a store through the map shows in `read`
-        // only after an `msync`, and the library never reads the lock
-        // file through its descriptor (C does not either).
+        // not the buffer cache. There a store through the map shows in
+        // `read` only after an `msync`. The library never reads the lock
+        // file through its descriptor, and C does not either.
         if !cfg!(target_os = "openbsd") {
             let mut back = [0u8; 8];
             read_at(&f, &mut back, 64).unwrap();

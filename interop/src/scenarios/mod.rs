@@ -1,38 +1,61 @@
 //! The interop test scenarios.
 //!
-//! Every scenario is a function `fn(Pair) -> Result<()>`: the
-//! [`Pair::writer`] peer creates environments and writes, the
-//! [`Pair::reader`] peer reads, checks and audits (as does the C peer, the
-//! reference); the scenarios in [`bidir`] let the reader write too, those
-//! in [`readers`](mod@readers) are about the reader table and the lock file,
-//! the one in [`two_phase`] about LMDB 1.0's two-phase commit.
-//! [`scenario_tests!`](crate::scenario_tests) turns all of them into
-//! `#[test]`s for one pair; `tests/` has one file per ordered pair of the
-//! three peers of each format (`c_vs_c.rs`, `rust_writes_c_reads.rs`, ...,
-//! and for LMDB 1.0 `c10_vs_c10.rs`, `rust_writes_c10_reads.rs`,
-//! `rust_vs_rust10.rs`, ...). The scenarios in [`all_peers`] use all three
-//! peers of a format at once and do not take a pair; those in [`mixed`]
-//! have environments of both formats open at once.
+//! # Scenarios and pairs
 //!
-//! A pair has a format ([`Pair::format`]): its environments are created
-//! in it, and the C peer of that release ([`Pair::reference`]: `cpeer` for
-//! 0.9, `cpeer10` for 1.0) is the reference that verifies and audits
-//! everything, as do the C tools of that release ([`crate::tools`]).
+//! Every scenario is a function `fn(Pair) -> Result<()>`. The
+//! [`Pair::writer`] peer creates environments and writes. The
+//! [`Pair::reader`] peer reads, checks and audits. So does the C peer,
+//! which is the reference.
 //!
-//! To add a scenario: write the function here (or in [`bidir`] or
-//! [`readers`](mod@readers)) and add its name to the list in
+//! Some scenarios live in modules of their own:
+//!
+//! * In [`bidir`] the reader writes too.
+//! * [`readers`](mod@readers) is about the reader table and the lock file.
+//! * [`two_phase`] is about LMDB 1.0's two-phase commit.
+//! * The scenarios in [`all_peers`] use all three peers of a format at
+//!   once and do not take a pair.
+//! * The scenarios in [`mixed`] have environments of both formats open at
+//!   once.
+//!
+//! [`scenario_tests!`](crate::scenario_tests) turns the scenarios that
+//! take a pair into `#[test]`s for one pair. `tests/` has one file per
+//! ordered pair of the three peers of each format:
+//!
+//! * `c_vs_c.rs`, `rust_writes_c_reads.rs`, ... for LMDB 0.9,
+//! * `c10_vs_c10.rs`, `rust_writes_c10_reads.rs`, `rust_vs_rust10.rs`, ...
+//!   for LMDB 1.0.
+//!
+//! # Formats
+//!
+//! A pair has a format, [`Pair::format`]. Its environments are created in
+//! that format. The C peer of that release is the reference that verifies
+//! and audits everything. [`Pair::reference`] returns it: `cpeer` for 0.9
+//! and `cpeer10` for 1.0. The C tools of that release check too
+//! ([`crate::tools`]).
+//!
+//! # Adding a scenario
+//!
+//! Write the function here, in [`bidir`] or in [`readers`](mod@readers).
+//! Then add its name to the list in
 //! [`__scenario_list!`](crate::__scenario_list).
 //!
-//! Durations: loops run for [`loop_secs`] (`$INTEROP_LOOP_SECS`, default
-//! 1.5 s); every scenario should finish in well under 10 s.
+//! # Durations
 //!
-//! Peers that do not implement a command yet (`rpeer` while `rlmdb`
-//! lacks a feature, `COnRust` while `rlmdb-capi` returns `ENOSYS`) are
-//! handled in two ways, both reported with a `[interop] SKIPPED` line on
-//! the real stderr (visible without `--nocapture`): a step that some other
-//! peer could do just as well runs on the pair's C peer instead
-//! ([`Pair::capable`]); otherwise
-//! the scenario stops and the test passes as skipped.
+//! Loops run for [`loop_secs`]. That is `$INTEROP_LOOP_SECS`, and 1.5 s by
+//! default. Every scenario should finish in well under 10 s.
+//!
+//! # Commands that a peer lacks
+//!
+//! A peer may not implement a command yet: `rpeer` while `rlmdb` lacks a
+//! feature, `COnRust` while `rlmdb-capi` returns `ENOSYS`. A scenario
+//! handles that in one of two ways:
+//!
+//! * A step that some other peer could do just as well runs on the C peer
+//!   of the pair instead ([`Pair::capable`]).
+//! * Otherwise the scenario stops and the test passes as skipped.
+//!
+//! Both are reported with a `[interop] SKIPPED` line on the real stderr,
+//! which is visible without `--nocapture`.
 
 pub mod all_peers;
 pub mod bidir;
@@ -65,7 +88,8 @@ pub struct Pair {
     pub reader: Peer,
     /// The data-file format of the environments the scenario creates.
     pub format: Format,
-    /// Their page size (LMDB 1.0 only); `None` is the OS page size.
+    /// The page size of these environments, for LMDB 1.0 only. `None` is
+    /// the OS page size.
     pub page_size: Option<u32>,
 }
 
@@ -95,8 +119,8 @@ impl Pair {
     ///
     /// # Panics
     ///
-    /// If a peer cannot open such environments ([`Peer::handles`]: `C`
-    /// is 0.9 only, `C10` 1.0 only).
+    /// If a peer cannot open such environments. [`Peer::handles`] tells:
+    /// `C` opens 0.9 only and `C10` 1.0 only.
     pub fn with_format(writer: Peer, reader: Peer, format: Format) -> Pair {
         for peer in [writer, reader] {
             assert!(
@@ -126,9 +150,11 @@ impl Pair {
         }
     }
 
-    /// Why the pair cannot run here, if it cannot: a peer of it is
-    /// [`Peer::unavailable`] for the pair's format (the external peer when
-    /// `$INTEROP_PEER` is not set, or when it does not open the format).
+    /// Why the pair cannot run here, or `None` if it can.
+    ///
+    /// It cannot if one of its peers is [`Peer::unavailable`] for the
+    /// format of the pair. That is the external peer when `$INTEROP_PEER`
+    /// is not set, or when it does not open the format.
     /// [`scenario_tests!`](crate::scenario_tests) skips such tests.
     pub fn unavailable(&self) -> Option<String> {
         self.peers()
@@ -136,8 +162,10 @@ impl Pair {
             .find_map(|peer| peer.unavailable(self.format))
     }
 
-    /// The C peer of the pair's format: the reference implementation, which
-    /// verifies and audits in every scenario ([`Peer::reference`]).
+    /// The C peer of the pair's format ([`Peer::reference`]).
+    ///
+    /// It is the reference implementation, which verifies and audits in
+    /// every scenario.
     pub fn reference(&self) -> Peer {
         Peer::reference(self.format)
     }
@@ -153,9 +181,11 @@ impl Pair {
         env.with_format(self.format).with_page_size(self.page_size)
     }
 
-    /// A value size of at least `n` bytes that needs overflow pages: `n`,
-    /// which does at the OS page size, or more than half of a larger page
-    /// size the pair asks for (64 KiB pages hold values of 32 KB inline).
+    /// A value size of at least `n` bytes that needs overflow pages.
+    ///
+    /// At the OS page size `n` itself does. With a larger page size that
+    /// the pair asks for, the result is more than half a page. Pages of
+    /// 64 KiB hold values of 32 KB inline.
     fn overflowing(&self, n: u32) -> u32 {
         match self.page_size {
             Some(ps) if n <= ps / 2 => ps / 2 + 1,
@@ -163,24 +193,40 @@ impl Pair {
         }
     }
 
-    /// `n`, a number of keys, of duplicates per key or of items per
-    /// transaction chosen for 4 KiB pages, for the pair's page size, so
-    /// that a scenario writes about as many pages whatever the page size,
-    /// not as many items: `n` at the OS page size (the files are those of
-    /// the other pairs of the format) and on larger pages, `n * page_size
-    /// / 4096` on smaller ones. At 256-byte pages that is a sixteenth: as
-    /// many leaves as at 4 KiB, so trees at least as deep (branch pages
-    /// hold fewer keys too), sub-DBs of as many pages and overflow values
-    /// in as many overflow pages, where 16 times the items made 16 times
-    /// the pages. Never below `MIN_SCALED` (6; or `n` if that is smaller):
-    /// at least two overflow values in a `--big` set (every third item),
-    /// several items per transaction.
+    /// Scales `n` to the page size of the pair.
     ///
-    /// Scale the dimension that makes the pages: the keys of a plain DB
-    /// or of DUPSORT keys with a few duplicates each (sub-pages), the
-    /// duplicates per key where each key has a sub-DB (their keys are how
-    /// many sub-DBs there are), and the items per transaction with the
-    /// items, which keeps about as many transactions.
+    /// `n` is a number of keys, of duplicates per key or of items per
+    /// transaction, chosen for 4 KiB pages. With the result a scenario
+    /// writes about as many pages whatever the page size, not as many
+    /// items:
+    ///
+    /// * At the OS page size the result is `n`. The files are then those
+    ///   of the other pairs of the format.
+    /// * On larger pages it is `n` too.
+    /// * On smaller pages it is `n * page_size / 4096`.
+    ///
+    /// At 256-byte pages that is a sixteenth. It gives as many leaves as
+    /// at 4 KiB. The trees are at least as deep, because branch pages hold
+    /// fewer keys too. Sub-DBs have as many pages, and overflow values
+    /// take as many overflow pages. Before the scaling, 16 times the
+    /// items made 16 times the pages.
+    ///
+    /// The result is never below `MIN_SCALED`, which is 6, or below `n` if
+    /// `n` is smaller. That keeps at least two overflow values in a
+    /// `--big` set, where every third item is one, and several items per
+    /// transaction.
+    ///
+    /// # What to scale
+    ///
+    /// Scale the dimension that makes the pages:
+    ///
+    /// * The keys of a plain DB.
+    /// * The keys of a DUPSORT DB whose keys have a few duplicates each,
+    ///   in sub-pages.
+    /// * The duplicates per key where each key has a sub-DB. The number of
+    ///   keys is then the number of sub-DBs.
+    /// * The items per transaction together with the items. That keeps
+    ///   about as many transactions.
     pub fn scaled(&self, n: u32) -> u32 {
         match self.page_size {
             Some(ps) if ps < SIZES_PAGE_SIZE => {
@@ -192,12 +238,17 @@ impl Pair {
         }
     }
 
-    /// At least `n` duplicates (chosen for 4 KiB pages, see
-    /// [`scaled`](Self::scaled)) of `valsize` bytes per key, enough for
-    /// keys with many of them to need a sub-DB: `n` at the OS page size,
-    /// `n` [`scaled`](Self::scaled) on smaller pages, but at least a page
-    /// of them on every page size the pair asks for (a sub-page grows to
-    /// half a page), which is more than `n` on 64 KiB pages.
+    /// At least `n` duplicates of `valsize` bytes per key, enough for keys
+    /// with many of them to need a sub-DB.
+    ///
+    /// `n` is chosen for 4 KiB pages, see [`scaled`](Self::scaled). The
+    /// result is:
+    ///
+    /// * `n` at the OS page size,
+    /// * `n` [`scaled`](Self::scaled) on smaller pages,
+    /// * but at least a page of them on every page size that the pair asks
+    ///   for, because a sub-page grows to half a page. That is more than
+    ///   `n` on 64 KiB pages.
     fn subdb_dups(&self, n: u32, valsize: u32) -> u32 {
         match self.page_size {
             Some(ps) => self.scaled(n).max(ps / valsize),
@@ -210,9 +261,11 @@ impl Pair {
         self.scaled(n).to_string()
     }
 
-    /// `peer` if it implements `command`, else the reference C peer (which
-    /// implements everything), with a SKIPPED note. For steps whose point
-    /// is not which peer runs them.
+    /// Returns `peer` if it implements `command`.
+    ///
+    /// Otherwise returns the reference C peer, which implements
+    /// everything, and prints a SKIPPED note. This is for steps whose
+    /// point is not which peer runs them.
     pub fn capable(&self, peer: Peer, command: &str) -> Peer {
         if peer.supports(command) {
             peer
@@ -255,8 +308,8 @@ impl Pair {
         v
     }
 
-    /// The peers of the format not in the pair (they run extra reader
-    /// loops).
+    /// The peers of the format that are not in the pair. They run extra
+    /// reader loops.
     pub fn others(&self) -> Vec<Peer> {
         Peer::all(self.format)
             .into_iter()
@@ -275,8 +328,9 @@ impl Pair {
     }
 }
 
-/// Seconds that `writer-loop`/`reader-loop` run in the scenarios:
-/// `$INTEROP_LOOP_SECS`, default 1.5.
+/// The seconds that `writer-loop` and `reader-loop` run in the scenarios.
+///
+/// This is `$INTEROP_LOOP_SECS`, and 1.5 by default.
 pub fn loop_secs() -> f64 {
     std::env::var("INTEROP_LOOP_SECS")
         .ok()
@@ -285,22 +339,30 @@ pub fn loop_secs() -> f64 {
 }
 
 /// The deadline in seconds of the `hold-*` peers that the scenarios start
-/// with `--until-stdin`. The scenario releases them; the deadline only ends
-/// the hold of a harness that is gone. It must outlast the slowest
-/// scenario: C 1.0 writing 256-byte pages on a CI runner takes minutes, and
-/// a `hold-env` keeper that left early would let the next opener reset the
-/// reader table.
+/// with `--until-stdin`.
+///
+/// The scenario releases them. The deadline only ends the hold of a
+/// harness that is gone. It must outlast the slowest scenario: C 1.0
+/// writing 256-byte pages on a CI runner takes minutes. A `hold-env`
+/// keeper that left early would let the next opener reset the reader
+/// table.
 pub fn hold_secs() -> String {
     (600.0 + loop_secs()).to_string()
 }
 
-/// Whether the shared writer mutex recovers from a killed owner: robust
-/// process-shared mutexes on Linux, FreeBSD, illumos and Solaris, unless
-/// `$INTEROP_NO_ROBUST_MUTEX` is set, and Windows' named mutexes, which the
-/// kernel abandons when their owner dies. QEMU user emulation (`scripts/linux-test.sh` with
-/// `LINUX_TEST_TARGET`, which sets it) does not pass the robust futex list
-/// to the kernel, so a mutex whose owner died is never marked
-/// `EOWNERDEAD`: as with macOS semaphores, the next locker waits.
+/// Whether the shared writer mutex recovers from a killed owner.
+///
+/// It does with:
+///
+/// * robust process-shared mutexes on Linux, FreeBSD, illumos and Solaris,
+///   unless `$INTEROP_NO_ROBUST_MUTEX` is set,
+/// * the named mutexes of Windows, which the kernel abandons when their
+///   owner dies.
+///
+/// `scripts/linux-test.sh` sets the variable when it runs under QEMU user
+/// emulation, with `LINUX_TEST_TARGET`. QEMU does not pass the robust
+/// futex list to the kernel, so a mutex whose owner died is never marked
+/// `EOWNERDEAD`. The next locker then waits, as with macOS semaphores.
 pub fn robust_mutexes() -> bool {
     (cfg!(any(
         target_os = "linux",
@@ -312,10 +374,13 @@ pub fn robust_mutexes() -> bool {
 }
 
 /// Whether the writer lock of a `format` environment recovers from a
-/// killed owner: [`robust_mutexes`], and the System V semaphore set of a
-/// 1.0 lock file on OpenBSD, NetBSD and DragonFly, whose `SEM_UNDO` the
-/// kernel applies when the holder dies (C 1.0 and rlmdb both lock with
-/// it). The POSIX semaphores of 0.9 lock files there are macOS's case.
+/// killed owner.
+///
+/// It does where [`robust_mutexes`] holds. It also does for the System V
+/// semaphore set of a 1.0 lock file on OpenBSD, NetBSD and DragonFly.
+/// C 1.0 and rlmdb both lock it with `SEM_UNDO`, which the kernel applies
+/// when the holder dies. The POSIX semaphores of 0.9 lock files on those
+/// systems are the case of macOS.
 pub fn writer_lock_recovers(format: Format) -> bool {
     robust_mutexes()
         || (cfg!(any(
@@ -338,20 +403,26 @@ fn log(msg: impl fmt::Display) {
     println!("[interop] {msg}");
 }
 
-/// Something worth seeing in a passing run, on the real stderr like
-/// [`skipped`]: `[interop] NOTE ...`.
+/// Prints something worth seeing in a passing run, as `[interop] NOTE ...`.
+/// It goes to the real stderr, like [`skipped`].
 fn note(msg: impl fmt::Display) {
     let _ = writeln!(std::io::stderr().lock(), "[interop] NOTE {msg}");
 }
 
-/// Wait for a `reader-loop` of `peer` started in the background and check
-/// its report: it checked more than one snapshot, and only C LMDB's reader
-/// raced. That reader can copy the meta page of a later commit than the
-/// txnid it pins, and its next snapshot is then older (`KNOWN_C_BUGS.md`
-/// row 31; `mdb_txn_renew0` of C 1.0 does the same); `cpeer` and `cpeer10`
+/// Waits for a `reader-loop` of `peer` that was started in the background,
+/// and checks its report.
+///
+/// The loop must have checked more than one snapshot. Only a reader of
+/// C LMDB may have raced.
+///
+/// A C reader can copy the meta page of a later commit than the txnid it
+/// pins. Its next snapshot is then older. This is `KNOWN_C_BUGS.md` row 31,
+/// and `mdb_txn_renew0` of C 1.0 does the same. `cpeer` and `cpeer10`
 /// tolerate a step back of `#commits` with that signature and count it in
-/// `meta_races`, noted here. `rlmdb` re-checks the meta page, so on it
-/// (`rpeer`, `cpeer_capi`) a race is an error.
+/// `meta_races`. This function prints a note about it.
+///
+/// `rlmdb` re-checks the meta page. So a race is an error on the peers
+/// that run on it, `rpeer` and `cpeer_capi`.
 fn finish_reader_loop(peer: Peer, p: PeerProcess) -> Result<ReaderLoopReport> {
     let out = p.finish()?.ok()?;
     let r = ReaderLoopReport::parse(&out.stdout)?;
@@ -384,9 +455,12 @@ pub use crate::peer::skipped;
 // ---- Data sets ---------------------------------------------------------------
 
 /// A data set of the deterministic generator (README: "Deterministic data
-/// set"): DB name (`-` = main DB), number of keys, seed, and data options
-/// (`--dupsort`, `--dups N`, `--big N`, …). Fill-only options
-/// (`--per-txn`, `--append`, `--reserve`) are passed to [`DataSet::fill`].
+/// set").
+///
+/// It has a DB name, a number of keys, a seed and data options such as
+/// `--dupsort`, `--dups N` and `--big N`. The name `-` is the main DB.
+/// Options that only apply to a fill (`--per-txn`, `--append`,
+/// `--reserve`) are passed to [`DataSet::fill`].
 #[derive(Clone, Debug)]
 pub struct DataSet {
     /// DB name, `-` for the main DB.
@@ -421,8 +495,8 @@ impl DataSet {
         self.clone().with(&["--deleted-every", &every.to_string()])
     }
 
-    /// The same DB and options with `count` keys (`0`: an empty DB with
-    /// this data set's flags).
+    /// The same DB and options with `count` keys. With `0` that is an
+    /// empty DB with the flags of this data set.
     pub fn with_count(&self, count: u32) -> DataSet {
         DataSet {
             count,
@@ -473,7 +547,7 @@ impl DataSet {
 
 // ---- Helpers -------------------------------------------------------------------
 
-/// `create` with `peer`; logs the page size.
+/// Runs `create` with `peer` and logs the page size.
 pub fn create(peer: Peer, env: &TestEnv, mapsize: u64) -> Result<CreateReport> {
     let out = peer
         .on("create", env)
@@ -489,15 +563,18 @@ pub fn create(peer: Peer, env: &TestEnv, mapsize: u64) -> Result<CreateReport> {
     Ok(r)
 }
 
-/// Map size from which [`new_env`] makes a large environment, one at a time
-/// per process ([`LargePermit`]): the scenarios that hold a snapshot while a
-/// writer loop runs have maps of 1 GiB, and their data files grow towards
-/// it (0.9 GiB at 64 KiB pages).
+/// The map size from which [`new_env`] makes a large environment.
+///
+/// A process has one large environment at a time ([`LargePermit`]). The
+/// scenarios that hold a snapshot while a writer loop runs have maps of
+/// 1 GiB, and their data files grow towards it. They reach 0.9 GiB at
+/// 64 KiB pages.
 const LARGE_MAP: u64 = 1024 * MIB;
 
-/// A new environment in the pair's format, created by the pair's writer; with
-/// a map of [`LARGE_MAP`] or more, after the process's other large
-/// environment is gone.
+/// A new environment in the pair's format, created by the pair's writer.
+///
+/// With a map of [`LARGE_MAP`] or more, it is created after the other
+/// large environment of the process is gone.
 fn new_env(pair: &Pair, mapsize: u64) -> Result<TestEnv> {
     let mut env = pair.env()?;
     if mapsize >= LARGE_MAP {
@@ -522,7 +599,8 @@ pub fn dump_all(peer: Peer, env: &TestEnv) -> Result<String> {
     Ok(peer.on("dump", env).arg("--all").run()?.stdout)
 }
 
-/// `reader-check` with `peer`: how many stale reader slots it cleared.
+/// Runs `reader-check` with `peer`. Returns how many stale reader slots it
+/// cleared.
 pub fn reader_check(peer: Peer, env: &TestEnv) -> Result<u64> {
     let out = peer.on("reader-check", env).run()?;
     crate::report::Kv::parse(&out.stdout).num("cleared")
@@ -534,9 +612,10 @@ pub fn check_freelist(peer: Peer, env: &TestEnv) -> Result<FreelistReport> {
     FreelistReport::parse(&out.stdout).map_err(|e| e.context(format!("`{}`", out.label)))
 }
 
-/// `check-freelist` with every auditor of the pair; they must agree. Also
-/// checks that `stat` (LMDB's own counters) matches the page walk. Returns
-/// the C report.
+/// Runs `check-freelist` with every auditor of the pair. They must agree.
+///
+/// Also checks that `stat`, which reports LMDB's own counters, matches
+/// the page walk. Returns the C report.
 pub fn audit(pair: &Pair, env: &TestEnv) -> Result<FreelistReport> {
     let mut reports = Vec::new();
     for peer in pair.auditors() {
@@ -601,8 +680,8 @@ pub fn audit(pair: &Pair, env: &TestEnv) -> Result<FreelistReport> {
     Ok(reports.swap_remove(0).1)
 }
 
-/// `drop <db>` (`--delete` if `delete`) with `peer`: `dropped db=..
-/// delete=.. entries=.. pages=..`.
+/// Runs `drop <db>` with `peer`, with `--delete` if `delete`. Returns its
+/// report: `dropped db=.. delete=.. entries=.. pages=..`.
 pub fn drop_db(peer: Peer, env: &TestEnv, db: &str, delete: bool) -> Result<crate::report::Kv> {
     let mut cmd = peer.on("drop", env).arg(db);
     if delete {
@@ -619,7 +698,7 @@ fn verify_by(peers: &[Peer], env: &TestEnv, ds: &DataSet) -> Result<()> {
     Ok(())
 }
 
-/// Writer fills `ds`; the writer, the reader and C verify it.
+/// The writer fills `ds`. The writer, the reader and C verify it.
 fn fill_verify(
     pair: &Pair,
     env: &TestEnv,
@@ -640,7 +719,7 @@ fn fill_verify(
     Ok(filled)
 }
 
-/// Both peers print the same `dump --all`; returns it.
+/// Checks that both peers print the same `dump --all`. Returns it.
 fn same_dump(pair: &Pair, env: &TestEnv) -> Result<String> {
     let w = dump_all(pair.writer, env)?;
     let r = dump_all(pair.reader, env)?;
@@ -672,8 +751,9 @@ pub fn create_stat(pair: Pair) -> Result<()> {
     if let Some(ps) = pair.page_size {
         ensure!(c.psize == ps, "page size {}, asked for {ps}", c.psize);
     }
-    // 511 in 0.9; in 1.0 it depends on the page size, as `layout_dump10`
-    // measures for some (`me_nodemax - 56`, DUAL_FORMAT.md §1, for others).
+    // The limit is 511 in 0.9. In 1.0 it depends on the page size.
+    // `layout_dump10` measures it for some page sizes. For the others it
+    // is `me_nodemax - 56` (DUAL_FORMAT.md §1).
     let maxkeysize = match (pair.format, pair.page_size) {
         (Format::V09, _) => 511,
         (Format::V10, None) => layout.get("mdb_env_get_maxkeysize(os_page_size)")? as u32,
@@ -684,8 +764,9 @@ pub fn create_stat(pair: Pair) -> Result<()> {
     ensure!(c.maxkeysize == maxkeysize, "maxkeysize {}", c.maxkeysize);
     ensure!(c.mapsize == 64 * MIB, "mapsize {}", c.mapsize);
 
-    // A new data file is exactly the two meta pages; a 0.9 file on Windows
-    // is as long as its map (C 0.9 and rlmdb extend it to the map size there).
+    // A new data file is exactly the two meta pages. A 0.9 file on Windows
+    // is as long as its map, because C 0.9 and rlmdb extend it to the map
+    // size there.
     let data_len = std::fs::metadata(env.data_file())?.len();
     let want = if cfg!(windows) && pair.format == Format::V09 {
         64 * MIB
@@ -761,7 +842,7 @@ pub fn fill_verify_plain(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// Several named DBs of different kinds in one environment; both peers
+/// Several named DBs of different kinds in one environment. Both peers
 /// print the same dump and stats.
 pub fn fill_verify_named(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 256 * MIB)?;
@@ -834,7 +915,8 @@ pub fn fill_verify_dupsort(pair: Pair) -> Result<()> {
         &DataSet::new("ds", pair.scaled(1500), 9).with(&["--dupsort", "--dups", "8"]),
         &["--per-txn", &pair.scaled_arg(400)],
     )?;
-    // Up to 1500 values (at 4 KiB pages) of up to 40 bytes per key: sub-DBs.
+    // Each key has up to 1500 values, at 4 KiB pages, of up to 40 bytes.
+    // They are stored in sub-DBs.
     let dups = pair.scaled_arg(1500);
     fill_verify(
         &pair,
@@ -854,10 +936,11 @@ pub fn fill_verify_dupsort(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `MDB_DUPFIXED`: `P_LEAF2` sub-pages and sub-DBs, `MDB_GET_MULTIPLE`;
-/// items of 1 to 3 bytes, filled and then partly deleted (with 1-byte
-/// items `mp_upper` of a `P_LEAF2` page or sub-page lies past its end,
-/// which both page audits must accept).
+/// `MDB_DUPFIXED`: `P_LEAF2` sub-pages and sub-DBs, and `MDB_GET_MULTIPLE`.
+///
+/// The items have 1 to 3 bytes. They are filled and then partly deleted.
+/// With 1-byte items, `mp_upper` of a `P_LEAF2` page or sub-page lies past
+/// its end. Both page audits must accept that.
 pub fn fill_verify_dupfixed(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 256 * MIB)?;
     let dups = pair.subdb_dups(2000, 16).to_string();
@@ -880,7 +963,8 @@ pub fn fill_verify_dupfixed(pair: Pair) -> Result<()> {
         &[],
     )?;
     for size in [1u32, 2, 3] {
-        // A 1-byte item has 256 values; at 256-byte pages they need sub-DBs.
+        // A 1-byte item has 256 values. At 256-byte pages they need
+        // sub-DBs.
         let dups = if size == 1 {
             256
         } else {
@@ -1039,15 +1123,25 @@ pub fn delete_verify(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `KNOWN_C_BUGS.md` row 34: C 1.0's `mdb_env_set_pagesize` stores the page
-/// size in `me_os_psize`, so a copy by a process that called it opens the
-/// destination with `O_DIRECT` (Linux and Android) and writes multiples of
-/// the page size, which fails with `EINVAL` on file systems that honour
-/// `O_DIRECT` when the page size is below the device's logical block size.
-/// `None`, with a SKIPPED note, when `out` is exactly that failure (the C
-/// 1.0 peer on Linux or Android, a page size below 4 KiB, `mdb_env_copy2`
-/// failing with `EINVAL`); `Some(out)` when the copy succeeded; the error
-/// otherwise.
+/// Tells whether a copy failed because of `KNOWN_C_BUGS.md` row 34.
+///
+/// C 1.0's `mdb_env_set_pagesize` stores the page size in `me_os_psize`.
+/// So a copy by a process that called it opens the destination with
+/// `O_DIRECT`, on Linux and Android, and writes multiples of the page
+/// size. On file systems that honour `O_DIRECT` that fails with `EINVAL`
+/// when the page size is below the logical block size of the device.
+///
+/// On Windows C opens every copy target with `FILE_FLAG_NO_BUFFERING`. A
+/// copy of pages below the sector size then fails with
+/// `ERROR_INVALID_PARAMETER` (87).
+///
+/// Returns:
+///
+/// * `None`, with a SKIPPED note, when `out` is exactly that failure: the
+///   C 1.0 peer on Linux, Android or Windows, a page size below 4 KiB, and
+///   `mdb_env_copy2` failing with `EINVAL`, or with error 87 on Windows.
+/// * `Some(out)` when the copy succeeded.
+/// * The error otherwise.
 pub fn copy_or_skip(
     copier: Peer,
     pair: &Pair,
@@ -1055,8 +1149,9 @@ pub fn copy_or_skip(
     scenario: &str,
 ) -> Result<Option<Output>> {
     let small_pages = pair.page_size.is_some_and(|ps| ps < 4096);
-    // On Windows C opens every copy target with FILE_FLAG_NO_BUFFERING, and
-    // writes of pages below the sector size fail (ERROR_INVALID_PARAMETER).
+    // On Windows C opens every copy target with FILE_FLAG_NO_BUFFERING.
+    // Writes of pages below the sector size then fail with
+    // ERROR_INVALID_PARAMETER.
     let unbuffered_failure = if cfg!(windows) {
         out.stderr.contains("failed: 87") || out.stderr.contains("parameter is incorrect")
     } else {
@@ -1084,11 +1179,14 @@ pub fn copy_or_skip(
     out.ok().map(Some)
 }
 
-/// [`copy_or_skip`] for C's `mdb_copy` tool: on Windows C opens every
-/// copy target with `FILE_FLAG_NO_BUFFERING` (`MDB_O_COPY`), so copies of
-/// 1.0 environments whose pages are smaller than the disk's sectors fail
-/// with `ERROR_INVALID_PARAMETER` (87), the tool's too (`KNOWN_C_BUGS.md`
-/// row 34). `None`, with a SKIPPED note, for exactly that failure.
+/// [`copy_or_skip`] for C's `mdb_copy` tool.
+///
+/// On Windows C opens every copy target with `FILE_FLAG_NO_BUFFERING`
+/// (`MDB_O_COPY`). So copies of 1.0 environments whose pages are smaller
+/// than the sectors of the disk fail with `ERROR_INVALID_PARAMETER` (87).
+/// Those of the tool fail too (`KNOWN_C_BUGS.md` row 34).
+///
+/// Returns `None`, with a SKIPPED note, for exactly that failure.
 pub fn tool_copy_or_skip(pair: &Pair, out: Output, scenario: &str) -> Result<Option<Output>> {
     if cfg!(windows)
         && pair.format == Format::V10
@@ -1107,8 +1205,10 @@ pub fn tool_copy_or_skip(pair: &Pair, out: Output, scenario: &str) -> Result<Opt
     out.ok().map(Some)
 }
 
-/// `copy` and `copy --compact` by the peers and by `mdb_copy [-c]`: same
-/// content, valid page usage, compacted copies without free pages.
+/// `copy` and `copy --compact` by the peers and by `mdb_copy [-c]`.
+///
+/// The copies have the same content and valid page usage. Compacted
+/// copies have no free pages.
 pub fn copy_dump_equal(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 256 * MIB)?;
     let sets = [
@@ -1194,9 +1294,11 @@ pub fn copy_dump_equal(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// MVCC across processes: a reader pins a snapshot, the writer deletes and
-/// rewrites the data and commits many transactions; the pinned snapshot
-/// still shows the old data, and its pages were not reused.
+/// MVCC across processes.
+///
+/// A reader pins a snapshot. The writer deletes and rewrites the data and
+/// commits many transactions. The pinned snapshot still shows the old
+/// data, and its pages were not reused.
 pub fn mvcc_hold_reader(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 1024 * MIB)?;
     let old = DataSet::new("data", pair.scaled(2000), 1);
@@ -1255,16 +1357,18 @@ pub fn mvcc_hold_reader(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// Two writer loops (one per peer of the pair, one synced and one
-/// `--nosync`) and reader loops of all three peers run concurrently on one
-/// environment. Writers must exclude each other (no lost updates of
-/// `#commits`), readers must always see consistent snapshots.
+/// Two writer loops and reader loops of all three peers run concurrently
+/// on one environment.
+///
+/// Each peer of the pair runs one writer loop. One is synced and one is
+/// `--nosync`. Writers must exclude each other: no update of `#commits`
+/// may be lost. Readers must always see consistent snapshots.
 pub fn concurrent_writers_readers(pair: Pair) -> Result<()> {
-    // 1 GiB (a `LargePermit` environment): on a 2-vCPU machine a reader
-    // loop is preempted inside a read transaction for up to half a second
-    // while the `--nosync` writer commits some 15 000 transactions per
-    // second, and the pages those snapshots pin filled a 512 MiB map
-    // (`MDB_MAP_FULL`) once in a dozen runs.
+    // The map has 1 GiB, so this is a `LargePermit` environment. On a
+    // 2-vCPU machine a reader loop is preempted inside a read transaction
+    // for up to half a second. The `--nosync` writer commits some 15 000
+    // transactions per second meanwhile. The pages that those snapshots
+    // pin filled a 512 MiB map (`MDB_MAP_FULL`) once in a dozen runs.
     let env = new_env(&pair, 1024 * MIB)?;
     let secs = loop_secs();
     pair.writer
@@ -1274,7 +1378,8 @@ pub fn concurrent_writers_readers(pair: Pair) -> Result<()> {
 
     let reader_secs = (secs + 0.5).to_string();
     let mut rl = Vec::new();
-    // Reader loops of all three peers: the pair's two and the other one.
+    // Reader loops of all three peers: the two of the pair and the other
+    // one.
     let mut loopers = pair.peers();
     loopers.extend(pair.others());
     for peer in loopers {
@@ -1317,16 +1422,25 @@ pub fn concurrent_writers_readers(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `MDB_WRITEMAP`: both peers write through their maps. The writer fills
-/// a database with the flag (which extends the data file to the map
-/// size, except for 1.0 files on Windows), a reader of the other peer
-/// pins that snapshot, then writer loops of both peers with the flag run
-/// at the same time, next to reader loops
-/// of all three peers; the pinned snapshot still holds the old data (no
-/// page it reaches was written through either map), the loops counted
-/// every commit, and the free list accounts for every page. On OpenBSD,
-/// which keeps maps apart from descriptor writes, this only works if
-/// every writer writes through its map.
+/// `MDB_WRITEMAP`: both peers write through their maps.
+///
+/// The scenario runs these steps:
+///
+/// 1. The writer fills a database with the flag. That extends the data
+///    file to the map size, except for 1.0 files on Windows.
+/// 2. A reader of the other peer pins that snapshot.
+/// 3. Writer loops of both peers run with the flag at the same time, next
+///    to reader loops of all three peers.
+///
+/// Then it checks:
+///
+/// * The pinned snapshot still holds the old data. No page it reaches was
+///   written through either map.
+/// * The loops counted every commit.
+/// * The free list accounts for every page.
+///
+/// On OpenBSD, which keeps maps apart from what descriptors write, this
+/// only works if every writer writes through its map.
 pub fn write_map_writers(pair: Pair) -> Result<()> {
     const MAP: u64 = 1024 * MIB;
     let small = pair
@@ -1344,9 +1458,9 @@ pub fn write_map_writers(pair: Pair) -> Result<()> {
     let old = DataSet::new("data", pair.scaled(1500), 5);
     old.fill(pair.writer, &env, &wm)?;
     // The flag sets the data file to the map size on Unix, and for 0.9
-    // files on Windows (where C 0.9 does so also without the flag). A 1.0
-    // file on Windows grows with the pages written, as with C 1.0's
-    // reserved section.
+    // files on Windows. C 0.9 does that on Windows also without the flag.
+    // A 1.0 file on Windows grows with the pages written, as with the
+    // reserved section of C 1.0.
     if !cfg!(windows) || pair.format == Format::V09 {
         let len = std::fs::metadata(env.data_file())?.len();
         ensure!(
@@ -1420,7 +1534,7 @@ pub fn write_map_writers(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// After many commits (with nested transactions and aborts), the free list
+/// After many commits, with nested transactions and aborts, the free list
 /// accounts for every page, and `mdb_stat -ff` agrees with the walk.
 pub fn freelist_after_writer_loop(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 512 * MIB)?;
@@ -1474,7 +1588,8 @@ pub fn nested_txns(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `MDB_NOSUBDIR`: data file and `-lock` file side by side; copies too.
+/// `MDB_NOSUBDIR`: the data file and the `-lock` file lie side by side.
+/// Copies do too.
 pub fn nosubdir(pair: Pair) -> Result<()> {
     let env = pair.configure(TestEnv::new_nosubdir()?);
     create(pair.writer, &env, 64 * MIB)?;
@@ -1488,13 +1603,14 @@ pub fn nosubdir(pair: Pair) -> Result<()> {
         "no lock file {}",
         env.lock_file().display()
     );
-    // (`verify -` would count the named DB's record in the main DB.)
+    // `verify -` would count the record of the named DB in the main DB.
     let main = DataSet::new("plain", pair.scaled(1000), 31);
     let named = DataSet::new("named", pair.scaled(200), 32).with(&["--dupsort"]);
     fill_verify(&pair, &env, &main, &[])?;
     fill_verify(&pair, &env, &named, &[])?;
     audit(&pair, &env)?;
-    // On the disk, as every copy target (`TestEnv::derived_on_disk`).
+    // The target is on the disk, as every copy target
+    // (`TestEnv::derived_on_disk`).
     let copy = env.derived_on_disk("copy.mdb")?;
     let out = pair
         .writer
@@ -1518,14 +1634,16 @@ pub fn nosubdir(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `mdb_dump -a` of the writer's data, `mdb_load` into a new environment:
-/// the reader verifies the loaded data and sees the same dump.
+/// `mdb_dump -a` of the writer's data, then `mdb_load` into a new
+/// environment. The reader verifies the loaded data and sees the same
+/// dump.
 ///
-/// Upstream bug: `mdb_load` loses the flags (`dupsort=1`, …) of the *first*
-/// database in its input: `readhdr()` parses them before the load loop,
-/// whose first statement is `flags = 0;` (since ITS#8662, 2017; C 1.0's
-/// `mdb_load` too, `KNOWN_C_BUGS.md` row 1). So the DB that sorts first here,
-/// `a_plain`, has no flags. The tools are those of the pair's release.
+/// Upstream bug: `mdb_load` loses the flags (`dupsort=1`, …) of the
+/// *first* database in its input. `readhdr()` parses them before the load
+/// loop, whose first statement is `flags = 0;`. It has done so since
+/// ITS#8662 of 2017, and the `mdb_load` of C 1.0 does too
+/// (`KNOWN_C_BUGS.md` row 1). So the DB that sorts first here, `a_plain`,
+/// has no flags. The tools are those of the pair's release.
 pub fn dump_load_roundtrip(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 256 * MIB)?;
     let sets = [
@@ -1557,11 +1675,13 @@ pub fn dump_load_roundtrip(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// The databases written by the upstream `mtest*` programs (random data,
-/// `MDB_FIXEDMAP`, named and DUPSORT DBs, cursor deletes) are valid for the
-/// reader, and it dumps them like C does. For 1.0 these are C 1.0's
-/// `mtest`…`mtest5` (1 KiB pages; not `mtest_enc*`, whose files are
-/// encrypted, nor `mtest_remap`).
+/// The databases written by the upstream `mtest*` programs are valid for
+/// the reader, and it dumps them like C does.
+///
+/// The programs write random data, use `MDB_FIXEDMAP`, named and DUPSORT
+/// DBs, and delete through cursors. For 1.0 these are C 1.0's `mtest` to
+/// `mtest5`, at 1 KiB pages. `mtest_enc*`, whose files are encrypted, and
+/// `mtest_remap` are not among them.
 pub fn mtest_databases(pair: Pair) -> Result<()> {
     for name in bins::MTESTS {
         let env = pair.configure(TestEnv::with_name("testdb")?);
@@ -1582,7 +1702,7 @@ pub fn mtest_databases(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// The data generator is the same in both peers (`gen`), and matches the
+/// The data generator (`gen`) is the same in both peers, and matches the
 /// pinned vectors of README.md.
 pub fn gen_vectors(pair: Pair) -> Result<()> {
     for (args, pinned) in GEN_VECTORS {
@@ -1630,10 +1750,11 @@ pub fn gen_vectors(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// A [`GEN_VECTORS`] output as `gen` prints it on this host: the vectors
-/// are those of a little-endian host, and the keys of `--intkey` and the
-/// values of `--intdup` are native integers, so on a big-endian host their
-/// bytes are reversed.
+/// A [`GEN_VECTORS`] output as `gen` prints it on this host.
+///
+/// The vectors are those of a little-endian host. The keys of `--intkey`
+/// and the values of `--intdup` are native integers, so on a big-endian
+/// host their bytes are reversed.
 pub fn host_order(args: &str, pinned: &str) -> String {
     let native = |name: &str| {
         (name == "key" && args.contains("--intkey"))
@@ -1659,8 +1780,8 @@ pub fn host_order(args: &str, pinned: &str) -> String {
     out
 }
 
-/// `gen` arguments and the exact output on a little-endian host (README.md,
-/// "Test vectors"; see [`host_order`]).
+/// `gen` arguments and the exact output on a little-endian host. See
+/// README.md, "Test vectors", and [`host_order`].
 pub const GEN_VECTORS: &[(&str, &str)] = &[
     (
         "1 0",
@@ -1690,14 +1811,19 @@ pub const GEN_VECTORS: &[(&str, &str)] = &[
 
 // ---- The scenario list -------------------------------------------------------------
 
-/// The scenarios of the platform suite (`$RLMDB_TEST_SCOPE=platform`, see
-/// [`crate::scope`]), at the OS page size: those about the reader table,
-/// the lock file, the writer lock and concurrency, which depend on the
-/// platform, and a smoke set of the generic ones for the file I/O paths
-/// (a fill of several kinds of DBs, deletes, copies by the peers and
-/// `mdb_copy`, the C tools' dump and load, a full map). The others run in
-/// the full scope only (Linux x86-64 CI, the nightly runs, and
-/// `scripts/check-all.sh`).
+/// The scenarios of the platform suite, at the OS page size. The suite is
+/// `$RLMDB_TEST_SCOPE=platform`, see [`crate::scope`].
+///
+/// They are:
+///
+/// * The scenarios about the reader table, the lock file, the writer lock
+///   and concurrency. These depend on the platform.
+/// * A smoke set of the generic ones, for the file I/O paths: a fill of
+///   several kinds of DBs, deletes, copies by the peers and `mdb_copy`,
+///   the dump and load of the C tools, and a full map.
+///
+/// The others run in the full scope only. That is the Linux x86-64 CI, the
+/// nightly runs and `scripts/check-all.sh`.
 pub const PLATFORM_SCENARIOS: &[&str] = &[
     // The reader table, the lock file, the writer lock, concurrency.
     "create_stat",
@@ -1720,10 +1846,13 @@ pub const PLATFORM_SCENARIOS: &[&str] = &[
     "map_full",
 ];
 
-/// Why scenario `name` does not run for `pair` in this run, if it does
-/// not: in the platform suite ([`crate::scope::platform`]) every scenario
-/// not in [`PLATFORM_SCENARIOS`], and every scenario at a page size of its
-/// own (`pagesize10.rs`).
+/// Why scenario `name` does not run for `pair` in this run, or `None` if
+/// it does.
+///
+/// In the platform suite ([`crate::scope::platform`]) these do not run:
+///
+/// * every scenario that is not in [`PLATFORM_SCENARIOS`],
+/// * every scenario at a page size of its own (`pagesize10.rs`).
 pub fn outside_scope(name: &str, pair: &Pair) -> Option<String> {
     if !crate::scope::platform() {
         return None;
@@ -1741,8 +1870,9 @@ pub fn outside_scope(name: &str, pair: &Pair) -> Option<String> {
     ))
 }
 
-/// Calls `$callback!` with `$args` and the names of all scenarios. The one
-/// list of scenarios: add new ones here.
+/// Calls `$callback!` with `$args` and the names of all scenarios.
+///
+/// This is the one list of scenarios. Add new ones here.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __scenario_list {
@@ -1788,9 +1918,11 @@ macro_rules! __scenario_list {
     };
 }
 
-/// Instantiate every scenario as a `#[test]` for one (writer, reader) pair,
-/// on LMDB 0.9 environments unless a format is given, and for LMDB 1.0
-/// optionally with a page size:
+/// Instantiates every scenario as a `#[test]` for one (writer, reader)
+/// pair.
+///
+/// The environments are LMDB 0.9 ones unless a format is given. For
+/// LMDB 1.0 a page size may follow:
 ///
 /// ```ignore
 /// interop::scenario_tests!(interop::Peer::C, interop::Peer::Rust);
@@ -1876,7 +2008,7 @@ crate::__scenario_list!(__scenario_table!(()));
 mod tests {
     use super::{ALL, PLATFORM_SCENARIOS};
 
-    /// Every scenario of the platform suite exists: a renamed one would
+    /// Every scenario of the platform suite exists. A renamed one would
     /// leave the suite without telling.
     #[test]
     fn platform_scenarios_exist() {

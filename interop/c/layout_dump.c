@@ -2,24 +2,27 @@
  *
  * The structures that make up the data file and the lock file (MDB_page,
  * MDB_node, MDB_meta, MDB_db, MDB_txninfo, MDB_reader, ...) are private to
- * mdb.c, so this program includes mdb.c itself and then prints sizeof,
+ * mdb.c. So this program includes mdb.c itself and then prints sizeof,
  * offsetof and alignof of every interesting field as `name=value` lines.
  *
  * It is built with exactly the flags of the library under test (see
  * build.rs), so the numbers are those of the C build on this platform.
  * tests/layout.rs parses the output and compares it with the format
- * described in DESIGN.md and, in stage 2, with lmdb::format::layout.
+ * described in DESIGN.md and with rlmdb::format::layout.
  *
  * The same source is built twice: as layout_dump against the LMDB 0.9
  * mdb.c, and as layout_dump10 against the LMDB 1.0 one (LMDB10 below).
  * The 1.0 build prints the same lines in the same order, so the two outputs
- * can be compared line by line, except where a field exists in one version
- * only (P_DIRTY; mt2 and the semaphore names with named semaphores), and
- * names the 1.0 field where it was renamed (mtb_mutexid for mtb_rmname).
- * Lines only 1.0 has follow its counterparts: the page header's mp_txnid,
- * MDB_ovpage, the parts of MDB_LOCK_FORMAT, and the maximum key size of new
- * environments at several page sizes (computed at open in 1.0, fixed in
- * 0.9). tests/oracle10.rs checks those.
+ * can be compared line by line. They differ in three ways:
+ *   - A field exists in one version only: P_DIRTY, and mt2 and the
+ *     semaphore names with named semaphores.
+ *   - A field was renamed. The 1.0 build names the 1.0 field: mtb_mutexid
+ *     for mtb_rmname.
+ *   - Lines that only 1.0 has follow their counterparts: the mp_txnid of
+ *     the page header, MDB_ovpage, the parts of MDB_LOCK_FORMAT, and the
+ *     maximum key size of new environments at several page sizes. That
+ *     size is computed at open in 1.0 and fixed in 0.9. tests/oracle10.rs
+ *     checks those lines.
  */
 #include "mdb.c"
 
@@ -30,10 +33,10 @@
 #include <stdalign.h>
 #endif
 #ifdef _WIN32
-/* (Not tests/compat/posix_compat.h: mdb.c has its own Windows macros.) */
+/* Not tests/compat/posix_compat.h: mdb.c has its own Windows macros. */
 #include <direct.h>
 #include <io.h>
-/* (Some MinGW versions declare a mkdtemp of their own.) */
+/* Some MinGW versions declare a mkdtemp of their own. */
 static char *
 compat_mkdtemp(char *tmpl)
 {
@@ -75,7 +78,8 @@ os_page_size(void)
 
 #if LMDB10
 /* The maximum key size and node size of a new environment created with page
- * size psize (0: the OS page size), in a fresh per-process directory. */
+ * size psize, in a fresh per-process directory. A psize of 0 is the OS page
+ * size. */
 static void
 print_env_limits(const char *tmp, int psize)
 {
@@ -189,8 +193,8 @@ int main(void)
 	SZ(indx_t);
 	SZ(size_t);
 #ifdef _WIN32
-	/* What mdb.c uses, MDB_PID_T (MinGW's own pid_t is 64 bits, MSVC has
-	 * none), under the name used elsewhere. */
+	/* What mdb.c uses, MDB_PID_T, under the name used elsewhere. MinGW's
+	 * own pid_t is 64 bits, and MSVC has none. */
 	P("sizeof(pid_t)", sizeof(MDB_PID_T));
 	P("alignof(pid_t)", alignof(MDB_PID_T));
 #else

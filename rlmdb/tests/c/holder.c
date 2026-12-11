@@ -41,7 +41,7 @@ int main(int argc, char **argv)
 	rc = mdb_env_set_maxdbs(env, 8); CHECK(rc, "set_maxdbs");
 #ifdef _WIN32
 	/* C LMDB 0.9 sets the data file to its map size when it opens it on
-	 * Windows, which fails while another process maps more: stay at the
+	 * Windows. That fails while another process maps more. So stay at the
 	 * 10 MiB of the mtest programs that the tests run next to it. */
 	rc = mdb_env_set_mapsize(env, 10UL << 20); CHECK(rc, "set_mapsize");
 #else

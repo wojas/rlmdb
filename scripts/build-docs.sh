@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build the documentation site into site/:
 #
-#   site/       the pages of docs/, built with Zensical in strict mode
-#               (a broken link between pages fails the build)
+#   site/       the pages of docs/, built with Zensical in strict mode.
+#               A broken link between pages fails the build.
 #   site/api/   the API documentation of the rlmdb crate, from rustdoc
 #
 # docs/AGENTS.md says how the pages are written. The site is published
@@ -10,9 +10,9 @@
 # this script.
 #
 # Usage: scripts/build-docs.sh [--no-api]
-#   --no-api   build the pages only, without the Rust API documentation
-#              (quicker while writing; the links into api/ then lead
-#              nowhere)
+#   --no-api   build the pages only, without the Rust API documentation.
+#              That is quicker while writing. The links into api/ then
+#              lead nowhere.
 #
 # Zensical is taken from PATH (pip install -r docs/requirements.txt), or
 # run through uvx with the release pinned in docs/requirements.txt.

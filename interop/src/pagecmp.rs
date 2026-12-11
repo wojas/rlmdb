@@ -1,36 +1,50 @@
 //! Structural comparison of two data files: do two environments hold the
 //! same B-trees on the same page numbers, byte for byte where it matters?
 //!
-//! Two implementations that make the same decisions (page allocation,
-//! split points, free-list handling, sub-page growth, overflow placement)
-//! produce the same pages for the same sequence of writes. Their files are
-//! still not byte-identical: C does not initialise every byte it writes
-//! (node padding, the gap between `mp_lower` and `mp_upper`, the free
-//! space of sub-pages, the tail of an overflow run's last page are whatever
-//! the reused page buffer held), and pages on the free list keep stale
-//! contents. So this module compares a *canonical* form of every page
-//! reachable from the newest meta page (the trees of the free DB, the main
-//! DB, every named DB and every DUPSORT sub-DB, with their overflow pages):
+//! # Why the bytes are not compared
 //!
-//! * the page header (`mp_pgno`, `mp_pad`, `mp_flags`, `mp_lower`,
-//!   `mp_upper`, or `mp_pages` of an overflow page; in LMDB 1.0 also
-//!   `mp_txnid`);
-//! * branch and leaf pages: the node pointers and every node's header, key
-//!   and data (a sub-page in canonical form, recursively, its header
-//!   included), nothing else; the data of an `F_BIGDATA` node is its
-//!   overflow reference: the page number in 0.9, the whole `MDB_ovpage`
-//!   (`op_pgno`, `op_txnid`, `op_pages`) in 1.0;
-//! * `P_LEAF2` pages: the packed keys;
-//! * overflow pages: the value's bytes;
-//! * both meta pages: the `MDB_meta` fields.
+//! Two implementations that make the same decisions produce the same pages
+//! for the same sequence of writes. The decisions are page allocation,
+//! split points, free-list handling, sub-page growth and overflow
+//! placement.
+//!
+//! Their files are still not byte-identical, for two reasons:
+//!
+//! * C does not initialise every byte it writes. Node padding, the gap
+//!   between `mp_lower` and `mp_upper`, the free space of sub-pages and
+//!   the tail of the last page of an overflow run are whatever the reused
+//!   page buffer held.
+//! * Pages on the free list keep stale contents.
+//!
+//! # What is compared
+//!
+//! This module compares a *canonical* form of every page reachable from
+//! the newest meta page. Those are the trees of the free DB, the main DB,
+//! every named DB and every DUPSORT sub-DB, with their overflow pages. The
+//! canonical form has:
+//!
+//! * The page header: `mp_pgno`, `mp_pad`, `mp_flags`, and `mp_lower` and
+//!   `mp_upper`, or `mp_pages` of an overflow page. In LMDB 1.0 also
+//!   `mp_txnid`.
+//! * Of branch and leaf pages: the node pointers and the header, key and
+//!   data of every node, nothing else. A sub-page is in canonical form,
+//!   recursively, its header included. The data of an `F_BIGDATA` node is
+//!   its overflow reference. That is the page number in 0.9 and the whole
+//!   `MDB_ovpage` (`op_pgno`, `op_txnid`, `op_pages`) in 1.0.
+//! * Of `P_LEAF2` pages: the packed keys.
+//! * Of overflow pages: the bytes of the value.
+//! * Of both meta pages: the `MDB_meta` fields.
+//!
+//! # Formats
 //!
 //! Both data-file formats are understood: LMDB 0.9 (`MDB_DATA_VERSION` 1)
-//! and LMDB 1.0 (`MDB_DATA_VERSION` 3, see `DUAL_FORMAT.md`), told apart by
-//! where the meta page holds the magic and which version it says
-//! ([`data_format`]). Files of different formats are never equal: comparing
-//! them is an error. Offsets are those of `DESIGN.md` ("On-disk format")
-//! and `DUAL_FORMAT.md` §1; the parsing is independent of `rlmdb` on
-//! purpose.
+//! and LMDB 1.0 (`MDB_DATA_VERSION` 3, see `DUAL_FORMAT.md`). They are
+//! told apart by where the meta page holds the magic and which version it
+//! says ([`data_format`]). Files of different formats are never equal:
+//! comparing them is an error.
+//!
+//! Offsets are those of `DESIGN.md` ("On-disk format") and
+//! `DUAL_FORMAT.md` §1. The parsing is independent of `rlmdb` on purpose.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -64,16 +78,18 @@ const META_DBS: [usize; 2] = [24, 72];
 const META_TXNID: usize = 128;
 
 /// What differs between the two data-file formats, as far as this walk is
-/// concerned (`DUAL_FORMAT.md` §1). The node header, `MDB_db` and
-/// `MDB_meta` are the same in both, and so are the last 8 bytes of the page
-/// header (`mp_pad`, `mp_flags`, `mp_lower`/`mp_upper` or `mp_pages`).
+/// concerned (`DUAL_FORMAT.md` §1).
+///
+/// The node header, `MDB_db` and `MDB_meta` are the same in both. So are
+/// the last 8 bytes of the page header: `mp_pad`, `mp_flags`, and
+/// `mp_lower` and `mp_upper` or `mp_pages`.
 #[derive(Debug, PartialEq, Eq)]
 struct Format {
     /// The release that writes it, for messages.
     name: &'static str,
     /// `mm_version`: `MDB_DATA_VERSION`.
     version: u32,
-    /// `PAGEHDRSZ`; the `MDB_meta` of pages 0 and 1 follows it.
+    /// `PAGEHDRSZ`. The `MDB_meta` of pages 0 and 1 follows it.
     hdr: usize,
     /// `PAGEBASE`: what `mp_lower`, `mp_upper` and `mp_ptrs[]` count from.
     base: usize,
@@ -111,9 +127,11 @@ const V10: Format = Format {
 
 impl Format {
     /// The format whose `MDB_meta` (magic, version) a meta page starting
-    /// with `page` holds. The two cannot be confused: where 1.0 keeps the
-    /// magic, 0.9 keeps `mm_address`; where 0.9 keeps it, 1.0 keeps
-    /// `mp_pad` and `mp_flags`.
+    /// with `page` holds.
+    ///
+    /// The two cannot be confused. Where 1.0 keeps the magic, 0.9 keeps
+    /// `mm_address`. Where 0.9 keeps it, 1.0 keeps `mp_pad` and
+    /// `mp_flags`.
     fn of_meta_page(page: &[u8]) -> Option<&'static Format> {
         [&V09, &V10].into_iter().find(|f| {
             u32_at(page, f.hdr).ok() == Some(MDB_MAGIC)
@@ -180,9 +198,10 @@ fn slice(b: &[u8], start: usize, len: usize) -> Result<&[u8]> {
 }
 
 /// The data-file format of the environment data file `path`, as the
-/// `mm_version` (`MDB_DATA_VERSION`) of its first meta page: 1 for LMDB 0.9,
-/// 3 for LMDB 1.0. An error if the file starts with neither format's meta
-/// page.
+/// `mm_version` (`MDB_DATA_VERSION`) of its first meta page.
+///
+/// That is 1 for LMDB 0.9 and 3 for LMDB 1.0. It is an error if the file
+/// starts with the meta page of neither format.
 pub fn data_format(path: &Path) -> Result<u32> {
     let mut head = Vec::with_capacity(V10.hdr + META_SIZE);
     std::fs::File::open(path)?
@@ -204,8 +223,8 @@ struct Image {
     data: Vec<u8>,
     fmt: &'static Format,
     psize: usize,
-    /// Canonical bytes of every reachable page (first page of an overflow
-    /// run: the whole run's value), by page number.
+    /// Canonical bytes of every reachable page, by page number. For the
+    /// first page of an overflow run that is the value of the whole run.
     pages: BTreeMap<u64, Vec<u8>>,
 }
 
@@ -291,9 +310,12 @@ impl Image {
     }
 }
 
-/// The canonical form of a branch, leaf or `P_LEAF2` page (or sub-page) of
-/// format `fmt`; collects the pages it refers to: child pages and sub-DB
-/// roots in `children`, overflow values as `(pgno, length)` in `big`.
+/// The canonical form of a branch, leaf or `P_LEAF2` page, or sub-page, of
+/// format `fmt`.
+///
+/// It also collects the pages that the page refers to: child pages and
+/// sub-DB roots in `children`, and overflow values as `(pgno, length)` in
+/// `big`.
 fn canonical(
     fmt: &Format,
     page: &[u8],
@@ -327,7 +349,8 @@ fn canonical(
             continue;
         }
         let dsize = usize::from(lo) | usize::from(hi) << 16;
-        // 1.0 pads the key to an even length; the pad byte is not compared.
+        // 1.0 pads the key to an even length. The pad byte is not
+        // compared.
         let dstart = ptr + NODE_HDR + fmt.key_len(ksize);
         if nflags & F_BIGDATA != 0 {
             // pgno_t (0.9) or MDB_ovpage {pgno, txnid, pages} (1.0).
@@ -350,10 +373,11 @@ fn canonical(
     Ok(out)
 }
 
-/// Compare two data files structurally (see the module documentation).
-/// `Ok(())` if they hold the same pages; else an error describing the
-/// first differences. Files of different data formats (LMDB 0.9 and 1.0)
-/// are an error of their own.
+/// Compares two data files structurally, see the module documentation.
+///
+/// Returns `Ok(())` if they hold the same pages, else an error that
+/// describes the first differences. Files of different data formats
+/// (LMDB 0.9 and 1.0) are an error of their own.
 pub fn compare_data_files(a: &Path, b: &Path) -> Result<()> {
     let fa = data_format(a)?;
     let fb = data_format(b)?;
@@ -450,9 +474,9 @@ mod tests {
         assert_eq!(Format::of_version(2), None);
     }
 
-    /// A 1.0 leaf page with one node whose key has an odd length: the data
-    /// starts after the pad byte, which is not part of the canonical form,
-    /// and `mp_txnid` is.
+    /// A 1.0 leaf page with one node whose key has an odd length. The data
+    /// starts after the pad byte. The pad byte is not part of the
+    /// canonical form, and `mp_txnid` is.
     #[test]
     fn canonical_1_0_leaf() {
         let mut page = vec![0xeeu8; 256];
@@ -476,7 +500,7 @@ mod tests {
         want.extend_from_slice(&page[node..node + 11]);
         want.extend_from_slice(b"wxyz");
         assert_eq!(canon, want);
-        // The pad byte does not count; the txnid does.
+        // The pad byte does not count. The txnid does.
         page[node + 11] = 0x11;
         assert_eq!(
             canonical(&V10, &page, &mut Vec::new(), &mut Vec::new()).unwrap(),

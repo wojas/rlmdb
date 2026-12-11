@@ -1,28 +1,41 @@
 //! Opening an environment while its last user closes it, on the platforms
-//! whose lock objects go away with the last user: POSIX named semaphores
-//! (macOS; OpenBSD, NetBSD and DragonFly with 0.9 lock files) and SysV
-//! semaphore sets (those three BSDs with 1.0 lock files), which it removes,
-//! and Windows' named mutexes, which the kernel destroys with its handles.
+//! whose lock objects go away with the last user:
 //!
-//! The last user removes the objects holding byte 0 of the lock file
-//! exclusively, or on Windows closes its mutex handles, before it releases
-//! the lock file (`mdb_env_close0`). An opener whose exclusive probe failed
-//! because that process still held its lock waits for a shared lock, gets
-//! it once the closer has gone, and finds the lock file naming objects that
-//! no longer exist. C fails the open there (`KNOWN_C_BUGS.md` row 47); rlmdb
-//! goes back to the exclusive probe (`LockRegion::open`).
+//! * POSIX named semaphores, which the last user removes. That is macOS,
+//!   and OpenBSD, NetBSD and DragonFly with 0.9 lock files.
+//! * SysV semaphore sets, which the last user removes. That is those
+//!   three BSDs with 1.0 lock files.
+//! * The named mutexes of Windows, which the kernel destroys with their
+//!   handles.
 //!
-//! Several processes (this test binary run again as workers, see
-//! [`open_close_worker`]) open the environment, begin a read transaction
-//! (which takes the reader lock) and close it, over and over; every
+//! # The race
+//!
+//! The last user removes the objects while it holds byte 0 of the lock
+//! file exclusively. On Windows it closes its mutex handles. It does so
+//! before it releases the lock file (`mdb_env_close0`).
+//!
+//! An opener whose exclusive probe failed, because that process still held
+//! its lock, waits for a shared lock. It gets the lock once the closer has
+//! gone, and finds the lock file naming objects that no longer exist. C
+//! fails the open there (`KNOWN_C_BUGS.md` row 47). rlmdb goes back to the
+//! exclusive probe (`LockRegion::open`).
+//!
+//! # The test
+//!
+//! Several processes open the environment, begin a read transaction,
+//! which takes the reader lock, and close it, over and over. Every
 //! [`WRITE_EVERY`]th time they increment a counter in a write transaction
-//! instead. (Short opens leave moments when nobody has the environment
-//! open, which the race needs.) Every open must succeed, and the counter
-//! must end at the number of increments: if two processes ever used two
-//! different sets of semaphores, their write transactions could overlap
-//! and lose increments. (Without the second probe, every worker failed
-//! with `ENOENT` within a few dozen opens on macOS, and three of four with
-//! `ERROR_FILE_NOT_FOUND` within their first few on Windows.)
+//! instead. The processes are this test binary run again as workers, see
+//! [`open_close_worker`]. Short opens leave moments when nobody has the
+//! environment open, which the race needs.
+//!
+//! Every open must succeed, and the counter must end at the number of
+//! increments. If two processes ever used two different sets of
+//! semaphores, their write transactions could overlap and lose increments.
+//!
+//! Without the second probe, every worker failed with `ENOENT` within a
+//! few dozen opens on macOS. On Windows three of four failed with
+//! `ERROR_FILE_NOT_FOUND` within their first few opens.
 //!
 //! Knob: `OPEN_RACE_ITERATIONS=N` opens per worker (default 1000).
 
@@ -93,10 +106,10 @@ fn iteration(dir: &Path, format: Format, write: bool) -> rlmdb::Result<()> {
     txn.commit()
 }
 
-/// Not a test: the body of a worker process (this binary run again with
-/// [`WORKER_VAR`] set). It opens and closes the environment the given
-/// number of times, reading or incrementing the counter in between, and
-/// exits with status 2 and the error on stderr at the first failure.
+/// Not a test: the body of a worker process, which is this binary run
+/// again with [`WORKER_VAR`] set. It opens and closes the environment the
+/// given number of times, and reads or increments the counter in between.
+/// At the first failure it exits with status 2 and the error on stderr.
 #[test]
 #[ignore = "helper process of the other tests in this file"]
 fn open_close_worker() {

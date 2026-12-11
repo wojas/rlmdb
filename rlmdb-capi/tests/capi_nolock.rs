@@ -1,12 +1,18 @@
 //! `tests/c/capi_nolock.c`: read transactions in an `MDB_NOLOCK`
-//! environment through the C API. It runs against the C library (the
-//! oracle for what `mdb_env_info`, `mdb_reader_list` and `mdb_reader_check`
-//! report without a lock file, and the demonstration that C reuses pages
-//! of a live read transaction there) and against the Rust library, which
-//! keeps them (`KNOWN_C_BUGS.md` row 35), also between two handles of the
-//! environment in one process. Both must report no failures and
-//! print the same trace, and the environments they leave behind must pass
-//! the C peer's page audit (`check-freelist`).
+//! environment through the C API.
+//!
+//! It runs against the C library and against the Rust library.
+//!
+//! * The C library is the oracle for what `mdb_env_info`,
+//!   `mdb_reader_list` and `mdb_reader_check` report without a lock file.
+//!   It also demonstrates that C reuses pages of a live read transaction
+//!   there.
+//! * The Rust library keeps those pages (`KNOWN_C_BUGS.md` row 35), also
+//!   between two handles of the environment in one process.
+//!
+//! Both must report no failures and print the same trace. The environments
+//! that they leave behind must pass the page audit of the C peer
+//! (`check-freelist`).
 
 mod common;
 

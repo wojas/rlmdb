@@ -21,11 +21,12 @@ repository = "https://github.com/wojas/rlmdb"
 [workspace.dependencies]
 libc = "0.2"
 
-# The tests run the dev profile. Optimised a little (rlmdb, the C API, the
-# Rust peer and tools the tests start, the tests' own models), the test
-# suite takes two thirds of the time it takes unoptimised; the C oracle is
-# built with -O2 regardless.
-# Debug assertions and overflow checks stay on: the robustness tests find
+# The tests run the dev profile. It is optimised a little: rlmdb, the C
+# API, the Rust peer and tools that the tests start, and the models of the
+# tests. The test suite then takes two thirds of the time that it takes
+# unoptimised. The C oracle is built with -O2 regardless.
+#
+# Debug assertions and overflow checks stay on. The robustness tests find
 # an integer overflow on crafted input because it panics here (AGENTS.md
 # section 3).
 [profile.dev]

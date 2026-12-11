@@ -36,9 +36,11 @@ fn code(r: Result<(), c_int>) -> c_int {
     r.err().unwrap_or(SUCCESS)
 }
 
-/// The builder `mdb_env_open` opens with the settings `config` (and the
-/// flags given to it, `flags`): also what decides the format of a new
-/// environment before the open ([`mdb_env_get_maxkeysize`]).
+/// The builder that `mdb_env_open` opens with. It holds the settings in
+/// `config` and the flags given to `mdb_env_open`, `flags`.
+///
+/// [`mdb_env_get_maxkeysize`] uses the same builder before the open, to
+/// find the format that a new environment would get.
 fn builder_of(config: &EnvConfig, flags: c_uint) -> EnvironmentBuilder {
     let mut builder = Environment::builder();
     builder
@@ -59,15 +61,22 @@ fn builder_of(config: &EnvConfig, flags: c_uint) -> EnvironmentBuilder {
 }
 
 /// `mdb_env_create` of the library of `profile`: create an LMDB
-/// environment handle. A new environment opened through it that asks for
-/// no format, with neither a process default nor `RLMDB_DEFAULT_FORMAT`,
-/// gets the profile's format ([`Profile::default_format`]: LMDB 1.0 in
-/// the LMDB 1.0 stub, else 0.9). The handle reads rlmdb's environment
-/// variables at the open (`RLMDB_FEATURES`, `RLMDB_DEFAULT_FORMAT`)
-/// unless the program turns that off with
-/// [`rlmdb_env_read_environment`](crate::feature::rlmdb_env_read_environment)
-/// or `RLMDB_IGNORE_ENV` is set. Each artifact exports it as
-/// `mdb_env_create` ([`artifact_symbols!`](crate::artifact_symbols)).
+/// environment handle.
+///
+/// The profile decides the format of a new environment that is opened
+/// through the handle, if nothing else does. That is the case when the
+/// program asks for no format, the process has no default and
+/// `RLMDB_DEFAULT_FORMAT` is not set. The format is then
+/// [`Profile::default_format`]: LMDB 1.0 in the LMDB 1.0 stub, else 0.9.
+///
+/// The handle reads rlmdb's environment variables at the open
+/// (`RLMDB_FEATURES`, `RLMDB_DEFAULT_FORMAT`). It does not read them if
+/// the program turns that off with
+/// [`rlmdb_env_read_environment`](crate::feature::rlmdb_env_read_environment),
+/// or if `RLMDB_IGNORE_ENV` is set.
+///
+/// Each artifact exports this function as `mdb_env_create`
+/// ([`artifact_symbols!`](crate::artifact_symbols)).
 ///
 /// # Safety
 ///
@@ -84,46 +93,77 @@ pub unsafe fn env_create(profile: Profile, env: *mut *mut MDB_env) -> c_int {
 
 /// `mdb_env_open`: open an environment handle.
 ///
-/// Flags set earlier with `mdb_env_set_flags` are added to `flags`, as in
-/// C. Unknown flags give `EINVAL`, among them LMDB 1.0's `MDB_ENCRYPT` and
-/// `MDB_REMAP_CHUNKS`. LMDB 1.0's `MDB_PREVSNAPSHOT` works for
-/// environments of either format, as in C 1.0 (`MDB_ENV_BUSY` for a
-/// writer while another process has the environment open), with the
-/// differences of [`rlmdb::EnvironmentFlags::PREV_SNAPSHOT`] (C 1.0's bugs
-/// not ported: `KNOWN_C_BUGS.md` rows 67 to 71). `MDB_FIXEDMAP` and
-/// `MDB_NOMEMINIT` are accepted and ignored; `MDB_WRITEMAP` writes through
-/// a writable map, with C's limits (no nested transactions), and
-/// `MDB_MAPASYNC` makes its syncs asynchronous; `MDB_NOTLS` is accepted and is how this
-/// implementation always behaves. Opening an environment that this
-/// process already has open fails with `EBUSY`, except that any number of
-/// `MDB_NOLOCK` handles may open one environment: they share one
-/// in-process reader table and writer lock (a handle with a lock file and
-/// a `MDB_NOLOCK` one still refuse each other, as does a `MDB_NOLOCK`
-/// handle with `MDB_PREVSNAPSHOT` until its first commit).
+/// # Flags
 ///
-/// An existing data file is opened in its format (LMDB 0.9 or 1.0); a
-/// format requested with `rlmdb_env_set_format` that differs from it gives
-/// `MDB_VERSION_MISMATCH`. A new one is created in the requested format,
-/// else in the process default (`rlmdb_set_default_format`), else in the
-/// one the experimental `RLMDB_DEFAULT_FORMAT` variable names, else in the
-/// library's ([`env_create`]: LMDB 1.0 in the LMDB 1.0 stub, else 0.9); a
-/// page size set with `mdb_env_set_pagesize` applies to a new 1.0
-/// environment ([`rlmdb::EnvironmentBuilder::format`],
-/// [`rlmdb::EnvironmentBuilder::fallback_format`],
-/// [`rlmdb::EnvironmentBuilder::page_size`]). The variable is read only
-/// if the handle reads rlmdb's environment variables (unless
-/// `rlmdb_env_read_environment` turned that off, or `RLMDB_IGNORE_ENV` is
-/// set), as is `RLMDB_FEATURES`.
+/// Flags set earlier with `mdb_env_set_flags` are added to `flags`, as in
+/// C.
+///
+/// * Unknown flags give `EINVAL`. LMDB 1.0's `MDB_ENCRYPT` and
+///   `MDB_REMAP_CHUNKS` are among them.
+/// * LMDB 1.0's `MDB_PREVSNAPSHOT` works for environments of either
+///   format, as in C 1.0. A writer gets `MDB_ENV_BUSY` while another
+///   process has the environment open. The differences from C are listed
+///   at [`rlmdb::EnvironmentFlags::PREV_SNAPSHOT`]: the bugs of C 1.0 are
+///   not ported (`KNOWN_C_BUGS.md` rows 67 to 71).
+/// * `MDB_FIXEDMAP` and `MDB_NOMEMINIT` are accepted and ignored.
+/// * `MDB_WRITEMAP` writes through a writable map. C's limits apply: no
+///   nested transactions.
+/// * `MDB_MAPASYNC` makes the syncs of an `MDB_WRITEMAP` environment
+///   asynchronous.
+/// * `MDB_NOTLS` is accepted. This implementation always behaves that
+///   way.
+///
+/// # Opening an environment twice
+///
+/// Opening an environment that this process already has open fails with
+/// `EBUSY`. There is one exception: any number of `MDB_NOLOCK` handles
+/// may open one environment. They share one in-process reader table and
+/// writer lock.
+///
+/// The exception does not cover these handles, which refuse each other:
+///
+/// * a handle with a lock file and a `MDB_NOLOCK` handle;
+/// * a `MDB_NOLOCK` handle opened with `MDB_PREVSNAPSHOT` and any other
+///   handle, until the first commit of the former.
+///
+/// # Format
+///
+/// An existing data file is opened in its format, LMDB 0.9 or 1.0. If a
+/// format was requested with `rlmdb_env_set_format` and the file has the
+/// other one, the open fails with `MDB_VERSION_MISMATCH`.
+///
+/// A new data file is created in the first format that one of these
+/// names:
+///
+/// 1. the format requested with `rlmdb_env_set_format`
+///    ([`rlmdb::EnvironmentBuilder::format`]);
+/// 2. the process default, set with `rlmdb_set_default_format`;
+/// 3. the experimental `RLMDB_DEFAULT_FORMAT` variable;
+/// 4. the library's format ([`env_create`],
+///    [`rlmdb::EnvironmentBuilder::fallback_format`]): LMDB 1.0 in the
+///    LMDB 1.0 stub, else 0.9.
+///
+/// A page size set with `mdb_env_set_pagesize` applies to a new 1.0
+/// environment ([`rlmdb::EnvironmentBuilder::page_size`]).
+///
+/// `RLMDB_DEFAULT_FORMAT` and `RLMDB_FEATURES` are read only if the
+/// handle reads rlmdb's environment variables. It does not read them
+/// after `rlmdb_env_read_environment` turned that off, or when
+/// `RLMDB_IGNORE_ENV` is set.
+///
+/// # Features
 ///
 /// The features ([`crate::feature`]) are resolved first, before any file
-/// is touched: an unknown name in `RLMDB_FEATURES` fails the open with
-/// `RLMDB_UNKNOWN_FEATURE`, `-` on a fixed feature there with
+/// is touched. An unknown name in `RLMDB_FEATURES` fails the open with
+/// `RLMDB_UNKNOWN_FEATURE`. A `-` on a fixed feature there fails it with
 /// `RLMDB_FEATURE_IS_FIXED`.
 ///
-/// `ENOTSUP` after `mdb_modsetup` asked for encryption or checksums,
-/// which rlmdb does not implement ([`crate::v10::mdb_modsetup`]): the
-/// program cannot see that `mdb_modsetup` failed, and must not get a
-/// plain environment instead.
+/// # After `mdb_modsetup`
+///
+/// The open returns `ENOTSUP` after `mdb_modsetup` asked for encryption or
+/// checksums, which rlmdb does not implement
+/// ([`crate::v10::mdb_modsetup`]). The program cannot see that
+/// `mdb_modsetup` failed, and it must not get a plain environment instead.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_open(
     env: *mut MDB_env,
@@ -162,14 +202,14 @@ pub unsafe extern "C" fn mdb_env_open(
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_close(env: *mut MDB_env) {
     if !env.is_null() {
-        // SAFETY: env came from Box::into_raw in mdb_env_create and, per
-        // lmdb.h, is not used after this call.
+        // SAFETY: `env` came from `Box::into_raw` in `mdb_env_create`.
+        // lmdb.h says that it is not used after this call.
         drop(unsafe { Box::from_raw(env) });
     }
 }
 
-/// `mdb_env_stat`: return statistics about the environment (its main DB
-/// in the latest snapshot).
+/// `mdb_env_stat`: return statistics about the environment. They are
+/// those of its main DB in the latest snapshot.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_stat(env: *mut MDB_env, stat: *mut MDB_stat) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
@@ -203,9 +243,9 @@ pub unsafe extern "C" fn mdb_env_info(env: *mut MDB_env, info: *mut MDB_envinfo)
                 me_last_pgno: i.last_pgno,
                 me_last_txnid: i.last_txnid,
                 me_maxreaders: i.max_readers,
-                // 0 without a lock file, as in C (the read transactions
-                // are then tracked in memory, which C does not do;
-                // KNOWN_C_BUGS.md row 35).
+                // 0 without a lock file, as in C. The read transactions
+                // are then tracked in memory, which C does not do
+                // (KNOWN_C_BUGS.md row 35).
                 me_numreaders: i.num_readers,
             };
             // SAFETY: info is non-NULL and writable (lmdb.h).
@@ -227,11 +267,13 @@ pub unsafe extern "C" fn mdb_env_sync(env: *mut MDB_env, force: c_int) -> c_int 
     }
 }
 
-/// `mdb_env_set_flags`: set environment flags (only `MDB_NOSYNC`,
-/// `MDB_NOMETASYNC`, `MDB_MAPASYNC` and `MDB_NOMEMINIT` can be changed;
-/// others give `EINVAL`, LMDB 1.0's `MDB_ENCRYPT` among them: encryption
-/// is not implemented). Before `mdb_env_open` the flags are remembered for
-/// the open.
+/// `mdb_env_set_flags`: set environment flags.
+///
+/// Only `MDB_NOSYNC`, `MDB_NOMETASYNC`, `MDB_MAPASYNC` and `MDB_NOMEMINIT`
+/// can be changed. Other flags give `EINVAL`. LMDB 1.0's `MDB_ENCRYPT` is
+/// among them, because encryption is not implemented.
+///
+/// Before `mdb_env_open` the flags are remembered for the open.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_set_flags(
     env: *mut MDB_env,
@@ -314,12 +356,16 @@ pub unsafe extern "C" fn mdb_env_get_fd(env: *mut MDB_env, fd: *mut mdb_filehand
 
 /// `mdb_env_set_mapsize`: set the size of the memory map.
 ///
-/// Before `mdb_env_open` the size is remembered for the open. On an open
-/// environment the data file is mapped again with the new size (0 = the
-/// size recorded in the file: the `MDB_MAP_RESIZED` recovery path), raised
-/// to cover the pages in use. Unlike C, read transactions may still be
-/// active (they keep the map they started with); `EINVAL` while a write
-/// transaction is active, as in C.
+/// Before `mdb_env_open` the size is remembered for the open.
+///
+/// On an open environment the data file is mapped again with the new
+/// size, raised to cover the pages in use. A size of 0 means the size
+/// recorded in the file. That is how a program recovers from
+/// `MDB_MAP_RESIZED`.
+///
+/// Unlike C, read transactions may still be active. They keep the map
+/// they started with. While a write transaction is active the call
+/// returns `EINVAL`, as in C.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_set_mapsize(env: *mut MDB_env, size: usize) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
@@ -334,9 +380,11 @@ pub unsafe extern "C" fn mdb_env_set_mapsize(env: *mut MDB_env, size: usize) -> 
 }
 
 /// `mdb_env_set_maxreaders`: set the maximum number of threads/reader
-/// slots. Only before `mdb_env_open`; at least 1 and at most
-/// `MAX_READERS_LIMIT` (1,048,576): C takes any count above zero, and
-/// four billion make a 256 GiB lock file; here a larger count is `EINVAL`
+/// slots.
+///
+/// Only before `mdb_env_open`. The count must be at least 1 and at most
+/// `MAX_READERS_LIMIT` (1,048,576). A larger count gives `EINVAL`. C
+/// takes any count above zero, and four billion make a 256 GiB lock file
 /// (`KNOWN_C_BUGS.md` row 60, `DETAILS.md`).
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_set_maxreaders(env: *mut MDB_env, readers: c_uint) -> c_int {
@@ -353,9 +401,9 @@ pub unsafe extern "C" fn mdb_env_set_maxreaders(env: *mut MDB_env, readers: c_ui
     }
 }
 
-/// `mdb_env_get_maxreaders`: get the maximum number of reader slots (after
-/// the open: the size of the lock file's table, which may be larger than
-/// requested).
+/// `mdb_env_get_maxreaders`: get the maximum number of reader slots.
+/// After the open this is the size of the lock file's table, which may be
+/// larger than requested.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_get_maxreaders(env: *mut MDB_env, readers: *mut c_uint) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
@@ -374,10 +422,11 @@ pub unsafe extern "C" fn mdb_env_get_maxreaders(env: *mut MDB_env, readers: *mut
     SUCCESS
 }
 
-/// `mdb_env_set_maxdbs`: set the maximum number of named databases. Only
-/// before `mdb_env_open`, and at most `MAX_DBS_LIMIT` (1,048,576): C takes
-/// any count and breaks above about 35 million, here a larger count is
-/// `EINVAL` (`KNOWN_C_BUGS.md` row 54, `DETAILS.md`).
+/// `mdb_env_set_maxdbs`: set the maximum number of named databases.
+///
+/// Only before `mdb_env_open`, and at most `MAX_DBS_LIMIT` (1,048,576). A
+/// larger count gives `EINVAL`. C takes any count and breaks above about
+/// 35 million (`KNOWN_C_BUGS.md` row 54, `DETAILS.md`).
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_set_maxdbs(env: *mut MDB_env, dbs: MDB_dbi) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
@@ -391,18 +440,33 @@ pub unsafe extern "C" fn mdb_env_set_maxdbs(env: *mut MDB_env, dbs: MDB_dbi) -> 
 }
 
 /// `mdb_env_get_maxkeysize`: the maximum size of keys and `MDB_DUPSORT`
-/// data. For an open environment its own limit
-/// ([`rlmdb::Environment::max_key_size`]): 511 for LMDB 0.9, for 1.0 a
-/// value that follows from the page size (1978 on 4 KiB pages). Before
-/// the open, the limit of a new environment as it would be created now:
-/// 511 if it would be LMDB 0.9; if it would be 1.0 (requested with
-/// `rlmdb_env_set_format`, else the process default, the
-/// `RLMDB_DEFAULT_FORMAT` variable or the library's format,
-/// [`rlmdb::EnvironmentBuilder::new_env_format`]), the 1.0 limit for the page size it would
-/// get (`mdb_env_set_pagesize`, else the OS page size). An existing file
-/// of the other format or with another page size changes that at the
-/// open. (C 1.0 returns 0 before the open: it only computes the limit in
-/// `mdb_env_open`.) 511 for a NULL handle, as C 0.9.
+/// data.
+///
+/// **For an open environment** this is its own limit
+/// ([`rlmdb::Environment::max_key_size`]). The limit is 511 for LMDB 0.9.
+/// For 1.0 it follows from the page size, for example 1978 on 4 KiB
+/// pages.
+///
+/// **Before the open** this is the limit of a new environment as it would
+/// be created now:
+///
+/// * 511 if it would be LMDB 0.9.
+/// * If it would be LMDB 1.0, the 1.0 limit for the page size it would
+///   get. That is the size set with `mdb_env_set_pagesize`, else the page
+///   size of the OS.
+///
+/// The format it would get is the one requested with
+/// `rlmdb_env_set_format`, else the process default, else the one that
+/// the `RLMDB_DEFAULT_FORMAT` variable names, else the library's format
+/// ([`rlmdb::EnvironmentBuilder::new_env_format`]).
+///
+/// An existing file of the other format or with another page size changes
+/// the limit at the open.
+///
+/// C 1.0 returns 0 before the open, because it computes the limit only in
+/// `mdb_env_open`.
+///
+/// **For a NULL handle** this is 511, as in C 0.9.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_get_maxkeysize(env: *mut MDB_env) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
@@ -447,9 +511,9 @@ pub unsafe extern "C" fn mdb_env_get_userctx(env: *mut MDB_env) -> *mut c_void {
     unsafe { MDB_env::from_ptr(env) }.map_or(ptr::null_mut(), |e| e.userctx.load(Ordering::Relaxed))
 }
 
-/// `mdb_env_set_assert`: set or reset the assert() callback. Accepted and
-/// stored; the Rust implementation returns errors instead of asserting, so
-/// the callback is never called.
+/// `mdb_env_set_assert`: set or reset the assert() callback. The callback
+/// is accepted and stored. The Rust implementation returns errors instead
+/// of asserting, so the callback is never called.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_set_assert(
     env: *mut MDB_env,
@@ -465,9 +529,12 @@ pub unsafe extern "C" fn mdb_env_set_assert(
     }
 }
 
-/// `mdb_reader_list`: dump the entries in the reader lock table, one
-/// callback per line, exactly as C formats them. Returns -1 for NULL
-/// arguments, else the last callback result (stopping at a negative one).
+/// `mdb_reader_list`: dump the entries in the reader lock table. The
+/// callback is called once per line, and the lines are formatted exactly
+/// as C formats them.
+///
+/// Returns -1 for NULL arguments. Otherwise it returns the result of the
+/// last call of the callback. A negative result stops the listing.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_reader_list(
     env: *mut MDB_env,
@@ -483,9 +550,11 @@ pub unsafe extern "C" fn mdb_reader_list(
             Ok(readers) => rlmdb::format_reader_list(&readers),
             Err(err) => return err.to_err_code(),
         },
-        // C: no lock table (MDB_NOLOCK, a read-only environment on a
-        // read-only file system, or not open yet). The in-memory table of
-        // such an environment is not listed: programs may compare with C.
+        // As in C, there is no lock table to list in three cases:
+        // MDB_NOLOCK, a read-only environment on a read-only file system,
+        // and an environment that is not open yet. Such an environment
+        // has an in-memory table here. It is not listed, because programs
+        // may compare the output with C's.
         _ => "(no reader locks)\n".to_owned(),
     };
     let mut result = 0;
@@ -493,8 +562,8 @@ pub unsafe extern "C" fn mdb_reader_list(
         let Ok(line) = CString::new(line) else {
             continue;
         };
-        // SAFETY: func is the caller's message callback; line is a valid
-        // NUL-terminated string for the duration of the call.
+        // SAFETY: `func` is the caller's message callback. `line` is a
+        // valid NUL-terminated string for the duration of the call.
         result = crate::callback::call("the message function of mdb_reader_list", || unsafe {
             func(line.as_ptr(), ctx)
         });
@@ -505,8 +574,9 @@ pub unsafe extern "C" fn mdb_reader_list(
     result
 }
 
-/// `mdb_reader_check`: clear stale entries from the reader lock table;
-/// stores the number cleared in `dead` (if not NULL).
+/// `mdb_reader_check`: clear stale entries from the reader lock table.
+/// The number of cleared entries is stored in `dead`, if `dead` is not
+/// NULL.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_reader_check(env: *mut MDB_env, dead: *mut c_int) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).

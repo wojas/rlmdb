@@ -1,11 +1,11 @@
 //! Typed flag sets for environments, databases and writes.
 //!
-//! The bit values are exactly those of `lmdb.h` (see [`crate::consts`]), so
-//! `bits()` can be handed to C and flags read from disk (`MDB_db.md_flags`)
-//! can be converted back with `from_bits_retain`.
+//! The bit values are exactly those of `lmdb.h` (see [`crate::consts`]).
+//! So `bits()` can be handed to C, and flags read from disk
+//! (`MDB_db.md_flags`) can be converted back with `from_bits_retain`.
 //!
 //! Flags of C LMDB that this implementation does not act on are still
-//! representable; [`EnvironmentFlags`] documents per flag what happens.
+//! representable. [`EnvironmentFlags`] documents per flag what happens.
 
 use crate::consts::*;
 
@@ -26,92 +26,129 @@ bitflags::bitflags! {
         const READ_ONLY = MDB_RDONLY;
         /// `MDB_NOMETASYNC`: flush data but not the meta page on commit.
         const NO_META_SYNC = MDB_NOMETASYNC;
-        /// `MDB_WRITEMAP`: map the data file for writing too, and write
-        /// through the map, as C does. A write transaction's dirty pages
-        /// are the pages of the map itself instead of buffers written to
-        /// the file at commit, so a commit writes nothing but the meta page
-        /// (through the map) and syncs with `msync`; the data file is
-        /// extended to the map size when the environment is opened and
-        /// when the map grows. As in C, the pages a transaction writes
-        /// reach the file even if it aborts (they are free pages, which
-        /// no snapshot uses), and the files are what C writes with the
-        /// flag: in LMDB 1.0 environments a transaction never spills, in
-        /// 0.9 ones it spills the pages that became dirty last
-        /// (`mdb_page_spill`), which then only stop being dirty.
+        /// `MDB_WRITEMAP`: write through a writable map of the data file, as
+        /// C does.
         ///
-        /// What the flag changes through the API is C's: nested
-        /// transactions are refused
-        /// ([`RwTxn::begin_nested_txn`](crate::RwTxn::begin_nested_txn)
-        /// returns `MdbError::BadTxn`, C 0.9's code; C 1.0 returns
-        /// `EINVAL`), [`Environment::set_flags`](crate::Environment::set_flags)
-        /// cannot change it (`EINVAL`), and a read-only open drops it
-        /// ([`Environment::flags`](crate::Environment::flags) does not
-        /// report it). Unlike C, the data file is never shortened when the
-        /// map is smaller than it (`KNOWN_C_BUGS.md` row 57).
+        /// The dirty pages of a write transaction are pages of the map
+        /// itself, not buffers that the commit writes to the file. So a
+        /// commit writes only the meta page, through the map, and then
+        /// syncs with `msync`. The data file is extended to the map size
+        /// when the environment is opened and when the map grows.
+        ///
+        /// The files are what C writes with the flag:
+        ///
+        /// * The pages a transaction writes reach the file even if it
+        ///   aborts. They are free pages, which no snapshot uses.
+        /// * In LMDB 1.0 environments a transaction never spills.
+        /// * In 0.9 environments it spills the pages that became dirty
+        ///   last, as `mdb_page_spill` does. A spilled page only stops
+        ///   being dirty.
+        ///
+        /// What the flag changes through the API is as in C:
+        ///
+        /// * Nested transactions are refused.
+        ///   [`RwTxn::begin_nested_txn`](crate::RwTxn::begin_nested_txn)
+        ///   returns `MdbError::BadTxn`, which is C 0.9's code. C 1.0
+        ///   returns `EINVAL`.
+        /// * [`Environment::set_flags`](crate::Environment::set_flags)
+        ///   cannot change the flag and returns `EINVAL`.
+        /// * A read-only open drops the flag.
+        ///   [`Environment::flags`](crate::Environment::flags) does not
+        ///   report it then.
+        ///
+        /// Unlike C, rlmdb never makes the data file shorter when the map
+        /// is smaller than the file (`KNOWN_C_BUGS.md` row 57).
         ///
         /// `lmdb.h` forbids mixing processes with and without the flag on
-        /// one environment. Where a file's maps and its descriptors share
-        /// one page cache (Linux, macOS, the BSDs but OpenBSD, Windows)
-        /// that works all the same; on OpenBSD it does not.
+        /// one environment. On most systems it works all the same, because
+        /// a file's maps and its descriptors share one page cache: Linux,
+        /// macOS, Windows and the BSDs other than OpenBSD. On OpenBSD it
+        /// does not work.
         const WRITE_MAP = MDB_WRITEMAP;
-        /// `MDB_MAPASYNC`: with [`WRITE_MAP`](Self::WRITE_MAP), commits
-        /// flush the map asynchronously (`msync(MS_ASYNC)`), as do
-        /// [`Environment::sync`](crate::Environment::sync) calls that do
-        /// not force; without it no effect.
+        /// `MDB_MAPASYNC`: with [`WRITE_MAP`](Self::WRITE_MAP), flush the
+        /// map asynchronously.
+        ///
+        /// Commits then call `msync` with `MS_ASYNC`, and so do calls of
+        /// [`Environment::sync`](crate::Environment::sync) that do not
+        /// force. Without `WRITE_MAP` the flag has no effect.
         const MAP_ASYNC = MDB_MAPASYNC;
-        /// `MDB_NOTLS`. Accepted; this implementation always behaves this
-        /// way (a reader slot belongs to a transaction, not a thread).
+        /// `MDB_NOTLS`. Accepted. This implementation always behaves this
+        /// way: a reader slot belongs to a transaction, not to a thread.
         const NO_TLS = MDB_NOTLS;
-        /// `MDB_NOLOCK`: no lock file and no cross-process locking (no
-        /// shared mutexes or semaphores, no `fcntl` locks), as in C. Other
-        /// processes are the caller's business: none may write while this
-        /// one uses the environment, nor read while this one writes.
-        /// Within the process nothing changes: write transactions are
-        /// serialised, and read transactions are tracked in memory so that
-        /// writers never reuse their pages (C tracks none; see
-        /// [`Environment::in_memory_readers`](crate::Environment::in_memory_readers)).
+        /// `MDB_NOLOCK`: no lock file and no cross-process locking, as in
+        /// C. That means no shared mutexes or semaphores and no `fcntl`
+        /// locks.
+        ///
+        /// Other processes are the caller's business. None may write
+        /// while this one uses the environment, and none may read while
+        /// this one writes.
+        ///
+        /// Within the process nothing changes. Write transactions are
+        /// serialised. Read transactions are tracked in memory, so that
+        /// writers never reuse their pages. C tracks none. See
+        /// [`Environment::in_memory_readers`](crate::Environment::in_memory_readers).
         const NO_LOCK = MDB_NOLOCK;
         /// `MDB_NORDAHEAD`: advise the OS that access is random.
         const NO_READ_AHEAD = MDB_NORDAHEAD;
-        /// `MDB_NOMEMINIT`. Accepted and ignored (we always zero buffers).
+        /// `MDB_NOMEMINIT`. Accepted and ignored: buffers are always
+        /// zeroed.
         const NO_MEM_INIT = MDB_NOMEMINIT;
-        /// `MDB_PREVSNAPSHOT` (LMDB 1.0's flag, for environments of both
-        /// formats here): open the previous snapshot, the older of the two
-        /// meta pages, rather than the latest one. The latest transaction
-        /// is lost once a write transaction commits on top of the previous
-        /// snapshot; this may help to get past some kinds of damage.
+        /// `MDB_PREVSNAPSHOT`: open the previous snapshot, the older of
+        /// the two meta pages, instead of the latest one. The flag is LMDB
+        /// 1.0's. Here it works for environments of both formats.
+        ///
+        /// The latest transaction is lost once a write transaction commits
+        /// on top of the previous snapshot. This may help to get past some
+        /// kinds of damage.
+        ///
+        /// # How long the flag lasts
         ///
         /// The flag lasts until the first write transaction that changes
-        /// something commits, also through two-phase commit (the
-        /// [`PreparedTxn::commit`], not the prepare): from then on the
-        /// environment works as if opened without it, and
-        /// [`Environment::flags`] no longer reports it (an empty commit,
-        /// an abort or a failed commit keep it). A read-only environment
-        /// keeps it until it is closed. While it lasts, the environment
-        /// reports the previous snapshot's txnid, one less than the newest
-        /// commit's (the meta pages hold consecutive txnids): to roll the
-        /// newest commit back ([`Environment::rollback`]), pass the
-        /// reported txnid plus one. The rollback is the one without the
-        /// flag, and then ends the flag as the first commit does (C keeps
-        /// it, and then reports the page the rollback wrote:
-        /// `KNOWN_C_BUGS.md` row 71).
+        /// something commits. With two-phase commit that is the
+        /// [`PreparedTxn::commit`], not the prepare. From then on the
+        /// environment works as if it was opened without the flag, and
+        /// [`Environment::flags`] no longer reports it.
         ///
-        /// Opened for writing, the environment must be the only user of
-        /// its files, as in C: the open fails with `MDB_ENV_BUSY` if
-        /// another process has the environment open, and other processes
-        /// that open it wait until the first commit (C's exclusive lock on
-        /// the lock file is kept until then). Read-only, it may share the
-        /// environment: if it is the only user it keeps the exclusive lock
-        /// until it is closed, as C does; otherwise its read transactions
-        /// take the older meta page while holding the writer lock for a
-        /// moment, and leave the lock file as it is (`KNOWN_C_BUGS.md` row
-        /// 68). A handle that is closed holding the exclusive lock (also a
-        /// writer that never committed) publishes the latest snapshot for
-        /// the processes that waited, where C leaves them the previous one
-        /// (row 70). With [`NO_LOCK`](Self::NO_LOCK) the handle has the
-        /// data file to itself in this process until then: the open fails
-        /// with `EBUSY` if the process has it open, and other opens of it
-        /// fail with `EBUSY` meanwhile.
+        /// An empty commit, an abort and a failed commit keep the flag. A
+        /// read-only environment keeps it until it is closed.
+        ///
+        /// # Transaction IDs and rollback
+        ///
+        /// While the flag lasts, the environment reports the txnid of the
+        /// previous snapshot. That is one less than the txnid of the
+        /// newest commit, because the meta pages hold consecutive txnids.
+        ///
+        /// To roll the newest commit back ([`Environment::rollback`]),
+        /// pass the reported txnid plus one. The rollback is the same as
+        /// without the flag. It then ends the flag, as the first commit
+        /// does. C keeps the flag, and then reports the page that the
+        /// rollback wrote (`KNOWN_C_BUGS.md` row 71).
+        ///
+        /// # Other users of the environment
+        ///
+        /// **Opened for writing**, the environment must be the only user
+        /// of its files, as in C. The open fails with `MDB_ENV_BUSY` if
+        /// another process has the environment open. Other processes that
+        /// open it wait until the first commit, because C's exclusive lock
+        /// on the lock file is kept until then.
+        ///
+        /// **Opened read-only**, it may share the environment:
+        ///
+        /// * If it is the only user, it keeps the exclusive lock until it
+        ///   is closed, as C does.
+        /// * Otherwise its read transactions take the older meta page
+        ///   while they hold the writer lock for a moment. They leave the
+        ///   lock file as it is (`KNOWN_C_BUGS.md` row 68).
+        ///
+        /// A handle may be closed while it holds the exclusive lock. That
+        /// includes a writer that never committed. The close publishes the
+        /// latest snapshot for the processes that waited. C leaves them
+        /// the previous one (row 70).
+        ///
+        /// **With [`NO_LOCK`](Self::NO_LOCK)** the handle has the data file
+        /// to itself in this process until the first commit. The open
+        /// fails with `EBUSY` if the process already has the file open,
+        /// and other opens of it fail with `EBUSY` meanwhile.
         ///
         /// [`Environment::flags`]: crate::Environment::flags
         /// [`Environment::rollback`]: crate::Environment::rollback

@@ -1,15 +1,18 @@
-//! `MDB_meta`: the root of a snapshot, stored right after the page header
-//! of pages 0 and 1 (offset 16 in LMDB 0.9, 24 in 1.0: [`Layout::meta_offset`]).
-//! The structure itself is the same in both formats; `mm_version` tells
-//! them apart ([`Layout::data_version`]).
+//! `MDB_meta`: the root of a snapshot.
 //!
-//! Transaction `N` writes meta page `N % 2` (`mdb_env_write_meta`), so the two
-//! pages hold the two most recent snapshots and the valid one with the larger
-//! `mm_txnid` is current (`mdb_env_pick_meta`, mdb.c line 4078).
+//! It is stored right after the page header of pages 0 and 1. That is at
+//! offset 16 in LMDB 0.9 and at offset 24 in 1.0
+//! ([`Layout::meta_offset`]). The structure itself is the same in both
+//! formats, and `mm_version` tells them apart ([`Layout::data_version`]).
 //!
-//! Meta pages are rewritten by writers while readers look at them, so callers
-//! must decode a private *copy* (taken with volatile reads by `os`), never a
-//! long-lived slice of the map.
+//! Transaction `N` writes meta page `N % 2` (`mdb_env_write_meta`). So
+//! the two pages hold the two most recent snapshots. The current one is
+//! the valid page with the larger `mm_txnid` (`mdb_env_pick_meta`, mdb.c
+//! line 4078).
+//!
+//! Writers rewrite meta pages while readers look at them. Callers must
+//! therefore decode a private *copy*, which `os` takes with volatile
+//! reads, and never a long-lived slice of the map.
 
 use super::db::Db;
 use super::layout::*;
@@ -37,9 +40,9 @@ pub struct Meta {
 }
 
 impl Meta {
-    /// Decodes a meta from the first [`META_SIZE`] bytes of `buf` (which
-    /// must start at the `MDB_meta`, i.e. [`Layout::meta_offset`] bytes into
-    /// the page).
+    /// Decodes a meta from the first [`META_SIZE`] bytes of `buf`. `buf`
+    /// must start at the `MDB_meta`, that is, [`Layout::meta_offset`]
+    /// bytes into the page.
     pub fn read(buf: &[u8]) -> Option<Meta> {
         if buf.len() < META_SIZE {
             return None;
@@ -78,11 +81,14 @@ impl Meta {
         Meta::read_page_with_layout(page, &V09)
     }
 
-    /// Decodes and validates the meta page in `page` (a whole page,
-    /// header included) of the format `layout` describes, as
-    /// `mdb_env_read_header` does: the page must be a `P_META` page, the
-    /// magic must match (`MDB_INVALID` otherwise) and the version must be
-    /// the format's (`MDB_VERSION_MISMATCH` otherwise).
+    /// Decodes and validates the meta page in `page`, as
+    /// `mdb_env_read_header` does. `page` is a whole page with its header,
+    /// in the format that `layout` describes.
+    ///
+    /// * The page must be a `P_META` page and the magic must match.
+    ///   Otherwise the error is `MDB_INVALID`.
+    /// * The version must be the format's. Otherwise the error is
+    ///   `MDB_VERSION_MISMATCH`.
     pub fn read_page_with_layout(page: &[u8], layout: &Layout) -> Result<Meta, MetaError> {
         let flags = super::get_u16(page, layout.flags_offset()).ok_or(MetaError::Invalid)?;
         if flags & P_META != P_META {
@@ -127,12 +133,12 @@ impl Meta {
         Meta::new_env_with_layout(&V09, page_size, map_size, env_flags)
     }
 
-    /// The meta for a brand-new environment of the format `layout`
+    /// The meta for a brand-new environment of the format that `layout`
     /// describes (`mdb_env_init_meta0`).
     ///
-    /// `env_flags` are the open flags; C stores `me_flags & 0xffff` (which
-    /// keeps `MDB_FIXEDMAP` and `MDB_NOSUBDIR`) plus `MDB_INTEGERKEY` in the
-    /// free DB's `md_flags`.
+    /// `env_flags` are the open flags. C stores `me_flags & 0xffff` plus
+    /// `MDB_INTEGERKEY` in the `md_flags` of the free DB. The mask keeps
+    /// `MDB_FIXEDMAP` and `MDB_NOSUBDIR`.
     pub fn new_env_with_layout(
         layout: &Layout,
         page_size: u32,
@@ -157,10 +163,10 @@ impl Meta {
         self.write_initial_pages_with_layout(buf, page_size, &V09);
     }
 
-    /// Writes the two initial meta pages of the format `layout` describes
-    /// into `buf` (`2 * page_size` bytes), as `mdb_env_init_meta` does:
-    /// page 0 and page 1, both `P_META`, both holding `self`; everything
-    /// else zero.
+    /// Writes the two initial meta pages of the format that `layout`
+    /// describes into `buf`, as `mdb_env_init_meta` does. `buf` is
+    /// `2 * page_size` bytes long. Page 0 and page 1 are both `P_META`
+    /// pages and both hold `self`. Everything else is zero.
     pub fn write_initial_pages_with_layout(
         &self,
         buf: &mut [u8],
@@ -185,21 +191,21 @@ pub const SNIFF_LEN: usize = 32;
 /// files are neither 0.9 nor 1.0 files.
 const PRERELEASE_DATA_VERSION: u32 = 2;
 
-/// Which format a data file is in, from its first [`SNIFF_LEN`] bytes
-/// (`head`, or fewer if the file is shorter), without trusting more than
-/// the magic and the version word of the first meta page:
+/// Tells which format a data file is in, from its first [`SNIFF_LEN`]
+/// bytes. `head` holds those bytes, or fewer if the file is shorter. Only
+/// the magic and the version word of the first meta page are trusted.
 ///
-/// * an empty file: `None`, a new environment;
-/// * `MDB_MAGIC` at 16 (right after the 0.9 page header) and version 1:
-///   [`Format::V09`];
-/// * `MDB_MAGIC` at 24 (after the 1.0 header) and version 3:
-///   [`Format::V10`];
-/// * version 2 at either place (lmdb-js prerelease files):
-///   [`MetaError::VersionMismatch`];
-/// * anything else, including a 0.9-shaped header claiming version 3 and
-///   a 1.0-shaped one claiming 1: [`MetaError::Invalid`].
+/// * An empty file: `None`, a new environment.
+/// * `MDB_MAGIC` at 16, right after the 0.9 page header, and version 1:
+///   [`Format::V09`].
+/// * `MDB_MAGIC` at 24, after the 1.0 header, and version 3:
+///   [`Format::V10`].
+/// * Version 2 at either place, as in lmdb-js prerelease files:
+///   [`MetaError::VersionMismatch`].
+/// * Anything else: [`MetaError::Invalid`]. That includes a 0.9-shaped
+///   header that claims version 3 and a 1.0-shaped one that claims 1.
 ///
-/// This only picks the layout; the meta pages are validated in full when
+/// This only picks the layout. The meta pages are validated in full when
 /// the environment is opened with it (`mdb_env_read_header`).
 pub fn sniff_format(head: &[u8]) -> Result<Option<Format>, MetaError> {
     if head.is_empty() {
@@ -325,8 +331,8 @@ mod tests {
         // Too short to hold a magic and version, but not empty.
         assert_eq!(sniff_format(&v09[..20]), Err(MetaError::Invalid));
         assert_eq!(sniff_format(&[0u8; SNIFF_LEN]), Err(MetaError::Invalid));
-        // A file written on a host of the other byte order: its magic
-        // reads byte-swapped (MDB_INVALID, as in C).
+        // A file written on a host of the other byte order. Its magic
+        // reads byte-swapped, which gives MDB_INVALID, as in C.
         for (buf, layout) in [(&v09, &V09), (&v10, &V10)] {
             let mut swapped = buf[..SNIFF_LEN].to_vec();
             let at = layout.meta_offset() + META_MAGIC;

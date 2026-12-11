@@ -3,38 +3,45 @@
  * The test programs (interop/c, rlmdb-capi/tests/c, rlmdb-tools/tests/c,
  * bench/c) include this instead of <pthread.h>, <unistd.h>, <sys/stat.h>
  * and <dlfcn.h>. On POSIX systems it includes those headers and nothing
- * else. On Windows (MSVC and MinGW) it maps the few calls they use onto
- * the Windows API:
+ * else. On Windows, with MSVC and with MinGW, it maps the few calls they
+ * use onto the Windows API:
  *
- *   threads    pthread_create/join/self, mutexes and condition variables
- *              (SRW locks and CONDITION_VARIABLEs; static initialisers)
- *   files      mkdir(path, mode) (mode ignored), pread (ReadFile with an
- *              offset), O_BINARY for open() where C needs it, and
- *              COMPAT_CREATE_MODE, the permissions open() takes when it
- *              creates a file
+ *   threads    pthread_create/join/self, mutexes and condition variables.
+ *              These are SRW locks and CONDITION_VARIABLEs, with static
+ *              initialisers.
+ *   files      - mkdir(path, mode), which ignores the mode,
+ *              - pread, which is ReadFile with an offset,
+ *              - O_BINARY for open() where C needs it,
+ *              - COMPAT_CREATE_MODE, the permissions that open() takes
+ *                when it creates a file.
  *   processes  getpid, sleep, usleep
- *   system     sysconf(_SC_PAGESIZE), setenv/unsetenv (on the process
- *              environment, which the Rust library reads)
- *   loading    dlopen/dlsym/dlclose/dlerror (LoadLibrary & co.;
- *              RTLD_NOLOAD is GetModuleHandleEx)
- *   stdio      stdin, stdout and stderr in binary mode from the start (a
- *              constructor), so that the programs read and write "\n" as
- *              on POSIX: their output is parsed by the tests. (The
- *              upstream LMDB tools do not include this; they keep the C
- *              runtime's text mode, as on any Windows system.)
- *              setvbuf(f, NULL, _IOLBF, 0) gets the default size.
+ *   system     sysconf(_SC_PAGESIZE), and setenv/unsetenv. The last two
+ *              work on the process environment, which the Rust library
+ *              reads.
+ *   loading    dlopen/dlsym/dlclose/dlerror, on LoadLibrary & co.
+ *              RTLD_NOLOAD is GetModuleHandleEx.
+ *   stdio      - stdin, stdout and stderr are in binary mode from the
+ *                start, set by a constructor. The programs then read and
+ *                write "\n" as on POSIX, which matters because the tests
+ *                parse their output. The upstream LMDB tools do not
+ *                include this header. They keep the text mode of the C
+ *                runtime, as on any Windows system.
+ *              - setvbuf(f, NULL, _IOLBF, 0) gets the default size.
  *
- * MSVC's C runtime (the UCRT) ends a program that passes a parameter it
- * considers invalid (its invalid-parameter handler), where POSIX and
- * MinGW's msvcrt accept it: a buffer of 0 bytes for setvbuf, permissions
- * other than _S_IREAD and _S_IWRITE for open(). Hence the last two.
+ * The C runtime of MSVC (the UCRT) ends a program that passes a parameter
+ * it considers invalid, through its invalid-parameter handler. POSIX and
+ * the msvcrt of MinGW accept such a parameter. Two cases matter here: a
+ * buffer of 0 bytes for setvbuf, and permissions other than _S_IREAD and
+ * _S_IWRITE for open(). Hence the setvbuf mapping and COMPAT_CREATE_MODE.
  *
- * The test programs print size_t with %zu: their builds define
- * __USE_MINGW_ANSI_STDIO=1 with MinGW (MSVC's C runtime has it anyway).
+ * The test programs print size_t with %zu. For that, their builds define
+ * __USE_MINGW_ANSI_STDIO=1 with MinGW. The C runtime of MSVC has %zu
+ * anyway.
  *
- * The pthread names are macros for compat_* functions, so a system
- * <pthread.h> (MinGW's winpthreads) included elsewhere does not clash.
- * Not a general emulation: only what the test programs need.
+ * The pthread names are macros for compat_* functions. So a system
+ * <pthread.h> included elsewhere, such as the winpthreads of MinGW, does
+ * not clash. This is not a general emulation: it has only what the test
+ * programs need.
  */
 #ifndef POSIX_COMPAT_H
 #define POSIX_COMPAT_H
@@ -53,14 +60,15 @@
 /* The permissions of a file a test program creates with open(). */
 #define COMPAT_CREATE_MODE	0664
 
-/* What C LMDB returns where a path's directory does not exist, and where a
- * file it creates exists already: errno values on POSIX, the system's
- * error codes on Windows. */
+/* What C LMDB returns where the directory of a path does not exist, and
+ * where a file that it creates exists already. These are errno values on
+ * POSIX and the error codes of the system on Windows. */
 #define COMPAT_ENOENT_DIR	ENOENT
 #define COMPAT_EEXIST		EEXIST
 
-/* lmdb.h's mdb_filehandle_t of a C runtime descriptor, and the value of
- * none: the descriptor itself on POSIX, its HANDLE on Windows. */
+/* The mdb_filehandle_t of lmdb.h for a C runtime descriptor, and the value
+ * that means no handle. The handle is the descriptor itself on POSIX and
+ * its HANDLE on Windows. */
 #define COMPAT_FILEHANDLE(fd)	(fd)
 #define COMPAT_NO_FILEHANDLE	(-1)
 
@@ -91,7 +99,7 @@ compat_filehandle_size(int fd)
 #define COMPAT_FN	static __inline
 
 #ifdef _MSC_VER
-/* (Also declared by tests/compat/msvc/unistd.h, under the same guard.) */
+/* Also declared by tests/compat/msvc/unistd.h, under the same guard. */
 #ifndef _SSIZE_T_DEFINED
 #define _SSIZE_T_DEFINED
 typedef intptr_t ssize_t;
@@ -110,10 +118,11 @@ compat_binary_stdio(void)
 	_setmode(2, _O_BINARY);
 }
 
-/* setvbuf(stream, NULL, _IOLBF, 0), the programs' line buffering of the
- * default size: the Windows C runtime has no line buffering (_IOLBF
- * buffers fully; the lines a reader waits for are flushed), and the UCRT
- * refuses a buffer size below 2. The default size, BUFSIZ, then. */
+/* setvbuf(stream, NULL, _IOLBF, 0) is how the programs ask for line
+ * buffering of the default size. The Windows C runtime has no line
+ * buffering: _IOLBF buffers fully. The lines that a reader waits for are
+ * flushed. The UCRT also refuses a buffer size below 2, so the size
+ * becomes the default one, BUFSIZ. */
 COMPAT_FN int
 compat_setvbuf(FILE *stream, char *buf, int mode, size_t size)
 {
@@ -124,8 +133,9 @@ compat_setvbuf(FILE *stream, char *buf, int mode, size_t size)
 #define setvbuf(stream, buf, mode, size)	compat_setvbuf(stream, buf, mode, size)
 
 #ifdef _MSC_VER
-/* A C runtime initialiser: one per program (selectany; several translation
- * units include this), kept by the linker (/include). */
+/* A C runtime initialiser. Several translation units include this header,
+ * and selectany leaves one initialiser per program. /include makes the
+ * linker keep it. */
 #pragma section(".CRT$XCU", read)
 __declspec(allocate(".CRT$XCU")) __declspec(selectany)
 void (__cdecl *compat_binary_stdio_init)(void) = compat_binary_stdio;
@@ -221,12 +231,12 @@ COMPAT_FN int compat_cond_broadcast(compat_cond_t *c) { WakeAllConditionVariable
 
 /* ---- files -------------------------------------------------------------- */
 
-/* POSIX mkdir; Windows has no permissions to give. (After <direct.h> and
- * <io.h>, which declare the one-argument form.) */
+/* POSIX mkdir. Windows has no permissions to give. The macro comes after
+ * <direct.h> and <io.h>, which declare the one-argument form. */
 #define mkdir(path, mode)	_mkdir(path)
 
-/* pread: ReadFile at an offset (the descriptor's position is moved, which
- * the test programs do not rely on). */
+/* pread: ReadFile at an offset. It moves the position of the descriptor.
+ * The test programs do not rely on that position. */
 COMPAT_FN ssize_t
 pread(int fd, void *buf, size_t len, long long off)
 {
@@ -251,16 +261,16 @@ pread(int fd, void *buf, size_t len, long long off)
 	return (ssize_t)got;
 }
 
-/* open() of the Windows C runtime takes only these permissions (the UCRT
- * ends a program that passes others, such as 0664). */
+/* open() of the Windows C runtime takes only these permissions. The UCRT
+ * ends a program that passes others, such as 0664. */
 #define COMPAT_CREATE_MODE	(_S_IREAD | _S_IWRITE)
 
 /* ERROR_PATH_NOT_FOUND and ERROR_FILE_EXISTS (see the POSIX branch). */
 #define COMPAT_ENOENT_DIR	3
 #define COMPAT_EEXIST		80
 
-/* lmdb.h's mdb_filehandle_t (a HANDLE) of a C runtime descriptor, and
- * INVALID_HANDLE_VALUE. */
+/* The mdb_filehandle_t of lmdb.h for a C runtime descriptor, which is a
+ * HANDLE here, and INVALID_HANDLE_VALUE. */
 #define COMPAT_FILEHANDLE(fd)	((void *)_get_osfhandle(fd))
 #define COMPAT_NO_FILEHANDLE	((void *)(intptr_t)-1)
 
@@ -293,9 +303,9 @@ sysconf(int name)
 }
 
 /* setenv/unsetenv on the process environment, which is what the Rust
- * library reads (std::env); an empty value stays a set, empty variable as
- * with POSIX setenv. The C runtime's copy (getenv) is not used by the
- * test programs. */
+ * library reads (std::env). An empty value stays a variable that is set
+ * and empty, as with POSIX setenv. The test programs do not use the copy
+ * of the C runtime (getenv). */
 COMPAT_FN int
 setenv(const char *name, const char *value, int overwrite)
 {
@@ -312,7 +322,7 @@ unsetenv(const char *name)
 
 /* ---- loading -------------------------------------------------------------- */
 
-/* Windows has one way to load a DLL; the modes only matter for NOLOAD. */
+/* Windows has one way to load a DLL. The modes only matter for NOLOAD. */
 #define RTLD_LAZY	1
 #define RTLD_NOW	2
 #define RTLD_NOLOAD	4

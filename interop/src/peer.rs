@@ -16,26 +16,32 @@ use crate::{bins, Error, Format, Result, TestEnv};
 /// One implementation of the peer command protocol (see `README.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Peer {
-    /// `cpeer`: C, linked against `liblmdb` built from `tests/lmdb-c/0.9`
-    /// (LMDB 0.9; opens 0.9 environments only).
+    /// `cpeer`: C, linked against `liblmdb` built from `tests/lmdb-c/0.9`.
+    /// That is LMDB 0.9, and it opens 0.9 environments only.
     C,
-    /// `rpeer`: Rust, built on the `rlmdb` crate (`src/bin/rpeer`). Both
-    /// formats.
+    /// `rpeer`: Rust, built on the `rlmdb` crate (`src/bin/rpeer`). It
+    /// opens both formats.
     Rust,
     /// `cpeer_capi`: the same C program as [`Peer::C`], linked against the
     /// Rust `librlmdb.a` of `rlmdb-capi` instead of the C library (see
-    /// [`bins::cpeer_capi`]). Both formats (`rlmdb_env_set_format`).
+    /// [`bins::cpeer_capi`]). It opens both formats, with
+    /// `rlmdb_env_set_format`.
     COnRust,
     /// `cpeer10`: the same C program as [`Peer::C`], linked against the C
-    /// library of LMDB 1.0 ([`bins::cpeer10`]): the reference for 1.0
-    /// environments, which are the only ones it opens.
+    /// library of LMDB 1.0 ([`bins::cpeer10`]). It is the reference for
+    /// 1.0 environments, which are the only ones it opens.
     C10,
     /// A peer built outside this crate: any program that speaks the peer
-    /// protocol (`README.md`, "External peers"). `$INTEROP_PEER` is its path, `$INTEROP_PEER_ARGS` extra
-    /// arguments of every command (split at whitespace) and
-    /// `$INTEROP_PEER_NAME` its name in messages (default `External`).
-    /// Tests with it are skipped while `$INTEROP_PEER` is not set, or for a
-    /// format it does not open ([`Peer::unavailable`]).
+    /// protocol (`README.md`, "External peers").
+    ///
+    /// * `$INTEROP_PEER` is its path.
+    /// * `$INTEROP_PEER_ARGS` holds extra arguments of every command,
+    ///   split at whitespace.
+    /// * `$INTEROP_PEER_NAME` is its name in messages, `External` by
+    ///   default.
+    ///
+    /// Tests with it are skipped while `$INTEROP_PEER` is not set, or for
+    /// a format that it does not open ([`Peer::unavailable`]).
     External,
 }
 
@@ -51,10 +57,11 @@ impl fmt::Display for Peer {
     }
 }
 
-/// The output of a program with `\n` line ends: on Windows the C tools
-/// (and the Rust tools, which do as they do) write through the C runtime's
-/// text mode, which ends lines with `\r\n`. (`rlmdb-tools`' own tests
-/// compare the bytes.)
+/// The output of a program with `\n` line ends.
+///
+/// On Windows the C tools write through the text mode of the C runtime,
+/// which ends lines with `\r\n`. The Rust tools do as the C tools do. The
+/// tests of `rlmdb-tools` itself compare the bytes.
 fn text_lines(s: String) -> String {
     if cfg!(windows) && s.contains("\r\n") {
         s.replace("\r\n", "\n")
@@ -63,17 +70,22 @@ fn text_lines(s: String) -> String {
     }
 }
 
-/// Report something a test did not do, or only partly did, on the test's
-/// real stderr (libtest captures `print!`/`eprint!`, not direct writes), so
-/// that it shows up in a normal `cargo test` run: `[interop] SKIPPED ...`.
+/// Reports something that a test did not do, or only partly did, as
+/// `[interop] SKIPPED ...`.
+///
+/// The line goes to the real stderr of the test, so that it shows up in a
+/// normal `cargo test` run. libtest captures `print!` and `eprint!`, but
+/// not direct writes.
 pub fn skipped(msg: impl fmt::Display) {
     let _ = writeln!(std::io::stderr().lock(), "[interop] SKIPPED {msg}");
 }
 
+/// Passes the `NOT-IMPLEMENTED` lines of a peer on as SKIPPED notes.
+///
 /// A peer that completes a command with parts left out says so on stderr
-/// with a `NOT-IMPLEMENTED` line (e.g. rpeer's `nested-test` while
-/// `rlmdb` had no `mdb_drop`); pass those on as SKIPPED notes. (A
-/// command that fails as not implemented is reported where it fails.)
+/// with such a line. For example `nested-test` of rpeer did while `rlmdb`
+/// had no `mdb_drop`. A command that fails as not implemented is reported
+/// where it fails.
 fn report_partial(out: &Output) {
     if !out.success() {
         return;
@@ -85,21 +97,25 @@ fn report_partial(out: &Output) {
 
 static RPEER: OnceLock<PathBuf> = OnceLock::new();
 
-/// Tell the harness where the `rpeer` executable is.
+/// Tells the harness where the `rpeer` executable is.
 ///
 /// Cargo sets `CARGO_BIN_EXE_rpeer` when compiling the integration tests of
-/// a package that has a `[[bin]] rpeer`; [`scenario_tests!`](crate::scenario_tests)
-/// passes `option_env!("CARGO_BIN_EXE_rpeer")` here. `None` is ignored, and
-/// so is every call after the first.
+/// a package that has a `[[bin]] rpeer`.
+/// [`scenario_tests!`](crate::scenario_tests) passes
+/// `option_env!("CARGO_BIN_EXE_rpeer")` here. `None` is ignored, and so is
+/// every call after the first.
 pub fn register_rpeer(path: Option<&str>) {
     if let Some(p) = path {
         let _ = RPEER.set(PathBuf::from(p));
     }
 }
 
-/// Where `rpeer` is, in order: `$INTEROP_RPEER` at run time, the path given
-/// to [`register_rpeer`], `$INTEROP_RPEER` at build time, or next to the
-/// running test executable (`target/<profile>/rpeer`).
+/// Where `rpeer` is. It is looked for in this order:
+///
+/// 1. `$INTEROP_RPEER` at run time,
+/// 2. the path given to [`register_rpeer`],
+/// 3. `$INTEROP_RPEER` at build time,
+/// 4. next to the running test executable (`target/<profile>/rpeer`).
 fn rpeer_path() -> Result<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("INTEROP_RPEER") {
@@ -130,9 +146,12 @@ fn external_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The arguments every command of [`Peer::External`] gets after its own:
-/// `$INTEROP_PEER_ARGS` split at whitespace (no quoting, so an argument
-/// cannot contain a space), e.g. `--impl port`.
+/// The arguments that every command of [`Peer::External`] gets after its
+/// own.
+///
+/// They are `$INTEROP_PEER_ARGS` split at whitespace, for example
+/// `--impl port`. There is no quoting, so an argument cannot contain a
+/// space.
 fn external_args() -> &'static [String] {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
     ARGS.get_or_init(|| {
@@ -145,7 +164,7 @@ fn external_args() -> &'static [String] {
 }
 
 /// The name of [`Peer::External`] in messages and in the names of
-/// derived environments: `$INTEROP_PEER_NAME`, or `External`.
+/// derived environments. It is `$INTEROP_PEER_NAME`, or `External`.
 ///
 /// # Panics
 ///
@@ -166,19 +185,22 @@ fn external_name() -> &'static str {
     })
 }
 
-/// Exit status of a peer that does not implement a command (yet): `rpeer`
-/// for a command that needs a part of `rlmdb` that does not exist yet.
+/// The exit status of a peer that does not implement a command. `rpeer`
+/// exits with it for a command that needs a part of `rlmdb` that does not
+/// exist yet.
 pub const EXIT_NOT_IMPLEMENTED: i32 = 4;
 
-/// `strerror(ENOSYS)` on macOS and glibc: what `cpeer` prints when a call
-/// into a not yet implemented part of the Rust C API (`rlmdb-capi`) fails.
+/// `strerror(ENOSYS)` on macOS and glibc. `cpeer` prints it when a call
+/// into a part of the Rust C API (`rlmdb-capi`) that is not implemented
+/// yet fails.
 const ENOSYS_TEXT: &str = "Function not implemented";
 
 /// The answer of `<peer> commands`: `(command, implemented)` pairs.
 type CommandTable = Option<Vec<(String, bool)>>;
 
-/// Ask `peer` which commands it implements (`<peer> commands` prints
-/// `command=<name> implemented=<0|1>` lines). `None` if it cannot be asked.
+/// Asks `peer` which commands it implements. `<peer> commands` prints
+/// `command=<name> implemented=<0|1>` lines. Returns `None` if the peer
+/// cannot be asked.
 fn query_commands(peer: Peer) -> CommandTable {
     let out = peer.cmd("commands").run().ok()?;
     let table = out
@@ -191,8 +213,8 @@ fn query_commands(peer: Peer) -> CommandTable {
     Some(table)
 }
 
-/// Seconds a peer command may run before it is killed: `$INTEROP_TIMEOUT_SECS`
-/// or 120.
+/// The seconds that a peer command may run before it is killed. This is
+/// `$INTEROP_TIMEOUT_SECS`, or 120.
 pub(crate) fn default_timeout() -> Duration {
     let secs = std::env::var("INTEROP_TIMEOUT_SECS")
         .ok()
@@ -211,8 +233,9 @@ impl Peer {
         [Peer::reference(format), Peer::Rust, Peer::COnRust]
     }
 
-    /// The C peer of `format`'s release, the oracle of scenarios on such
-    /// environments: [`Peer::C`] for 0.9, [`Peer::C10`] for 1.0.
+    /// The C peer of the release of `format`, which is the oracle of
+    /// scenarios on such environments. It is [`Peer::C`] for 0.9 and
+    /// [`Peer::C10`] for 1.0.
     pub fn reference(format: Format) -> Peer {
         match format {
             Format::V09 => Peer::C,
@@ -220,10 +243,11 @@ impl Peer {
         }
     }
 
-    /// Can this peer open environments of `format`? The C peers only open
-    /// their own release's; the peers on rlmdb open both, and so may
-    /// `External` (which ones it does is only known at run time, see
-    /// [`Peer::unavailable`]).
+    /// Can this peer open environments of `format`?
+    ///
+    /// The C peers only open those of their own release. The peers on
+    /// rlmdb open both. `External` may open both too. Which ones it does
+    /// is only known at run time, see [`Peer::unavailable`].
     pub fn handles(&self, format: Format) -> bool {
         match self {
             Peer::C => format == Format::V09,
@@ -232,18 +256,24 @@ impl Peer {
         }
     }
 
-    /// Does this peer take `--prevsnapshot` (`MDB_PREVSNAPSHOT`, LMDB 1.0's
-    /// open flag)? Not [`Peer::C`] (LMDB 0.9); the peers on rlmdb take it
-    /// for both formats. [`Peer::External`] is not asked: no.
+    /// Does this peer take `--prevsnapshot`? That is `MDB_PREVSNAPSHOT`,
+    /// an open flag of LMDB 1.0.
+    ///
+    /// [`Peer::C`], which is LMDB 0.9, does not. The peers on rlmdb take
+    /// it for both formats. [`Peer::External`] is not asked, so the answer
+    /// for it is no.
     pub fn opens_prev_snapshot(&self) -> bool {
         matches!(self, Peer::C10 | Peer::Rust | Peer::COnRust)
     }
 
-    /// Why this peer cannot run on environments of `format` here, if it
-    /// cannot: for [`Peer::External`], `$INTEROP_PEER` is not set, or the
-    /// peer refuses `--format` (its `commands --format <f>` fails, e.g.
-    /// with a usage error as `cpeer` gives for 1.0). The test is then
-    /// skipped. `None` for every other peer.
+    /// Why this peer cannot run on environments of `format` here, or
+    /// `None` if it can.
+    ///
+    /// Only [`Peer::External`] can be unavailable: `$INTEROP_PEER` is not
+    /// set, or the peer refuses `--format`. It refuses when its
+    /// `commands --format <f>` fails, for example with a usage error as
+    /// `cpeer` gives for 1.0. The test is then skipped. The answer is
+    /// `None` for every other peer.
     pub fn unavailable(&self, format: Format) -> Option<String> {
         if *self != Peer::External {
             return None;
@@ -277,12 +307,12 @@ impl Peer {
         })
     }
 
-    /// Does this peer implement `command`? Asks the peer once per process
-    /// (`<peer> commands`) and caches the answer.
+    /// Does this peer implement `command`? The peer is asked once per
+    /// process (`<peer> commands`), and the answer is cached.
     ///
-    /// If the peer cannot be asked (not built, crashed), the answer is
-    /// `true`: the real command then runs and reports the real problem,
-    /// instead of a scenario silently skipping work.
+    /// If the peer cannot be asked, because it is not built or crashed,
+    /// the answer is `true`. The real command then runs and reports the
+    /// real problem, instead of a scenario silently skipping work.
     pub fn supports(&self, command: &str) -> bool {
         static C: OnceLock<CommandTable> = OnceLock::new();
         static RUST: OnceLock<CommandTable> = OnceLock::new();
@@ -330,11 +360,13 @@ impl Peer {
         }
     }
 
-    /// `<command> <env path> ... <env options>`: a command on `env`. The
-    /// environment's options (e.g. `--nosubdir`, `--format 1.0`) are
-    /// appended last. [`Peer::C10`] on a 0.9 environment gets `--format
-    /// 0.9`, which it refuses with a usage error (exit 2) instead of
-    /// re-initialising the environment's lock file for 1.0.
+    /// `<command> <env path> ... <env options>`: a command on `env`.
+    ///
+    /// The options of the environment, such as `--nosubdir` or
+    /// `--format 1.0`, are appended last. [`Peer::C10`] on a 0.9
+    /// environment gets `--format 0.9`. It refuses that with a usage error
+    /// (exit 2), instead of re-initialising the lock file of the
+    /// environment for 1.0.
     pub fn on(self, command: &str, env: &TestEnv) -> PeerCmd {
         let mut cmd = self.cmd(command);
         cmd.args.push(env.path().into());
@@ -346,7 +378,7 @@ impl Peer {
     }
 }
 
-/// A peer command line being built; run it with [`run`](Self::run),
+/// A peer command line being built. Run it with [`run`](Self::run),
 /// [`output`](Self::output) or [`spawn`](Self::spawn).
 #[derive(Clone, Debug)]
 pub struct PeerCmd {
@@ -374,8 +406,8 @@ impl PeerCmd {
         self
     }
 
-    /// Kill the peer if it runs longer than this (default: see
-    /// `INTEROP_TIMEOUT_SECS` in `README.md`).
+    /// Kills the peer if it runs longer than this. For the default see
+    /// `INTEROP_TIMEOUT_SECS` in `README.md`.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -425,9 +457,9 @@ impl PeerCmd {
         Ok(out)
     }
 
-    /// Start the peer in the background (for `hold-reader`, `writer-loop`,
-    /// `reader-loop`). Its stdin is a pipe; [`PeerProcess::release`] writes
-    /// a line to it.
+    /// Starts the peer in the background, for `hold-reader`, `writer-loop`
+    /// and `reader-loop`. Its stdin is a pipe. [`PeerProcess::release`]
+    /// writes a line to it.
     pub fn spawn(self) -> Result<PeerProcess> {
         PeerProcess::spawn(self.command()?, self.label(), self.timeout)
     }
@@ -459,11 +491,13 @@ impl Output {
         self.status.code()
     }
 
-    /// `Ok(self)` if the process succeeded, else an error describing it.
-    /// Exit status 4 ([`EXIT_NOT_IMPLEMENTED`]), and an LMDB call failing
-    /// with `ENOSYS` (a part of the Rust C API that is not implemented
-    /// yet, seen through [`Peer::COnRust`]), give an error that
-    /// [`is_not_implemented`](Error::is_not_implemented).
+    /// Returns `Ok(self)` if the process succeeded, else an error that
+    /// describes it.
+    ///
+    /// The error [`is_not_implemented`](Error::is_not_implemented) in two
+    /// cases: exit status 4 ([`EXIT_NOT_IMPLEMENTED`]), and an LMDB call
+    /// that failed with `ENOSYS`. The second is a part of the Rust C API
+    /// that is not implemented yet, seen through [`Peer::COnRust`].
     pub fn ok(self) -> Result<Self> {
         if self.success() {
             Ok(self)
@@ -538,25 +572,29 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<Option<Exit
     }
 }
 
-/// [`Child::wait_with_output`] with the peers' time limit
+/// [`Child::wait_with_output`] with the time limit of the peers
 /// (`INTEROP_TIMEOUT_SECS` in `README.md`), for tests that run a tool
-/// themselves: a child that is still running then is killed, and the error
-/// names it (`label`), says what the system reports about the process and
-/// shows the end of what it wrote. Without a limit a tool that hangs
-/// blocks its test, and the test run, until something outside stops them,
-/// and nothing says which command it was.
+/// themselves.
+///
+/// A child that is still running at the limit is killed. The error names
+/// it (`label`), says what the system reports about the process and shows
+/// the end of what it wrote. Without a limit a tool that hangs blocks its
+/// test, and the test run, until something outside stops them, and nothing
+/// says which command it was.
 ///
 /// As with [`Child::wait_with_output`], stdout and stderr are collected if
 /// they are pipes, and stdin is the caller's business. The time limit
-/// also covers the pipes: if they stay open after the child has exited (a
-/// process it started holds them), that is an error too.
+/// also covers the pipes. They may stay open after the child has exited,
+/// when a process that it started holds them. That is an error too.
 pub fn wait_with_output(child: Child, label: &str) -> Result<std::process::Output> {
     wait_with_output_for(child, label, default_timeout())
 }
 
-/// [`Command::output`] with the peers' time limit: `cmd` runs with stdin
-/// closed and its output collected, and is killed if it runs too long
-/// ([`wait_with_output`]; the error names it by its `Debug` form).
+/// [`Command::output`] with the time limit of the peers.
+///
+/// `cmd` runs with stdin closed and its output collected, and is killed
+/// if it runs too long ([`wait_with_output`]). The error names it by its
+/// `Debug` form.
 pub fn command_output(mut cmd: Command) -> Result<std::process::Output> {
     let label = format!("{cmd:?}");
     let child = cmd
@@ -600,8 +638,8 @@ fn wait_with_output_for(
         }
         thread::sleep(Duration::from_millis(5));
     };
-    // The pipes close when the child is gone, unless a process it started
-    // has them too; a killed child gets a few seconds for that.
+    // The pipes close when the child is gone, unless a process that it
+    // started has them too. A killed child gets a few seconds for that.
     let pipe_deadline = deadline.max(Instant::now() + Duration::from_secs(5));
     while !(out.is_finished() && err.is_finished()) && Instant::now() < pipe_deadline {
         thread::sleep(Duration::from_millis(5));
@@ -754,7 +792,8 @@ impl PeerProcess {
         &self.label
     }
 
-    /// Wait until the peer prints a line starting with `prefix`; return it.
+    /// Waits until the peer prints a line starting with `prefix`. Returns
+    /// that line.
     pub fn wait_for_line(&mut self, prefix: &str, timeout: Duration) -> Result<String> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -785,23 +824,26 @@ impl PeerProcess {
         }
     }
 
-    /// Wait for the `READY` line (default timeout 60 s); return it.
+    /// Waits for the `READY` line, with a default timeout of 60 s. Returns
+    /// it.
     pub fn wait_ready(&mut self) -> Result<String> {
         self.wait_for_line("READY", Duration::from_secs(60))
     }
 
-    /// Write a newline to the peer's stdin and close it: ends the wait of
-    /// `hold-reader --until-stdin`.
+    /// Writes a newline to the stdin of the peer and closes it. That ends
+    /// the wait of `hold-reader --until-stdin`.
     pub fn release(&mut self) -> Result<()> {
         if let Some(mut stdin) = self.stdin.take() {
-            // The peer may already have exited; that is not our concern here.
+            // The peer may already have exited. That is not our concern
+            // here.
             let _ = stdin.write_all(b"\n");
         }
         Ok(())
     }
 
-    /// Kill the process with `SIGKILL` (no chance to clean up: its reader
-    /// slot stays in the lock file) and wait until it is gone.
+    /// Kills the process with `SIGKILL` and waits until it is gone. The
+    /// process has no chance to clean up, so its reader slot stays in the
+    /// lock file.
     pub fn kill(mut self) -> Result<()> {
         self.child.kill()?;
         self.child.wait()?;
@@ -831,8 +873,9 @@ impl PeerProcess {
         Ok(self.child.try_wait()?.is_none())
     }
 
-    /// Close stdin, wait for the process to exit (killing it after the
-    /// command's timeout) and return its output, whatever the exit status.
+    /// Closes stdin, waits for the process to exit and returns its output,
+    /// whatever the exit status. The process is killed after the timeout
+    /// of the command.
     pub fn finish(mut self) -> Result<Output> {
         let timeout = self.timeout;
         let out = self.finish_inner(timeout)?;
@@ -885,11 +928,13 @@ impl Drop for PeerProcess {
     }
 }
 
-/// A peer killed by [`PeerProcess::kill_keeping_pid`]. On Windows it holds a
-/// handle to the dead process: the process id stays taken until the handle
-/// is closed (Windows gives ids to new processes soon after), and C's
-/// reader check counts the process as alive meanwhile (`KNOWN_C_BUGS.md`
-/// row 42). Elsewhere the process is reaped and only its id is kept.
+/// A peer killed by [`PeerProcess::kill_keeping_pid`].
+///
+/// On Windows it holds a handle to the dead process. The process id stays
+/// taken until the handle is closed. Windows gives ids to new processes
+/// soon after that. C's reader check counts the process as alive
+/// meanwhile (`KNOWN_C_BUGS.md` row 42). Elsewhere the process is reaped
+/// and only its id is kept.
 pub struct DeadProcess {
     pid: u32,
     #[cfg(windows)]
@@ -902,8 +947,9 @@ impl DeadProcess {
         self.pid
     }
 
-    /// Close the handle (as dropping the value does): the process id is
-    /// free for new processes, and C's reader check sees the process gone.
+    /// Closes the handle, as dropping the value does. The process id is
+    /// then free for new processes, and C's reader check sees the process
+    /// gone.
     pub fn close(self) {}
 }
 
@@ -917,8 +963,8 @@ mod tests {
     /// leaves behind.
     const ORPHAN_VAR: &str = "INTEROP_TEST_ORPHAN_FILE";
 
-    /// This test binary running [`hung_child`] alone, with `mode` in
-    /// [`HANG_VAR`] (none if empty), its output in pipes.
+    /// This test binary running [`hung_child`] alone, with its output in
+    /// pipes. `mode` goes into [`HANG_VAR`], unless it is empty.
     fn spawn_child(mode: &str, orphan_file: Option<&Path>) -> Child {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", "peer::tests::hung_child", "--nocapture"])
@@ -935,10 +981,14 @@ mod tests {
         cmd.spawn().unwrap()
     }
 
-    /// The child of the tests below. With `hang` it writes a line and
-    /// waits (far longer than the parent's limit); with `orphan` it starts
-    /// a `hang` child that inherits its stdout and stderr, writes that
-    /// child's process id to the file named in [`ORPHAN_VAR`] and exits.
+    /// The child of the tests below.
+    ///
+    /// * With `hang` it writes a line and waits, far longer than the limit
+    ///   of the parent.
+    /// * With `orphan` it starts a `hang` child that inherits its stdout
+    ///   and stderr, writes the process id of that child to the file named
+    ///   in [`ORPHAN_VAR`], and exits.
+    ///
     /// On its own, in a normal test run, it does nothing.
     #[test]
     fn hung_child() {
@@ -971,7 +1021,7 @@ mod tests {
             wait_with_output_for(spawn_child("", None), "child", Duration::from_secs(60)).unwrap();
         assert!(out.status.success(), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
-        // A child that hangs: killed at the limit, and the error names the
+        // A child that hangs is killed at the limit. The error names the
         // command and shows what the child wrote.
         let start = Instant::now();
         let hung = spawn_child("hang", None);
@@ -985,8 +1035,9 @@ mod tests {
         assert!(err.contains("hung_child"), "{err}");
     }
 
-    /// A child that exits while a process it started keeps its output
-    /// pipes open: an error after the limit, not a wait for the pipes.
+    /// A child exits while a process that it started keeps its output
+    /// pipes open. That is an error after the limit, not a wait for the
+    /// pipes.
     #[test]
     fn wait_with_output_does_not_wait_for_inherited_pipes() {
         let dir = crate::testenv::temp_root().unwrap();

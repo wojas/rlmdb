@@ -1,8 +1,10 @@
 //! `tests/c/capi_version.c` checks `include/rlmdb.h` (`rlmdb_version`,
-//! `rlmdb_version_string`) and `mdb_version` against `librlmdb`, built
-//! with rlmdb's `lmdb.h` (LMDB 1.0's) and with LMDB 0.9's, and as C++.
-//! There is no C oracle: C LMDB has no `rlmdb.h`; the expectations come
-//! from [`rlmdb_capi::version`].
+//! `rlmdb_version_string`) and `mdb_version` against `librlmdb`. It is
+//! built with the `lmdb.h` of rlmdb, which is that of LMDB 1.0, with that
+//! of LMDB 0.9, and as C++.
+//!
+//! There is no C oracle, because C LMDB has no `rlmdb.h`. The expectations
+//! come from [`rlmdb_capi::version`].
 
 mod common;
 

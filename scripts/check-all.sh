@@ -1,9 +1,9 @@
 #!/bin/sh
 # Run every check of the workspace: formatting, clippy, rustdoc and the
 # tests on the host, then the tests in the Linux container
-# (scripts/linux-test.sh). Every step runs even if an earlier one failed;
-# a PASS/FAIL summary per step is printed at the end, and the exit status
-# is 1 if any step failed.
+# (scripts/linux-test.sh). Every step runs even if an earlier one failed.
+# At the end the script prints PASS or FAIL per step. The exit status is
+# 1 if any step failed.
 #
 # Usage: scripts/check-all.sh [--no-linux]
 #   --no-linux  skip the Linux container step (reported as SKIP)
@@ -11,12 +11,16 @@
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
-# rlmdb's variables would change what the tests see: the experimental
-# default-format variable makes them create LMDB 1.0 environments where
-# they expect 0.9 ones, RLMDB_FEATURES turns features on, RLMDB_IGNORE_ENV
-# hides the variables from the tests of them (those tests set them for
-# their own processes). The checks run everything: not the CI's platform
-# suite (RLMDB_TEST_SCOPE, interop/README.md).
+# The variables of rlmdb would change what the tests see, so they are
+# unset:
+#
+# * RLMDB_DEFAULT_FORMAT, the experimental default-format variable, makes
+#   the tests create LMDB 1.0 environments where they expect 0.9 ones.
+# * RLMDB_FEATURES turns features on.
+# * RLMDB_IGNORE_ENV hides the variables from the tests of these
+#   variables. Those tests set them for their own processes.
+# * RLMDB_TEST_SCOPE selects the platform suite of the CI
+#   (interop/README.md). The checks run everything.
 unset RLMDB_DEFAULT_FORMAT RLMDB_FEATURES RLMDB_IGNORE_ENV RLMDB_TEST_SCOPE
 
 linux=1

@@ -1,25 +1,42 @@
-//! `tests/c/capi_unsorted_main.c`: a nested transaction's abort and the
-//! creation of a database in a main DB out of order (a comparator changed
-//! within a write transaction), in three environments: an abort before the
-//! commit, the same with a database created after it, and a database
-//! created without a nested transaction.
+//! `tests/c/capi_unsorted_main.c`: the abort of a nested transaction and
+//! the creation of a database in a main DB out of order. The main DB gets
+//! out of order by a comparator changed within a write transaction.
+//!
+//! # The environments
+//!
+//! Three environments have a main DB out of order:
+//!
+//! 1. an abort before the commit,
+//! 2. the same with a database created after the abort,
+//! 3. a database created without a nested transaction.
 //!
 //! A fourth environment has a main DB in order of several pages, with
-//! databases created in a scrambled order over two transactions: the files
+//! databases created in a scrambled order over two transactions. The files
 //! must match there too.
+//!
+//! # What is compared
 //!
 //! The program runs against C LMDB 0.9 and the Rust library (0.9
 //! environments), and against C LMDB 1.0 and the Rust LMDB 1.0 stub (1.0
-//! environments). For each format the traces (`T ...` lines) of C and Rust
-//! must be identical, the data files they leave must be the same byte for
-//! byte (in the fourth environment except the unused space of pages, see
-//! [`first_difference`]), and every environment must pass the C page audit
-//! (`cpeer check-freelist`, built against the library of its format). Before
-//! rlmdb's abort kept the handles of the parent's databases
-//! (`KNOWN_C_BUGS.md` row 19), the first failed to commit with
-//! `MDB_BAD_DBI` and the second lost the parent's put and leaked its page;
-//! before a new database's record went where C's `mdb_dbi_open` puts it,
-//! the third differed from C's file.
+//! environments). For each format:
+//!
+//! * The traces (`T ...` lines) of C and Rust must be identical.
+//! * The data files that they leave must be the same byte for byte. In
+//!   the fourth environment the unused space of pages is excepted, see
+//!   [`first_difference`].
+//! * Every environment must pass the C page audit (`cpeer
+//!   check-freelist`, built against the library of its format).
+//!
+//! # What the environments guard
+//!
+//! rlmdb once had two bugs that these environments show:
+//!
+//! * Its abort did not keep the handles of the databases of the parent
+//!   (`KNOWN_C_BUGS.md` row 19). The first environment then failed to
+//!   commit with `MDB_BAD_DBI`. The second lost the put of the parent and
+//!   leaked its page.
+//! * The record of a new database did not go where C's `mdb_dbi_open`
+//!   puts it. The third environment then differed from the file of C.
 
 mod common;
 
@@ -28,9 +45,9 @@ use std::process::Command;
 
 use common::*;
 
-/// The environments the program creates in its scratch directory, and
-/// whether their files must be the same byte for byte (`false`: except the
-/// unused space of pages).
+/// The environments that the program creates in its scratch directory, and
+/// whether their files must be the same byte for byte. With `false` the
+/// unused space of pages is excepted.
 const VARIANTS: [(&str, bool); 4] = [
     ("plain", true),
     ("reuse", true),
@@ -48,13 +65,16 @@ fn page_header(lib: Lib) -> (usize, usize) {
     }
 }
 
-/// The first byte at which data files `a` and `b` (with pages of the
-/// header `hdr` of [`page_header`]) differ; with `exact` false, the unused
-/// space between `mp_lower` and `mp_upper` of branch and leaf pages does
-/// not count: C leaves there what a reused page buffer held before
-/// (`interop::pagecmp` skips it too, and the padding byte of a node of odd
-/// size, which the program avoids). The page size is the free DB record's
-/// `md_pad` in the first meta page.
+/// The first byte at which data files `a` and `b` differ. Their pages have
+/// the header `hdr` of [`page_header`].
+///
+/// With `exact` false, the unused space between `mp_lower` and `mp_upper`
+/// of branch and leaf pages does not count. C leaves there what a reused
+/// page buffer held before. `interop::pagecmp` skips it too, and also the
+/// padding byte of a node of odd size, which the program avoids.
+///
+/// The page size is the `md_pad` of the free DB record in the first meta
+/// page.
 fn first_difference(a: &[u8], b: &[u8], (hdr, base): (usize, usize), exact: bool) -> Option<usize> {
     let at = |p: &[u8], off: usize| usize::from(u16::from_ne_bytes([p[off], p[off + 1]]));
     let psize = u32::from_ne_bytes(a[hdr + 24..hdr + 28].try_into().unwrap()) as usize;

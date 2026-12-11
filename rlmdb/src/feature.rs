@@ -1,43 +1,61 @@
-//! Opt-in features, enabled by name: behaviour a caller chooses that C
-//! LMDB does not have. Not in `mdb.c`; the C API's form is in `rlmdb.h`
-//! (`rlmdb_features`, `rlmdb_env_enable_feature`, …).
+//! Opt-in features, enabled by name. A feature is behaviour that a caller
+//! chooses and that C LMDB does not have.
+//!
+//! This module has no counterpart in `mdb.c`. The C API's form is in
+//! `rlmdb.h` (`rlmdb_features`, `rlmdb_env_enable_feature`, …).
 //!
 //! A feature keeps the environment compatible with C LMDB: a C peer still
-//! opens, reads and writes it correctly. It may change runtime behaviour,
-//! and what it writes may then differ from what C writes byte for byte (a
-//! free list laid out otherwise, which C reads correctly). A feature is a
-//! setting of one environment handle and is never recorded in the files:
-//! it must be correct while other processes on the same environment,
-//! rlmdb ones included, have it off.
+//! opens, reads and writes it correctly. A feature may change runtime
+//! behaviour. What it writes may then differ byte for byte from what C
+//! writes. An example is a free list that is laid out otherwise, which C
+//! still reads correctly.
+//!
+//! A feature is a setting of one environment handle and is never recorded
+//! in the files. It must therefore be correct while other processes on
+//! the same environment have it off, rlmdb processes included.
 //!
 //! # Names and states
 //!
-//! Features are named by kebab-case strings ([`Feature::name`]) that are
-//! never renamed, so that a program written for a later rlmdb still
+//! Features are named by kebab-case strings ([`Feature::name`]). A name
+//! is never changed. A program written for a later rlmdb therefore still
 //! compiles and runs against an earlier one: it gets
-//! [`Error::UnknownFeature`] for a name the build does not know. Each
-//! feature has a default ([`FeatureDefault`]) that is also its lifecycle:
-//! [`Off`](FeatureDefault::Off) (off unless enabled),
-//! [`On`](FeatureDefault::On) (on unless disabled), and
-//! [`Fixed`](FeatureDefault::Fixed) (on, cannot be disabled). A feature
-//! that graduates to "always on" stays listed as fixed, so a program that
-//! asks for it keeps getting a true answer. [`features`] lists the
-//! features of this build.
+//! [`Error::UnknownFeature`] for a name the build does not know.
+//!
+//! Each feature has a default ([`FeatureDefault`]), which is also its
+//! stage of life:
+//!
+//! * [`Off`](FeatureDefault::Off): off unless enabled.
+//! * [`On`](FeatureDefault::On): on unless disabled.
+//! * [`Fixed`](FeatureDefault::Fixed): on, and cannot be disabled.
+//!
+//! A feature that graduates to "always on" stays listed as fixed, so a
+//! program that asks for it keeps getting a true answer.
+//!
+//! [`features`] lists the features of this build.
 //!
 //! # Where the state comes from
 //!
-//! At the open of an environment ([`EnvironmentBuilder::open`]) each
-//! feature starts at its default; then, if the builder reads the
-//! environment variables ([`EnvironmentBuilder::read_environment`], off
-//! by default in Rust, on in the C API), the [`FEATURES_ENV`] variable
-//! (`RLMDB_FEATURES`) applies; then what the program asked for
-//! ([`EnvironmentBuilder::enable`], [`EnvironmentBuilder::enable_feature`]
-//! and the `disable` forms), which wins over the variable. The variable
-//! holds names separated by commas or whitespace (any mix); a leading `-`
-//! disables a feature; for a name given more than once the last entry
-//! wins. An unknown name, or `-` on a fixed feature, fails the open
-//! ([`Error::UnknownFeature`], [`Error::FeatureIsFixed`], with the name),
-//! so that a typo in a deployment is noticed.
+//! At the open of an environment ([`EnvironmentBuilder::open`]) the state
+//! of each feature is decided in three steps. A later step wins over an
+//! earlier one.
+//!
+//! 1. The feature starts at its default.
+//! 2. The [`FEATURES_ENV`] variable (`RLMDB_FEATURES`) applies, if the
+//!    builder reads the environment variables
+//!    ([`EnvironmentBuilder::read_environment`]). Reading is off by
+//!    default in Rust and on in the C API.
+//! 3. What the program asked for applies
+//!    ([`EnvironmentBuilder::enable`],
+//!    [`EnvironmentBuilder::enable_feature`] and the `disable` forms).
+//!
+//! The variable holds names separated by commas or whitespace, in any
+//! mix. A leading `-` disables a feature. For a name given more than once
+//! the last entry wins.
+//!
+//! An unknown name in the variable fails the open with
+//! [`Error::UnknownFeature`]. A `-` on a fixed feature fails it with
+//! [`Error::FeatureIsFixed`]. Both errors carry the name. A typo in a
+//! deployment is noticed this way.
 //!
 //! [`EnvironmentBuilder::open`]: crate::EnvironmentBuilder::open
 //! [`EnvironmentBuilder::read_environment`]: crate::EnvironmentBuilder::read_environment
@@ -49,15 +67,17 @@ use std::str::FromStr;
 
 use crate::error::{Error, Result};
 
-/// The environment variable with the features to enable or disable at the
-/// open of an environment that reads the environment variables
-/// ([`EnvironmentBuilder::read_environment`](crate::EnvironmentBuilder::read_environment)):
-/// `RLMDB_FEATURES=a,b -c` (see the module documentation).
+/// The environment variable with the features to enable or disable, for
+/// example `RLMDB_FEATURES=a,b -c`. It applies at the open of an
+/// environment that reads the environment variables
+/// ([`EnvironmentBuilder::read_environment`](crate::EnvironmentBuilder::read_environment)).
+/// See the module documentation.
 pub const FEATURES_ENV: &str = "RLMDB_FEATURES";
 
 /// An opt-in feature of this build (see the module documentation).
-/// Programs that take names from configuration use the strings
-/// ([`Feature::from_name`], [`FromStr`]) instead.
+///
+/// Programs that take names from configuration use the strings instead
+/// ([`Feature::from_name`], [`FromStr`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Feature {
@@ -65,13 +85,13 @@ pub enum Feature {
     /// many pages saves them in several free-list records of at most one
     /// page each, instead of one big record.
     ///
-    /// C LMDB saves the pages a transaction freed as one record, 8 bytes
-    /// per page, which needs a contiguous run of overflow pages: deleting
-    /// 4 GB of data with 4 KiB pages frees about a million pages, whose
-    /// record of 8 MB needs about 2,000 pages in a row. The free list
-    /// rarely has such a run, so the file grows for it, and a transaction
-    /// that only deletes data can fail with `MDB_MAP_FULL`. With this
-    /// feature that record is split.
+    /// C LMDB saves the pages that a transaction freed as one record, with
+    /// 8 bytes per page. A large record needs a contiguous run of
+    /// overflow pages. For example, deleting 4 GB of data with 4 KiB pages
+    /// frees about a million pages. Their record is 8 MB and needs about
+    /// 2,000 pages in a row. The free list rarely has such a run, so the
+    /// file grows for it, and a transaction that only deletes data can
+    /// fail with `MDB_MAP_FULL`. With this feature that record is split.
     ///
     /// It is safe to turn on unless the program counts transaction IDs or
     /// rolls back commits.
@@ -90,13 +110,13 @@ pub enum Feature {
     ///   refuses it. A program that needs the undo aborts the prepared
     ///   transaction when its ID rose.
     /// * Both meta page writes of such a commit are synchronous, also with
-    ///   [`NO_META_SYNC`](crate::EnvironmentFlags::NO_META_SYNC) (not with
-    ///   [`NO_SYNC`](crate::EnvironmentFlags::NO_SYNC)).
+    ///   [`NO_META_SYNC`](crate::EnvironmentFlags::NO_META_SYNC). With
+    ///   [`NO_SYNC`](crate::EnvironmentFlags::NO_SYNC) they are not.
     ///
-    /// The files keep their format: C LMDB and rlmdb without the feature
+    /// The files keep their format. C LMDB and rlmdb without the feature
     /// read and write them. `docs/split-freelist.md` in the repository
-    /// explains the feature, `docs/split-freelist-details.md` why it is
-    /// safe.
+    /// explains the feature, and `docs/split-freelist-details.md` explains
+    /// why it is safe.
     SplitFreelist,
 }
 
@@ -137,8 +157,8 @@ pub struct FeatureInfo {
     pub default: FeatureDefault,
 }
 
-/// The features of this build, in the order of [`Feature`] (each at the
-/// index of its discriminant).
+/// The features of this build, in the order of [`Feature`]. Each is at
+/// the index of its discriminant.
 static FEATURES: [FeatureInfo; 1] = [FeatureInfo {
     feature: Feature::SplitFreelist,
     name: "split-freelist",
@@ -198,17 +218,19 @@ impl fmt::Display for Feature {
 impl FromStr for Feature {
     type Err = Error;
 
-    /// [`Feature::from_name`], [`Error::UnknownFeature`] for a name this
-    /// build does not know.
+    /// [`Feature::from_name`], with [`Error::UnknownFeature`] for a name
+    /// this build does not know.
     fn from_str(name: &str) -> Result<Feature> {
         Feature::lookup(name)
     }
 }
 
 /// What a program asked for, feature by feature: enabled, disabled, or
-/// nothing (the default, or `RLMDB_FEATURES`, decides). The builder keeps
-/// one ([`EnvironmentBuilder::feature_requests`]); the C API keeps one in
-/// each unopened `MDB_env`.
+/// nothing. Where the program asked for nothing, the default or
+/// `RLMDB_FEATURES` decides.
+///
+/// The builder keeps one ([`EnvironmentBuilder::feature_requests`]). The
+/// C API keeps one in each unopened `MDB_env`.
 ///
 /// [`EnvironmentBuilder::feature_requests`]: crate::EnvironmentBuilder::feature_requests
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -230,8 +252,9 @@ impl FeatureRequests {
         self.disabled &= !feature.bit();
     }
 
-    /// Asks for `feature` off, replacing an earlier request to enable it;
-    /// [`Error::FeatureIsFixed`] (and nothing changes) for a fixed feature.
+    /// Asks for `feature` off, replacing an earlier request to enable it.
+    /// For a fixed feature this returns [`Error::FeatureIsFixed`] and
+    /// changes nothing.
     pub fn disable(&mut self, feature: Feature) -> Result<()> {
         if feature.default_state() == FeatureDefault::Fixed {
             return Err(Error::FeatureIsFixed {
@@ -256,8 +279,9 @@ impl FeatureRequests {
         }
     }
 
-    /// Whether `feature` is on with these requests and its default, before
-    /// `RLMDB_FEATURES` applies (which it may at the open).
+    /// Whether `feature` is on with these requests and its default.
+    /// `RLMDB_FEATURES` is not taken into account. It may still apply at
+    /// the open.
     pub fn is_enabled(&self, feature: Feature) -> bool {
         self.requested(feature)
             .unwrap_or(feature.default_state() != FeatureDefault::Off)
@@ -275,17 +299,17 @@ impl FeatureSet {
     }
 }
 
-/// The features on at an open with `requests` from the program and the
-/// value of `RLMDB_FEATURES` if it is read and set (see the module
-/// documentation).
+/// The features that are on at an open. `requests` are the requests of
+/// the program. `variable` is the value of `RLMDB_FEATURES`, if it is
+/// read and set. See the module documentation.
 pub(crate) fn resolve(requests: FeatureRequests, variable: Option<&str>) -> Result<FeatureSet> {
     let table: Vec<(&str, FeatureDefault)> = FEATURES.iter().map(|f| (f.name, f.default)).collect();
     resolve_in(&table, requests, variable).map(FeatureSet)
 }
 
-/// [`resolve`] over the features of `table` (name and default, each at the
-/// index of its bit), so that the unit tests can use features this build
-/// does not have.
+/// [`resolve`] over the features of `table`. Each entry has a name and a
+/// default, and is at the index of its bit. The table is a parameter so
+/// that the unit tests can use features that this build does not have.
 fn resolve_in(
     table: &[(&str, FeatureDefault)],
     requests: FeatureRequests,
@@ -320,8 +344,9 @@ fn resolve_in(
     Ok((on | requests.enabled) & !requests.disabled | fixed)
 }
 
-/// The entries of an `RLMDB_FEATURES` value: names separated by commas or
-/// whitespace, each with `true` to enable it, `false` for `-name`.
+/// The entries of an `RLMDB_FEATURES` value. The value holds names
+/// separated by commas or whitespace. Each name comes with `true` if it
+/// is to be enabled, and with `false` for `-name`.
 fn entries(value: &str) -> impl Iterator<Item = (&str, bool)> {
     value
         .split(|c: char| c == ',' || c.is_ascii_whitespace())
@@ -332,9 +357,10 @@ fn entries(value: &str) -> impl Iterator<Item = (&str, bool)> {
         })
 }
 
-/// The features of this build as the version string lists them: each
-/// name with its default's marker ([`FeatureDefault::marker`]), separated
-/// by spaces (`a b* c!`); empty without features.
+/// The features of this build as the version string lists them, for
+/// example `a b* c!`. Each name is followed by the marker of its default
+/// ([`FeatureDefault::marker`]), and the names are separated by spaces.
+/// The string is empty if the build has no features.
 pub(crate) fn version_list() -> String {
     let names: Vec<String> = FEATURES
         .iter()

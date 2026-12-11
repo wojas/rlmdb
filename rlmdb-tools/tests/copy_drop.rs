@@ -1,8 +1,10 @@
-//! `mdb_copy` and `mdb_drop`: the Rust tools against the C ones (for
-//! `mdb_drop`, LMDB's first `mdb_drop.c` built against the 0.9.37 library,
-//! see `tests/c/mdb_drop.c`). Copies must be byte-identical to C's and
-//! read back by the C tools exactly like the source; drops must leave the
-//! environment exactly as the C tool does, free list included.
+//! `mdb_copy` and `mdb_drop`: the Rust tools against the C ones. For
+//! `mdb_drop` the C tool is the first `mdb_drop.c` of LMDB, built against
+//! the 0.9.37 library, see `tests/c/mdb_drop.c`.
+//!
+//! Copies must be byte-identical to C's, and the C tools must read them
+//! back exactly like the source. Drops must leave the environment exactly
+//! as the C tool does, free list included.
 
 mod common;
 
@@ -11,8 +13,8 @@ use std::path::Path;
 
 use common::*;
 
-/// Everything the C tools say about an environment, with its path
-/// replaced (so environments in different places compare equal).
+/// Everything that the C tools say about an environment, with its path
+/// replaced, so that environments in different places compare equal.
 fn c_view(env: &Path, extra: &[&str]) -> Vec<u8> {
     let mut out = c_dump_all(env, extra);
     for opts in ["-efa", "-ffa"] {
@@ -90,9 +92,10 @@ fn copies() {
             );
             let copy_view = c_view(&files[1].0, extra);
             if compact {
-                // Same contents as the source. The main DB's records of
-                // named databases hold their (renumbered) root pages, so
-                // with named databases only their contents compare.
+                // Same contents as the source. The records of named
+                // databases in the main DB hold their root pages, which
+                // are renumbered. So with named databases only their
+                // contents compare.
                 let named = ["named", "mtest2", "mtest3", "mtest4", "mtest5"].contains(&name);
                 let dump = |env: &Path| {
                     let mut argv = args(extra);
@@ -257,8 +260,8 @@ fn drop_usage() {
     }
 }
 
-/// A closed pipe on standard output: both report the write error
-/// (C ignores `SIGPIPE`, Rust programs too).
+/// A closed pipe on standard output: both report the write error. C
+/// ignores `SIGPIPE`, and Rust programs do too.
 #[test]
 fn copy_to_closed_pipe() {
     use std::io::Read;
@@ -292,10 +295,10 @@ fn copy_to_closed_pipe() {
         ));
     }
     if cfg!(windows) {
-        // Windows fails a write that was waiting when the reader closed the
-        // pipe with ERROR_BROKEN_PIPE (109), one issued after that with
-        // ERROR_NO_DATA (232): which a tool gets depends on timing, for C
-        // and Rust alike.
+        // Windows fails a write that was waiting when the reader closed
+        // the pipe with ERROR_BROKEN_PIPE (109). It fails one issued after
+        // that with ERROR_NO_DATA (232). Which one a tool gets depends on
+        // timing, for C and Rust alike.
         assert_eq!((&results[0].0, results[0].2), (&results[1].0, results[1].2));
         for r in &results {
             assert!(

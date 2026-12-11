@@ -3,6 +3,9 @@
  * hold-reader  pins a snapshot (a read transaction) for a while: MVCC test.
  * hold-env     keeps the environment open without a read transaction.
  * hold-writer  holds the writer lock: an open write transaction.
+ * prepare      prepares a write transaction (two-phase commit), holds it,
+ *              then commits or aborts it.
+ * rollback     rolls back a committed transaction.
  * writer-loop  commits many small random write transactions.
  * reader-loop  repeatedly opens read transactions and checks invariants
  *              that every committed state of writer-loop satisfies.
@@ -30,15 +33,19 @@
 #include "cpeer.h"
 
 /* C 1.0 on Windows maps the data file of a read-only environment as it is
- * when mapped, but lets a snapshot begin whose pages lie past that view:
- * reading them faults (KNOWN_C_BUGS.md, "LMDB 1.0"). The commands below
- * that read while other processes write apply C's own remedy first:
- * fit_view() checks a read transaction that has just begun or been
- * renewed; if the data file is longer than what the view is known to
- * cover, it resets the transaction, maps the file again
- * (mdb_env_set_mapsize(env, 0), which a caller may do while no
- * transaction is active) and renews it. The size of the file once a
- * snapshot has begun covers every page of that snapshot. */
+ * when mapped. But it lets a snapshot begin whose pages lie past that view,
+ * and reading them faults (KNOWN_C_BUGS.md, "LMDB 1.0").
+ *
+ * The commands below that read while other processes write apply C's own
+ * remedy first. fit_view() checks a read transaction that has just begun
+ * or been renewed. If the data file is longer than what the view is known
+ * to cover, it does three things:
+ *   1. it resets the transaction,
+ *   2. it maps the file again with mdb_env_set_mapsize(env, 0), which a
+ *      caller may do while no transaction is active,
+ *   3. it renews the transaction.
+ * The size of the file once a snapshot has begun covers every page of that
+ * snapshot. */
 #if defined(_WIN32) && MDB_VERSION_MAJOR >= 1 && !defined(LMDB_RUST)
 static long long view_size;	/* what the view covers at least */
 
@@ -164,7 +171,7 @@ cmd_hold_reader(struct opts *o)
 
 /* Keep the environment open (read-only) without a read transaction. While
  * this process holds its shared lock on the lock file, later openers are
- * not exclusive and do not reset the reader table, so the slots of dead
+ * not exclusive and do not reset the reader table. So the slots of dead
  * processes stay until mdb_reader_check() clears them. */
 int
 cmd_hold_env(struct opts *o)
@@ -187,9 +194,9 @@ cmd_hold_env(struct opts *o)
 
 /* ---- hold-writer -------------------------------------------------------- */
 
-/* Begin a write transaction, put "#held" = "<pid>" into the main DB (not
- * committed), print READY and wait; then abort. A test kills this process
- * with SIGKILL while it holds the writer lock: the next writer must recover
+/* Begin a write transaction, put "#held" = "<pid>" into the main DB without
+ * committing, print READY and wait. Then abort. A test kills this process
+ * with SIGKILL while it holds the writer lock. The next writer must recover
  * the lock (robust mutexes on Linux), and "#held" must never be seen. */
 int
 cmd_hold_writer(struct opts *o)
@@ -224,10 +231,10 @@ cmd_hold_writer(struct opts *o)
 
 /* ---- prepare, rollback (two-phase commit) -------------------------------- */
 
-/* Put the data set into its DB in one write transaction, mdb_txn_prepare it
- * (its pages are written, the meta page is not), print READY and wait like
- * hold-writer; then commit it, or with --abort abort it. A test kills this
- * process between the phases. */
+/* Put the data set into its DB in one write transaction and
+ * mdb_txn_prepare it: its pages are written, the meta page is not. Print
+ * READY and wait like hold-writer. Then commit it, or with --abort abort
+ * it. A test kills this process between the phases. */
 int
 cmd_prepare(struct opts *o)
 {
@@ -387,9 +394,9 @@ rnd(struct wloop *w, uint32_t n)
 	return (uint32_t)(splitmix64(&w->rng) % n);
 }
 
-/* A random batch of puts and deletes in `txn` (top-level or nested); the
- * counters are updated in the same transaction, so they stay consistent
- * with the data whether the transaction commits or aborts. */
+/* A random batch of puts and deletes in `txn`, which is top-level or
+ * nested. The counters are updated in the same transaction, so they stay
+ * consistent with the data whether the transaction commits or aborts. */
 static void
 wl_ops(struct wloop *w, MDB_txn *txn, uint64_t version)
 {
@@ -557,8 +564,8 @@ rl_fail(const char *fmt, ...)
 
 /* Parse the number in a key "<prefix><digits>" of exactly `len` bytes.
  * Keys point into the memory map and are not NUL-terminated, so copy them
- * first: sscanf() may run strlen() over its input, past the end of the map
- * (SIGBUS). */
+ * first. sscanf() may run strlen() over its input, past the end of the
+ * map, which gives SIGBUS. */
 static int
 key_number(const MDB_val *key, char prefix, size_t len, unsigned int *out)
 {
@@ -601,7 +608,7 @@ check_wvalue(const MDB_val *key, const MDB_val *data, unsigned char *buf)
 	return 0;
 }
 
-/* Check all invariants in one snapshot; walk backwards if `reverse`. */
+/* Check all invariants in one snapshot. Walk backwards if `reverse`. */
 static int
 check_snapshot(MDB_txn *txn, MDB_dbi mdbi, MDB_dbi ddbi, int reverse,
 	uint64_t *commits_out, unsigned char *buf)
@@ -689,18 +696,25 @@ out:
 }
 
 /* A snapshot (txnid `t`, in *txn) showed fewer #commits than `max`, seen at
- * txnid `n`. Tolerate this only as C LMDB's reader meta race
- * (KNOWN_C_BUGS.md row 31): mdb_txn_renew0 pins `n` in the reader slot, then
- * copies the roots from meta page n & 1 without checking that it still holds
- * n. A reader delayed there over two commits copies the roots of a commit
- * m = n + 2 (or n + 4, ...) whose writer may not have published m yet; the
- * next snapshot is then m - 1, older than the data just seen. So `t` must be
- * an odd number of commits after `n`, and the first fresh snapshot after `t`
- * (m, once published) must be back at `max`. A writer that committed stale
- * data stays behind and fails here. The Rust library re-checks mti_txnid
- * after the copy and cannot race: rpeer fails on any step back, and the
- * scenarios fail if cpeer_capi counts one. On success *txn is the snapshot
- * that is back, its #commits in *commits. */
+ * txnid `n`. Tolerate this only as the reader meta race of C LMDB
+ * (KNOWN_C_BUGS.md row 31).
+ *
+ * The race: mdb_txn_renew0 pins `n` in the reader slot, then copies the
+ * roots from meta page n & 1 without checking that it still holds n. A
+ * reader delayed there over two commits copies the roots of a commit
+ * m = n + 2 (or n + 4, ...). The writer of m may not have published m yet.
+ * The next snapshot is then m - 1, older than the data just seen.
+ *
+ * So `t` must be an odd number of commits after `n`, and the first fresh
+ * snapshot after `t` (m, once published) must be back at `max`. A writer
+ * that committed stale data stays behind and fails here.
+ *
+ * The Rust library re-checks mti_txnid after the copy and cannot race.
+ * rpeer fails on any step back, and the scenarios fail if cpeer_capi
+ * counts one.
+ *
+ * On success *txn is the snapshot that is back, with its #commits in
+ * *commits. */
 static int
 rl_meta_race(MDB_env *env, MDB_txn **txn, MDB_dbi mdbi, MDB_dbi ddbi, size_t n,
 	uint64_t max, uint64_t *commits, unsigned char *buf)
@@ -710,7 +724,8 @@ rl_meta_race(MDB_env *env, MDB_txn **txn, MDB_dbi mdbi, MDB_dbi ddbi, size_t n,
 	int tries = 0, rc;
 
 	/* The first fresh snapshot at once, then after 1 ms, 2 ms, ... (0.5 s
-	 * in all) for the writer of m to finish its meta sync and publish m. */
+	 * in all). This gives the writer of m time to finish its meta sync and
+	 * publish m. */
 	while (t > n && (t - n) % 2 && id == t && tries < 10) {
 		if (tries)
 			sleep_seconds(0.001 * (1 << (tries - 1)));
@@ -750,7 +765,7 @@ cmd_reader_loop(struct opts *o)
 	int rc;
 
 	env = open_env(o, MDB_RDONLY);
-	/* Wait for writer-loop to create its DBs; handles opened in a read-only
+	/* Wait for writer-loop to create its DBs. Handles opened in a read-only
 	 * transaction stay valid after it commits. */
 	for (;;) {
 		CHECK(mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));

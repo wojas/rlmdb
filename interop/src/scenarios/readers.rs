@@ -1,9 +1,12 @@
-//! Scenarios about the reader table and the lock file: reader slots seen
-//! across processes and implementations, stale slots of killed readers and
-//! who clears them, the lock file created by the reader peer, reader loops
-//! next to nested transactions, `MDB_NOTLS` readers, and
-//! `MDB_PREVSNAPSHOT`, whose writer holds the lock file exclusively until
-//! its first commit.
+//! Scenarios about the reader table and the lock file.
+//!
+//! * Reader slots seen across processes and implementations.
+//! * Stale slots of killed readers, and who clears them.
+//! * The lock file created by the reader peer.
+//! * Reader loops next to nested transactions.
+//! * `MDB_NOTLS` readers.
+//! * `MDB_PREVSNAPSHOT`, whose writer holds the lock file exclusively
+//!   until its first commit.
 
 use std::fmt;
 use std::time::Duration;
@@ -16,17 +19,18 @@ use crate::report::{HoldReady, WriterLoopReport};
 use crate::{ensure, tools, Error, Format, Peer, Result, TestEnv};
 use rlmdb::format::lockfile::{LockObjects, LOCK_V09, LOCK_V10};
 
-/// Reader slots are visible across processes and implementations; the
+/// Reader slots are visible across processes and implementations. The
 /// lock table works whoever opened it first.
 pub fn readers_list(pair: Pair) -> Result<()> {
-    // The writer created and filled the env; the reader peer holds a snapshot.
+    // The writer created and filled the env. The reader peer holds a
+    // snapshot.
     let env = new_env(&pair, 64 * MIB)?;
     let ds = DataSet::new("r", 100, 30);
     ds.fill(pair.writer, &env, &[])?;
     expect_holder_visible(pair.reader, pair.writer, &env, Some(&ds))?;
 
-    // The reader peer is the first opener of the lock file (nobody has it
-    // open when it starts), the writer joins while the snapshot is held.
+    // The reader peer is the first opener of the lock file: nobody has it
+    // open when it starts. The writer joins while the snapshot is held.
     let env = new_env(&pair, 64 * MIB)?;
     let mut holder = pair
         .reader
@@ -53,8 +57,8 @@ pub fn readers_list(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `holder` pins a snapshot; `lister` and `mdb_stat -r` must list it; after
-/// the holder exits its slot is free.
+/// `holder` pins a snapshot. `lister` and `mdb_stat -r` must list it.
+/// After the holder exits its slot is free.
 fn expect_holder_visible(
     holder_peer: Peer,
     lister: Peer,
@@ -128,7 +132,7 @@ impl fmt::Display for Clearer {
 }
 
 impl Clearer {
-    /// Run the reader check; the number of slots cleared.
+    /// Runs the reader check. Returns the number of slots cleared.
     fn clear(self, env: &TestEnv) -> Result<u64> {
         match self {
             Clearer::Peer(p) => reader_check(p, env),
@@ -139,16 +143,19 @@ impl Clearer {
     }
 
     /// Whether the check counts a process as alive while a handle to it is
-    /// open: C's `mdb_reader_check` on Windows (`KNOWN_C_BUGS.md` row 42), in
-    /// the C peers and C's `mdb_stat`. rlmdb's check (the Rust peer, the C
-    /// peer on rlmdb) sees that the process has exited.
+    /// open.
+    ///
+    /// C's `mdb_reader_check` does on Windows (`KNOWN_C_BUGS.md` row 42).
+    /// That is the check of the C peers and of C's `mdb_stat`. The check
+    /// of rlmdb, in the Rust peer and in the C peer on rlmdb, sees that
+    /// the process has exited.
     fn needs_handles_closed(self) -> bool {
         cfg!(windows) && matches!(self, Clearer::MdbStat | Clearer::Peer(Peer::C | Peer::C10))
     }
 }
 
-/// Delete `old` entirely and fill `new` (the writer); returns how many pages
-/// the data file grew (`last_pgno`).
+/// The writer deletes `old` entirely and fills `new`. Returns how many
+/// pages the data file grew (`last_pgno`).
 fn rewrite(pair: &Pair, env: &TestEnv, old: &DataSet, new: &DataSet) -> Result<u64> {
     let before = stat(pair.reader, env)?.last_pgno;
     old.delete(pair.writer, env, 1, &[])?;
@@ -156,16 +163,17 @@ fn rewrite(pair: &Pair, env: &TestEnv, old: &DataSet, new: &DataSet) -> Result<u
     Ok(stat(pair.reader, env)?.last_pgno - before)
 }
 
-/// A reader killed with SIGKILL keeps its slot, which pins its snapshot:
-/// rewriting the data cannot reuse freed pages and the file grows. A reader
-/// check from another process must leave live readers alone, clear the dead
-/// one, and then the writer reuses the free pages again.
+/// A reader killed with SIGKILL keeps its slot, which pins its snapshot.
+/// Rewriting the data then cannot reuse freed pages, and the file grows.
+///
+/// A reader check from another process must leave live readers alone and
+/// clear the dead one. Then the writer reuses the free pages again.
 ///
 /// On Windows the harness keeps a handle to the dead reader until the check
 /// ([`PeerProcess::kill_keeping_pid`](crate::PeerProcess::kill_keeping_pid)),
 /// so that no new process gets its id. C's check sees it as alive while
 /// that handle is open (`KNOWN_C_BUGS.md` row 42), and clears it once the
-/// handle is closed; rlmdb's clears it at once.
+/// handle is closed. The check of rlmdb clears it at once.
 fn stale_reader(pair: &Pair, holder: Peer, clearer: Clearer) -> Result<()> {
     let env = new_env(pair, 512 * MIB)?;
     let sets: Vec<DataSet> = (0..3)
@@ -174,8 +182,8 @@ fn stale_reader(pair: &Pair, holder: Peer, clearer: Clearer) -> Result<()> {
     sets[0].fill(pair.writer, &env, &[])?;
 
     // The other peer keeps the environment open throughout, without a
-    // snapshot: if nobody had it open, the next process to open it would be
-    // exclusive and reset the reader table, stale slot and all.
+    // snapshot. If nobody had it open, the next process to open it would
+    // be exclusive and would reset the reader table, stale slot and all.
     let keeper_peer = if holder == pair.writer {
         pair.reader
     } else {
@@ -263,20 +271,23 @@ fn stale_reader(pair: &Pair, holder: Peer, clearer: Clearer) -> Result<()> {
     Ok(())
 }
 
-/// The writer's reader dies; the reader peer's `reader-check` clears it.
+/// A reader of the writer peer dies. The `reader-check` of the reader peer
+/// clears it.
 pub fn stale_reader_cleared_by_reader(pair: Pair) -> Result<()> {
     stale_reader(&pair, pair.writer, Clearer::Peer(pair.reader))
 }
 
-/// The reader peer's reader dies; C's `mdb_stat -rr` clears it.
+/// A reader of the reader peer dies. C's `mdb_stat -rr` clears it.
 pub fn stale_reader_cleared_by_mdb_stat(pair: Pair) -> Result<()> {
     stale_reader(&pair, pair.reader, Clearer::MdbStat)
 }
 
 /// The reader peer is the first to open an environment whose lock file was
-/// removed: it creates and initialises the lock file (reader table,
-/// semaphores or mutexes), and the writer does all the writing against that
-/// table. The lock file has C's size; reader loops of both peers, a writer
+/// removed.
+///
+/// It creates and initialises the lock file, with the reader table and the
+/// semaphores or mutexes. The writer does all the writing against that
+/// table. The lock file has C's size. Reader loops of both peers, a writer
 /// loop and a held snapshot interoperate.
 pub fn reader_creates_lock_file(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 1024 * MIB)?;
@@ -319,8 +330,8 @@ pub fn reader_creates_lock_file(pair: Pair) -> Result<()> {
     let wl = pair
         .writer
         .on("writer-loop", &env)
-        // The held snapshot keeps every page the loop frees from reuse:
-        // bound the commits so the map cannot fill.
+        // The held snapshot keeps every page that the loop frees from
+        // reuse. So the commits are bounded, and the map cannot fill.
         .args([
             "loop",
             &secs.to_string(),
@@ -364,7 +375,7 @@ pub fn reader_creates_lock_file(pair: Pair) -> Result<()> {
 }
 
 /// Reader loops of both peers check snapshot after snapshot while the
-/// writer runs `nested-test` (twice) and a writer loop at the same time.
+/// writer runs `nested-test` twice and a writer loop at the same time.
 pub fn reader_loop_during_nested(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 512 * MIB)?;
     pair.writer
@@ -402,10 +413,11 @@ pub fn reader_loop_during_nested(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `MDB_NOTLS` readers (`--notls` on every reader command; C then ties
-/// reader slots to transactions instead of threads): a held snapshot,
-/// reader loops with reset/renew, listing and verify across peers while the
-/// writer loops.
+/// `MDB_NOTLS` readers: every reader command gets `--notls`. C then ties
+/// reader slots to transactions instead of threads.
+///
+/// The scenario has a held snapshot, reader loops with reset/renew, and
+/// listing and verify across peers while the writer loops.
 pub fn notls_readers(pair: Pair) -> Result<()> {
     let env = new_env(&pair, 1024 * MIB)?;
     let ds = DataSet::new("data", pair.scaled(1000), 61).with(&["--intkey"]);
@@ -466,35 +478,46 @@ pub fn notls_readers(pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// `MDB_PREVSNAPSHOT` (LMDB 1.0's open flag; rlmdb takes it for 0.9
-/// environments too) across processes, run by the peers of the pair that
-/// have it ([`Peer::opens_prev_snapshot`]: not `cpeer`, LMDB 0.9):
+/// `MDB_PREVSNAPSHOT` across processes.
+///
+/// The flag is an open flag of LMDB 1.0. rlmdb takes it for 0.9
+/// environments too. The peers of the pair that have it run the scenario
+/// ([`Peer::opens_prev_snapshot`]). `cpeer`, which is LMDB 0.9, does not
+/// have it.
 ///
 /// 1. The writer fills a data set to 300 keys, then to 600 in one more
-///    transaction: the previous snapshot is the 300-key one.
+///    transaction. The previous snapshot is the 300-key one.
 /// 2. A peer alone opens it read-only with the flag and verifies 300 keys.
 /// 3. While the other peer keeps the environment open (`hold-env`), a
 ///    writer with the flag gets `MDB_ENV_BUSY`. A read-only peer with the
-///    flag still verifies 300 keys, and every verifier then finds the 600:
-///    the lock file still names the latest commit. (C 1.0's read-only
-///    handle publishes the previous snapshot there, which takes the latest
-///    commit out of the other processes' view and lets their next writer
-///    overwrite it, `KNOWN_C_BUGS.md` row 68: not run with `cpeer10` as that
-///    peer.)
+///    flag still verifies 300 keys. Every verifier then finds the 600,
+///    because the lock file still names the latest commit.
+///
+///    The read-only part is not run with `cpeer10` as that peer. The
+///    read-only handle of C 1.0 publishes the previous snapshot in the
+///    lock file. That takes the latest commit out of the view of the other
+///    processes and lets their next writer overwrite it
+///    (`KNOWN_C_BUGS.md` row 68).
 /// 4. With the environment to itself, a writer with the flag fills the
-///    data set to 450 keys in one transaction, on top of the 300: the
+///    data set to 450 keys in one transaction, on top of the 300. The
 ///    600-key commit is gone. Every verifier finds 450 keys.
-/// 5. A read-only peer holds the environment with the flag, alone (so it
-///    keeps the exclusive lock until it closes), while the other peer's
-///    writer waits to open it; that writer then commits on top of the
-///    latest snapshot, which the holder published when it closed: it
-///    deletes every second of the 450 keys. (C 1.0 leaves the previous
-///    snapshot in the lock file, and the waiting writer overwrites the
-///    latest one, `KNOWN_C_BUGS.md` row 70: not run with `cpeer10` as the
-///    holder.) Where the shared locks die with their last user (not
-///    Linux or FreeBSD), the holder's peer waits instead of a C peer,
-///    whose open fails when the holder closes (row 47). The auditors audit
-///    the file.
+/// 5. A read-only peer holds the environment with the flag, alone, so it
+///    keeps the exclusive lock until it closes. The writer of the other
+///    peer waits to open it meanwhile. That writer then commits on top of
+///    the latest snapshot, which the holder published when it closed: it
+///    deletes every second of the 450 keys.
+///
+///    This step is not run with `cpeer10` as the holder. C 1.0 leaves the
+///    previous snapshot in the lock file, and the waiting writer
+///    overwrites the latest one (`KNOWN_C_BUGS.md` row 70).
+///
+///    Where the shared locks are not mutexes in the lock file, they die
+///    with their last user. The peer of the holder waits there instead of
+///    a C peer, because the open of a C peer fails when the holder closes
+///    (row 47). On Linux and FreeBSD the locks are mutexes in the lock
+///    file and outlive their last user.
+///
+/// At the end the auditors audit the file.
 pub fn prev_snapshot(pair: Pair) -> Result<()> {
     let first = |peers: [Peer; 2]| peers.into_iter().find(Peer::opens_prev_snapshot);
     let (Some(reader), Some(writer)) = (
@@ -566,13 +589,17 @@ pub fn prev_snapshot(pair: Pair) -> Result<()> {
             .spawn()?;
         holder.wait_ready()?;
         // The holder is the last user. Where the shared locks do not
-        // outlive their last user, a C peer that waited fails its open once
-        // the holder is gone (KNOWN_C_BUGS.md row 47; rlmdb probes again),
-        // so an rlmdb peer waits there: semaphores, which the last user
-        // removes (macOS, OpenBSD, NetBSD, DragonFly), and Windows' named
-        // mutexes, which the kernel destroys with the last handle (C 1.0
-        // holder and waiter fail alike there). Only mutexes in the lock file
-        // (Linux, FreeBSD) outlive it.
+        // outlive their last user, a C peer that waited fails its open
+        // once the holder is gone (KNOWN_C_BUGS.md row 47). rlmdb probes
+        // again, so an rlmdb peer waits there. The locks that do not
+        // outlive their last user are:
+        //
+        // * semaphores, which the last user removes (macOS, OpenBSD,
+        //   NetBSD, DragonFly),
+        // * the named mutexes of Windows, which the kernel destroys with
+        //   the last handle. A C 1.0 holder and waiter fail alike there.
+        //
+        // Only mutexes in the lock file (Linux, FreeBSD) outlive it.
         let lock = match pair.format {
             Format::V09 => &LOCK_V09,
             Format::V10 => &LOCK_V10,
@@ -587,8 +614,9 @@ pub fn prev_snapshot(pair: Pair) -> Result<()> {
             .args(ds(450).args())
             .args(["--every", "2"])
             .spawn()?;
-        // Long enough for the waiter to wait for the holder's lock (if it
-        // is late, it opens alone afterwards: the check passes vacuously).
+        // Long enough for the waiter to wait for the lock of the holder.
+        // If the waiter is late, it opens alone afterwards, and the check
+        // passes vacuously.
         std::thread::sleep(Duration::from_millis(300));
         holder.release()?;
         holder.finish()?.ok()?;

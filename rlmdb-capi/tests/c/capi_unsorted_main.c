@@ -1,22 +1,24 @@
-/* A main DB out of order: what a nested transaction's abort does to the
- * handles of its parent's databases, and where a new database's record
- * goes.
+/* A main DB out of order: what the abort of a nested transaction does to
+ * the handles of the databases of its parent, and where the record of a
+ * new database goes.
  *
  *   capi_unsorted_main <scratch-dir>
  *
  * Built against C LMDB 0.9 and 1.0 (the oracles) and against the Rust
- * libraries with -DLMDB_RUST, each with its own lmdb.h: a 0.9 header makes
- * 0.9 environments, 1.0's makes 1.0 environments (whose database names are
- * stored with their NUL).
+ * libraries with -DLMDB_RUST, each with its own lmdb.h. A 0.9 header
+ * makes 0.9 environments. That of 1.0 makes 1.0 environments, whose
+ * database names are stored with their NUL.
  *
- * lmdb.h requires a database's comparator to stay the same. This program
- * changes the main DB's within a write transaction, a misuse C does not
- * detect (as it cannot detect a comparator changed between opens, or a
- * damaged file): the names "dups" (one item), "fixed", "ints" and "plain"
- * are stored in LMDB's default order, then the key 89 8a 8b 8c in an order
- * that puts bytes from 0x80 first, which puts it at index 0. In the
- * default order again the main DB is out of order: a search for "dups"
- * turns left at "fixed", then at 89 8a 8b 8c, and misses it.
+ * lmdb.h requires the comparator of a database to stay the same. This
+ * program changes that of the main DB within a write transaction. C does
+ * not detect this misuse. It cannot detect a comparator changed between
+ * opens, or a damaged file, either.
+ *
+ * The names "dups" (one item), "fixed", "ints" and "plain" are stored in
+ * the default order of LMDB. Then the key 89 8a 8b 8c is stored in an
+ * order that puts bytes from 0x80 first, which puts it at index 0. In
+ * the default order again the main DB is out of order: a search for
+ * "dups" turns left at "fixed", then at 89 8a 8b 8c, and misses it.
  *
  * Then, in each of three environments:
  *
@@ -25,21 +27,23 @@
  *   nochild  "xa" is created and the transaction commits, without a
  *            nested one.
  *
- * C closes only the handles of databases a nested transaction created
- * (mdb_dbis_update): "dups" keeps its handle, its record is written at
- * commit and "xa" gets a slot of its own. "xa"'s record goes where the
- * cursor of mdb_dbi_open's search is left: the put's mdb_cursor_set starts
- * on that leaf and puts a name before its first key at index 0.
+ * C closes only the handles of databases that a nested transaction
+ * created (mdb_dbis_update). So "dups" keeps its handle, its record is
+ * written at commit and "xa" gets a slot of its own.
+ *
+ * The record of "xa" goes where the cursor of the search of
+ * mdb_dbi_open is left. The mdb_cursor_set of the put starts on that
+ * leaf and puts a name before its first key at index 0.
  *
  * A fourth environment, "sorted", has a main DB in order and of several
- * pages: 600 databases created in a scrambled order, half in a second
- * transaction, where a search would put them, as C does.
+ * pages. It has 600 databases created in a scrambled order, half in a
+ * second transaction. They go where a search would put them, as in C.
  *
  * The program prints a trace ("T ..." lines) of the return codes, the
- * handles and the committed main DB's records. The test driver requires
- * the traces of C and Rust (of the same format) to be identical, their
- * data files to be the same byte for byte, and both to pass the C page
- * audit.
+ * handles and the records of the committed main DB. The test driver
+ * requires the traces of C and Rust (of the same format) to be
+ * identical, their data files to be the same byte for byte, and both to
+ * pass the C page audit.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,9 +97,9 @@ static void hex(char *out, const MDB_val *v)
 	out[2 * i] = '\0';
 }
 
-/* The committed main DB's records in page order (with `records`; a named
- * database's record shows its entries and root), its depth and page
- * counts. */
+/* The committed main DB: its records in page order (with `records`), its
+ * depth and its page counts. The record of a named database shows its
+ * entries and root. */
 static void list_main(MDB_env *env, MDB_dbi main_dbi, const char *what, int records)
 {
 	MDB_txn *txn;
@@ -154,8 +158,8 @@ static void run(const char *scratch, const char *what, int child, int reuse)
 	E(mdb_dbi_open(txn, "fixed", MDB_CREATE, &dbi));
 	E(mdb_dbi_open(txn, "ints", MDB_CREATE, &dbi));
 	E(mdb_dbi_open(txn, "plain", MDB_CREATE, &dbi));
-	/* (Before the comparators are set: C's mdb_dbi_open of the main DB
-	 * puts the default one back.) */
+	/* Before the comparators are set: the mdb_dbi_open of the main DB in
+	 * C puts the default one back. */
 	E(mdb_dbi_open(txn, NULL, 0, &main_dbi));
 
 	/* The misuse: another key order for one put. */
@@ -185,11 +189,13 @@ static void run(const char *scratch, const char *what, int child, int reuse)
 
 /* The "sorted" environment: databases "database-0000" to "database-0599"
  * created in a scrambled order, the even ones in a first transaction, the
- * odd ones in a second, with an item in every 50th. Every key has an even
- * length (in 0.9 the names end in "x"; 1.0 stores them with their NUL), so
- * that no node has a padding byte: C leaves it as a reused page buffer
- * had it, and the test driver compares the files byte for byte (except
- * the unused space between mp_lower and mp_upper, for the same reason). */
+ * odd ones in a second, with an item in every 50th.
+ *
+ * Every key has an even length, so that no node has a padding byte. In
+ * 0.9 the names end in "x", and 1.0 stores them with their NUL. C leaves
+ * a padding byte as a reused page buffer had it, and the test driver
+ * compares the files byte for byte. The unused space between mp_lower
+ * and mp_upper is excepted, for the same reason. */
 static void run_sorted(const char *scratch)
 {
 	MDB_env *env;

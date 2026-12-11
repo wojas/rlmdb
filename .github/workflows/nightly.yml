@@ -1,20 +1,26 @@
-# Once a day and on demand: the whole test suite on every platform (the
-# pull request CI runs it on Linux x86-64 only and the platform suite
-# elsewhere, RLMDB_TEST_SCOPE=platform), the long tests that are
-# #[ignore]d in the normal runs (a randomised differential run, a
-# full-size spill comparison with C, soak tests) in release mode, the
-# suites on a big-endian host, and the tests of the C API under
-# AddressSanitizer and ThreadSanitizer.
+# Once a day and on demand:
 #
-# The whole suite runs with the tests' environments on the runner's disk
-# (no RLMDB_TEST_SCRATCH): the pull request CI has them in memory. On
-# Windows TMP and TEMP point at the runner's local disk and the interop
-# scenarios get a longer timeout, as in windows.yml (whose header says
-# why).
+# * The whole test suite on every platform. The pull request CI runs it on
+#   Linux x86-64 only, and the platform suite elsewhere
+#   (RLMDB_TEST_SCOPE=platform).
+# * The long tests that are #[ignore]d in the normal runs, in release
+#   mode. They are a randomised differential run, a full-size spill
+#   comparison with C, and soak tests.
+# * The suites on a big-endian host.
+# * The tests of the C API under AddressSanitizer and ThreadSanitizer.
 #
-# timeout-minutes is two to three times a job's usual run (the whole suite:
-# 9 minutes on Linux, 17 on macOS, 25 to 28 on Windows; the ignored tests:
-# 4; big-endian: 50 to 67), so that a test that hangs is stopped then.
+# The whole suite runs with the environments of the tests on the disk of
+# the runner, without RLMDB_TEST_SCRATCH. The pull request CI has them in
+# memory. On Windows, TMP and TEMP point at the local disk of the runner
+# and the interop scenarios get a longer timeout, as in windows.yml. The
+# header of windows.yml says why.
+#
+# timeout-minutes is two to three times the usual run of a job, so that a
+# test that hangs is stopped then. The usual runs take:
+#
+# * the whole suite: 9 minutes on Linux, 17 on macOS, 25 to 28 on Windows,
+# * the ignored tests: 4 minutes,
+# * big-endian: 50 to 67 minutes.
 name: Nightly
 
 on:
@@ -80,11 +86,13 @@ jobs:
         run: cargo test -p rlmdb --release -- --ignored
 
   android:
-    # The whole suite in a Termux container (scripts/termux-test.sh: Android's
-    # bionic and Termux's Rust and clang on the runner's Linux kernel; not a
-    # device or an emulator). The pull request CI only compiles and lints
-    # for Android (ci.yml, job bsd-check): Android is close enough to Linux
-    # that a daily run is enough.
+    # The whole suite in a Termux container, see scripts/termux-test.sh.
+    # That is the bionic of Android and the Rust and clang of Termux on the
+    # Linux kernel of the runner. It is not a device or an emulator.
+    #
+    # The pull request CI only compiles and lints for Android (ci.yml, job
+    # bsd-check). Android is close enough to Linux that a daily run is
+    # enough.
     name: Whole suite (Android x86-64, Termux)
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -94,7 +102,7 @@ jobs:
         run: scripts/termux-test.sh
 
   big-endian:
-    # LMDB files are host-endian; this runs the suites on a big-endian
+    # LMDB files are host-endian. This job runs the suites on a big-endian
     # host. The tests and the C oracle are cross-compiled for s390x in a
     # container and run under QEMU user emulation (scripts/linux-test.sh,
     # LINUX_TEST_TARGET), one crate at a time.

@@ -1,14 +1,16 @@
-/* What one of rlmdb's shared libraries exports and how it behaves where
- * the three differ.
+/* What one of the shared libraries of rlmdb exports, and how it behaves
+ * where the three differ.
  *
  *   capi_symbols <shared-library> <scratch-dir> <names-file>
  *
- * The program links no LMDB: it loads the library with dlopen
+ * The program links no LMDB. It loads the library with dlopen
  * (LoadLibrary on Windows) and resolves every function named in
- * <names-file> (one per line: those of LMDB 0.9's and 1.0's lmdb.h and of
- * rlmdb.h), printing "missing <name>" for each it cannot find. Then it
- * prints, as "R ..." lines for the test driver to compare with what the
- * library should report:
+ * <names-file>. The file has one name per line: those of the lmdb.h of
+ * LMDB 0.9 and 1.0 and of rlmdb.h. The program prints "missing <name>"
+ * for each that it cannot find.
+ *
+ * Then it prints "R ..." lines, which the test driver compares with what
+ * the library should report:
  *
  *   R version <major>.<minor>.<patch> <mdb_version string>
  *   R info <lmdb_major>.<lmdb_minor>.<lmdb_patch> (rlmdb_version())
@@ -20,9 +22,9 @@
  *   R process10 <format>   after rlmdb_set_default_format(RLMDB_FORMAT_10)
  *   R explicit <format>    rlmdb_env_set_format(09) with process default 10
  *
- * where <format> is what rlmdb_sniff_format() says of the new file (9 or
- * 10); and the driver runs it again with RLMDB_DEFAULT_FORMAT set. Exits 1
- * if a name is missing or a call fails.
+ * <format> is what rlmdb_sniff_format() says of the new file (9 or 10).
+ * The driver runs the program again with RLMDB_DEFAULT_FORMAT set. Exits
+ * 1 if a name is missing or a call fails.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,8 +33,9 @@
 #include "../../../tests/compat/posix_compat.h"
 #include "lmdb.h"
 
-/* rlmdb.h's format numbers and version structure (the program includes
- * LMDB 0.9's lmdb.h only, so that it needs nothing of rlmdb to build). */
+/* The format numbers and the version structure of rlmdb.h. The program
+ * includes the lmdb.h of LMDB 0.9 only, so that it needs nothing of rlmdb
+ * to build. */
 #define RLMDB_FORMAT_UNKNOWN	0
 #define RLMDB_FORMAT_09	9
 #define RLMDB_FORMAT_10	10

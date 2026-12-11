@@ -1,19 +1,23 @@
 //! The tools of `rlmdb-tools` (`mdb_stat`, `mdb_dump`, `mdb_load`,
-//! `mdb_copy`, `mdb_drop`) in one executable, for the tests of this crate:
+//! `mdb_copy`, `mdb_drop`) in one executable, for the tests of this crate.
+//!
 //! `rtools <tool> <args...>` runs `<tool>` with `argv[0] = <tool>`, so its
-//! messages name it as the C tool's do (the tools' own binaries are
-//! `rlmdb_stat` & co.). Cargo builds a package's binaries for its
-//! integration tests (`CARGO_BIN_EXE_rtools`), not those of other
-//! packages, and the C 1.0 tools the Rust ones are compared with are built
-//! here.
+//! messages name it as those of the C tool do. The binaries of the tools
+//! themselves are `rlmdb_stat` & co.
+//!
+//! The executable is built here for two reasons. Cargo builds the binaries
+//! of a package for its integration tests (`CARGO_BIN_EXE_rtools`), not
+//! those of other packages. And the C 1.0 tools that the Rust ones are
+//! compared with are built here.
 
 use std::ffi::OsString;
 
 use rlmdb_tools::common::Tool;
 use rlmdb_tools::{copy, drop, dump, load, stat};
 
-/// An argument's bytes: as given on Unix, UTF-8 on Windows (as the tools'
-/// own binaries read them, `rlmdb_tools::common::run_main`).
+/// The bytes of an argument: as given on Unix, UTF-8 on Windows. The
+/// binaries of the tools themselves read them the same way
+/// (`rlmdb_tools::common::run_main`).
 #[cfg(unix)]
 fn arg_bytes(arg: OsString) -> Vec<u8> {
     std::os::unix::ffi::OsStringExt::into_vec(arg)

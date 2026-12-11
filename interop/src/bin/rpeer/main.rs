@@ -5,7 +5,7 @@
 //! ```
 //!
 //! The protocol (commands, arguments, output lines, exit codes) is
-//! documented in `interop/README.md`; the C peer (`c/cpeer*.c`) is the
+//! documented in `interop/README.md`. The C peer (`c/cpeer*.c`) is the
 //! reference implementation, and this program follows it module by module:
 //!
 //! | module | C file | commands |
@@ -17,14 +17,15 @@
 //! | `misc` | `cpeer_misc.c` | `create`, `stat`, `readers`, `reader-check`, `copy`, `nested-test`, `gen` |
 //! | `pagewalk` | `cpeer_pagewalk.c` | `check-freelist` |
 //!
-//! It uses only the public API of the `lmdb` crate: `rlmdb::core` for
+//! It uses only the public API of the `rlmdb` crate: `rlmdb::core` for
 //! everything except `check-freelist`, which decodes the data file itself
 //! with `rlmdb::format`.
 //!
 //! Commands that need a part of `rlmdb` that does not exist yet parse
 //! their arguments and then exit with status 4 ("not implemented in rpeer
-//! yet"); `rpeer commands` lists what is implemented, which is how the
-//! harness decides to skip or substitute (`interop::Peer::supports`).
+//! yet"). `rpeer commands` lists what is implemented. The harness decides
+//! from that list whether to skip or substitute
+//! (`interop::Peer::supports`).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all)]
@@ -49,7 +50,7 @@ struct Command {
     max_pos: usize,
     usage: &'static str,
     /// `false` for commands that need a part of `rlmdb` that does not
-    /// exist yet (exit status 4).
+    /// exist yet. They exit with status 4.
     implemented: bool,
 }
 
@@ -261,9 +262,9 @@ fn usage() -> Fail {
     Fail::usage(s)
 }
 
-/// Parse the command line and run the command. Everything the command
-/// opened is dropped (environments closed, reader slots released) before
-/// this returns.
+/// Parses the command line and runs the command. Everything that the
+/// command opened is dropped before this returns: environments are closed
+/// and reader slots released.
 fn run() -> CmdResult {
     let args: Vec<String> = std::env::args_os()
         .skip(1)

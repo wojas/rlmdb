@@ -1,32 +1,55 @@
 //! Corrupt-input robustness: mutation testing of the core against damaged
 //! data files.
 //!
-//! Valid environments written by the C peer (`interop/c/cpeer`, or by
-//! the Rust writer when the C tools cannot be built), and LMDB 1.0
-//! environments written by the Rust writer with pages of 1 KiB, 4 KiB and
-//! 64 KiB (the `*10` bases), are copied, damaged
-//! with random byte-level and structure-aware mutations (bit flips, zeroed
-//! and random ranges, swapped and duplicated pages, truncation, bogus
-//! `mp_lower`/`mp_upper`/`mp_ptrs`, child and overflow page numbers that
-//! are huge, point at meta pages or form cycles, node sizes beyond the page,
-//! `P_LEAF2` key sizes of 0 or more than a page, overflow page counts past
-//! the file, impossible depths and roots in DB records, lying meta pages),
-//! and then opened, read (every cursor operation, `get`, `stat`, full walks
-//! both ways), written (puts, deletes, cursor writes, nested transactions,
-//! `clear_db`/`drop_db`, commit) and copied (plain and compacting).
+//! # The base environments
 //!
-//! The only requirement is robustness: no panic (debug builds also check
-//! integer overflow) and no endless loop (a watchdog bounds every case).
-//! Errors of any kind are fine; C itself crashes on many of these inputs.
+//! The tests start from valid environments:
 //!
-//! Knobs (environment variables):
+//! * Environments written by the C peer (`interop/c/cpeer`), or by the
+//!   Rust writer when the C tools cannot be built.
+//! * LMDB 1.0 environments written by the Rust writer with pages of
+//!   1 KiB, 4 KiB and 64 KiB (the `*10` bases).
 //!
-//! * `ROBUST_CASES=N`: cases per base environment (default 60);
-//! * `ROBUST_SEED=<base>:<seed>`: run just that case (as printed on
-//!   failure), e.g. `ROBUST_SEED=named:1234567 cargo test -p rlmdb
-//!   --test robust_mutation -- --nocapture`;
-//! * `ROBUST_SEED_OFFSET=K`: start at the K-th seed (to explore further);
-//! * `ROBUST_TIMEOUT=S`: watchdog per case in seconds (default 60);
+//! # The mutations
+//!
+//! Each environment is copied and damaged with random byte-level and
+//! structure-aware mutations:
+//!
+//! * bit flips, zeroed and random ranges,
+//! * swapped and duplicated pages, truncation,
+//! * bogus `mp_lower`/`mp_upper`/`mp_ptrs`,
+//! * child and overflow page numbers that are huge, point at meta pages or
+//!   form cycles,
+//! * node sizes beyond the page,
+//! * `P_LEAF2` key sizes of 0 or more than a page,
+//! * overflow page counts past the file,
+//! * impossible depths and roots in DB records,
+//! * lying meta pages.
+//!
+//! # What is done with a damaged file
+//!
+//! * It is opened.
+//! * It is read: every cursor operation, `get`, `stat`, full walks both
+//!   ways.
+//! * It is written: puts, deletes, cursor writes, nested transactions,
+//!   `clear_db`/`drop_db`, commit.
+//! * It is copied, plain and compacting.
+//!
+//! The only requirement is robustness. There must be no panic, and debug
+//! builds also check integer overflow. There must be no endless loop, and
+//! a watchdog bounds every case. Errors of any kind are fine. C itself
+//! crashes on many of these inputs.
+//!
+//! # Knobs
+//!
+//! Environment variables:
+//!
+//! * `ROBUST_CASES=N`: cases per base environment (default 60).
+//! * `ROBUST_SEED=<base>:<seed>`: run just that case, as printed on
+//!   failure. For example `ROBUST_SEED=named:1234567 cargo test -p rlmdb
+//!   --test robust_mutation -- --nocapture`.
+//! * `ROBUST_SEED_OFFSET=K`: start at the K-th seed, to explore further.
+//! * `ROBUST_TIMEOUT=S`: watchdog per case in seconds (default 60).
 //! * `ROBUST_BACKTRACE=1`: report panics with a backtrace.
 //!
 //! A failing case also leaves its mutated data file in
@@ -61,8 +84,9 @@ fn peer(c: &common::CTools, args: &[&str]) {
     c.peer_ok(args);
 }
 
-/// The data set of `name` written by the C peer (several DB variants per
-/// environment, with deletions so that free lists are not empty).
+/// The data set of `name` written by the C peer. It has several DB
+/// variants per environment, with deletions so that free lists are not
+/// empty.
 fn build_with_c(c: &common::CTools, name: &str, dir: &Path) -> Vec<String> {
     let p = dir.to_str().unwrap();
     match name {
@@ -75,8 +99,9 @@ fn build_with_c(c: &common::CTools, name: &str, dir: &Path) -> Vec<String> {
             Vec::new()
         }
         "big" => {
-            // Overflow values of 2+ pages also with 16 KiB pages, a few
-            // deleted, a few overwritten with small values (free runs).
+            // Overflow values of 2+ pages also with 16 KiB pages. A few
+            // are deleted, and a few overwritten with small values (free
+            // runs).
             peer(c, &["create", p, "67108864", "0"]);
             let ds = ["-", "240", "17", "--valsize", "100", "--big", "17000"];
             peer(c, &[&["fill", p][..], &ds].concat());
@@ -111,11 +136,12 @@ fn build_with_c(c: &common::CTools, name: &str, dir: &Path) -> Vec<String> {
     }
 }
 
-/// The same shapes written by the Rust writer: in the LMDB 0.9 format when
-/// the C tools are unavailable, and in the LMDB 1.0 format with pages of
-/// `v10_page_size` bytes for the `*10` bases (the 1.0 C tools are only
-/// built by `interop`; `interop/tests/format10.rs` checks that C 1.0 reads
-/// what this writes).
+/// The same shapes written by the Rust writer.
+///
+/// * In the LMDB 0.9 format when the C tools are unavailable.
+/// * In the LMDB 1.0 format with pages of `v10_page_size` bytes for the
+///   `*10` bases. The 1.0 C tools are only built by `interop`, and
+///   `interop/tests/format10.rs` checks that C 1.0 reads what this writes.
 fn build_with_rust(name: &str, dir: &Path, v10_page_size: Option<usize>) -> Vec<String> {
     let mut builder = Environment::builder();
     builder
@@ -126,8 +152,8 @@ fn build_with_rust(name: &str, dir: &Path, v10_page_size: Option<usize>) -> Vec<
         builder.format(rlmdb::Format::V10).page_size(ps);
     }
     let env = builder.open(dir).unwrap();
-    // Values that need overflow pages at every page size (at 64 KiB pages
-    // a node holds up to about 32 KiB).
+    // Values that need overflow pages at every page size. At 64 KiB pages
+    // a node holds up to about 32 KiB.
     let big = 17000.max(env.page_size() * 2 / 3);
     let mut txn = env.begin_rw_txn().unwrap();
     let names: Vec<String> = match name {
@@ -235,8 +261,9 @@ fn base(name: &'static str) -> &'static Base {
         ("main10", _) => build_with_rust("main", dir.path(), Some(1024)),
         ("named10", _) => build_with_rust("named", dir.path(), Some(1024)),
         ("big10", _) => build_with_rust("big", dir.path(), Some(4096)),
-        // And the largest pages 1.0 allows: offsets near the 16-bit limit
-        // (an empty page's `mp_upper` is 65512), large sub-pages.
+        // And the largest pages that 1.0 allows: offsets near the 16-bit
+        // limit, and large sub-pages. `mp_upper` of an empty page is
+        // 65512.
         ("named10_64k", _) => build_with_rust("named", dir.path(), Some(65536)),
         ("big10_64k", _) => build_with_rust("big", dir.path(), Some(65536)),
         (_, Some(c)) => build_with_c(c, name, dir.path()),
@@ -244,9 +271,9 @@ fn base(name: &'static str) -> &'static Base {
     };
     let mut data = std::fs::read(dir.path().join("data.mdb")).unwrap();
     if cfg!(windows) {
-        // A 0.9 file is as long as its map on Windows (C 0.9 and rlmdb
-        // extend it to the map size there): keep the pages in use, which is
-        // all a file has elsewhere.
+        // A 0.9 file is as long as its map on Windows, where C 0.9 and
+        // rlmdb extend it to the map size. Keep the pages in use, which is
+        // all that a file has elsewhere.
         let env = Environment::builder()
             .max_dbs(16)
             .flags(EnvironmentFlags::READ_ONLY)
@@ -266,10 +293,13 @@ fn base(name: &'static str) -> &'static Base {
 // ---------------------------------------------------------------------------
 
 /// A data file image with page-level helpers for the structure-aware
-/// mutations, in the layout of its format (taken from the first meta page:
-/// LMDB 0.9 has a 16-byte page header with offsets from the page start,
-/// 1.0 a 24-byte one with `mp_lower`, `mp_upper` and `mp_ptrs[]` relative
-/// to its end and node data after the key padded to an even length).
+/// mutations, in the layout of its format. The format is taken from the
+/// first meta page.
+///
+/// * LMDB 0.9 has a 16-byte page header with offsets from the page start.
+/// * LMDB 1.0 has a 24-byte one. Its `mp_lower`, `mp_upper` and
+///   `mp_ptrs[]` are relative to the end of the header. Node data comes
+///   after the key padded to an even length.
 struct Img {
     buf: Vec<u8>,
     ps: usize,
@@ -373,7 +403,7 @@ impl Img {
         self.get16(pg * self.ps + self.f_flags()).unwrap_or(0)
     }
 
-    /// Pages 2.. classified by their header (overflow runs skipped).
+    /// Pages 2.. classified by their header. Overflow runs are skipped.
     fn pages_with(&self, want: impl Fn(u16) -> bool) -> Vec<usize> {
         let mut out = Vec::new();
         let mut pg = 2;
@@ -455,7 +485,7 @@ fn bogus_u16(rng: &mut Rng, ps: usize) -> u16 {
     }
 }
 
-/// Applies one random mutation to `img`; returns its description.
+/// Applies one random mutation to `img` and returns its description.
 fn mutate(rng: &mut Rng, img: &mut Img) -> String {
     let ps = img.ps;
     let np = img.npages().max(3);
@@ -751,8 +781,8 @@ fn mutate(rng: &mut Rng, img: &mut Img) -> String {
 }
 
 /// Applies one structure-aware mutation to every page (or node) of its
-/// kind, with values drawn per page: bogus counts in all overflow runs,
-/// bogus children in all branch pages, and so on.
+/// kind, with values drawn per page. Examples are bogus counts in all
+/// overflow runs and bogus children in all branch pages.
 fn mutate_all(rng: &mut Rng, img: &mut Img) -> String {
     let ps = img.ps;
     match rng.below(6) {
@@ -825,7 +855,7 @@ fn mutate_all(rng: &mut Rng, img: &mut Img) -> String {
 // Exercising a damaged environment
 // ---------------------------------------------------------------------------
 
-/// How far the cases got (all bases together), to see that the mutations
+/// How far the cases got, all bases together. It shows that the mutations
 /// do not just make every open fail.
 struct Stats {
     cases: AtomicUsize,
@@ -849,9 +879,9 @@ fn stat(counter: &AtomicUsize) {
     counter.fetch_add(1, AtomicOrdering::Relaxed);
 }
 
-/// Upper bound of cursor steps per walk: far more than any base holds, so a
-/// walk that gets here is revisiting pages (a DAG made by the mutation),
-/// which is finite but can be long.
+/// Upper bound of cursor steps per walk. It is far more than any base
+/// holds. So a walk that gets here is revisiting pages: the mutation made
+/// a DAG, which is finite but can be long.
 const WALK_CAP: usize = 30_000;
 
 /// Keys and values seen during the walks, to aim later operations at.
@@ -1145,8 +1175,8 @@ fn write_env(env: &Environment, base: &Base, rng: &mut Rng) {
     let dbs = databases(&txn, base);
     if rng.below(3) == 0 {
         // A sweep: delete every n-th key and overwrite others with values
-        // of another size (rebalancing, merges, overflow runs freed and
-        // reallocated).
+        // of another size. That causes rebalancing, merges, and overflow
+        // runs freed and reallocated.
         let n = 2 + rng.below(4);
         let ps = env.page_size();
         for (i, (db, k)) in all_keys.iter().enumerate() {
@@ -1184,9 +1214,9 @@ fn write_env(env: &Environment, base: &Base, rng: &mut Rng) {
 }
 
 fn copy_env(env: &Environment, dir: &Path, base: &Base, rng: &mut Rng) {
-    // Next to the environment, on the scratch: any copy error is accepted
-    // here, so a disk's `O_DIRECT` checks (see `common::disk_tempdir`)
-    // would not fail the test either.
+    // Next to the environment, on the scratch. Any copy error is accepted
+    // here, so the `O_DIRECT` checks of a disk (see
+    // `common::disk_tempdir`) would not fail the test either.
     for (i, compact) in [false, true].into_iter().enumerate() {
         let target = dir.join(format!("copy{i}"));
         std::fs::create_dir_all(&target).unwrap();
@@ -1276,7 +1306,7 @@ enum Outcome {
     Hang,
 }
 
-/// Runs one case: mutate a copy of the base, exercise it in a watched
+/// Runs one case: mutates a copy of the base and exercises it in a watched
 /// thread.
 fn run_case(base: &'static Base, seed: u64, scratch: &Path) -> (Outcome, Vec<String>) {
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
@@ -1324,7 +1354,7 @@ fn run_case(base: &'static Base, seed: u64, scratch: &Path) -> (Outcome, Vec<Str
                 .unwrap_or_else(|| "panic (no message)".into());
             Outcome::Panic(msg)
         }
-        // The thread keeps running; it is leaked.
+        // The thread keeps running. It is leaked.
         Err(mpsc::RecvTimeoutError::Timeout) => Outcome::Hang,
     };
     if !matches!(outcome, Outcome::Ok) {
@@ -1339,7 +1369,7 @@ fn run_case(base: &'static Base, seed: u64, scratch: &Path) -> (Outcome, Vec<Str
 
 fn run_base(name: &'static str, first_seed: u64) {
     // The mutation suite runs in the full scope (Linux x86-64 CI, nightly,
-    // scripts/check-all.sh): it tests the parser, not the platform.
+    // scripts/check-all.sh). It tests the parser, not the platform.
     if common::full_scope_only(&format!("robust_mutation base {name}")) {
         return;
     }
@@ -1369,7 +1399,7 @@ fn run_base(name: &'static str, first_seed: u64) {
                 failures.push(format!(
                     "HANG ROBUST_SEED={name}:{seed}\n    mutations: {what:?}"
                 ));
-                // The hung thread holds its environment; stop here.
+                // The hung thread holds its environment. Stop here.
                 break;
             }
         }
@@ -1409,8 +1439,9 @@ fn robust_mutation_overflow_values() {
     run_base("big", 3_000_000);
 }
 
-/// The same mutations on LMDB 1.0 files (24-byte page headers, header-relative
-/// pointers, even-padded nodes, 24-byte overflow references), 1 KiB pages.
+/// The same mutations on LMDB 1.0 files with 1 KiB pages. Those have
+/// 24-byte page headers, header-relative pointers, even-padded nodes and
+/// 24-byte overflow references.
 #[test]
 fn robust_mutation_main_db_v10() {
     run_base("main10", 4_000_000);
@@ -1437,7 +1468,7 @@ fn robust_mutation_overflow_values_v10_64k() {
     run_base("big10_64k", 8_000_000);
 }
 
-/// The data file is valid but the meta pages lie about the map size: the
+/// The data file is valid but the meta pages lie about the map size. The
 /// map is raised to cover the pages in use, and nothing reads past the
 /// file.
 #[test]
@@ -1445,7 +1476,7 @@ fn robust_short_file_after_reopen() {
     let base = base("main");
     let dir = common::tempdir();
     let ps = u32::from_ne_bytes(base.data[40..44].try_into().unwrap()) as usize;
-    // Keep the meta pages and a third of the rest: every snapshot page
+    // Keep the meta pages and a third of the rest. Every snapshot page
     // past the end must be PAGE_NOTFOUND, never SIGBUS.
     let keep = (2 + (base.data.len() / ps - 2) / 3) * ps;
     std::fs::write(dir.path().join("data.mdb"), &base.data[..keep]).unwrap();
@@ -1506,10 +1537,10 @@ fn open_damaged(dir: &Path) -> Environment {
         .unwrap()
 }
 
-/// Overflow runs whose `mp_pages` claim 4 billion pages (or run past the
-/// end of the file) must not make a delete, an overwrite or `mdb_drop`
-/// allocate a free list of that size: the run is checked against the
-/// snapshot first (C would try and fail with `ENOMEM`).
+/// Overflow runs whose `mp_pages` claim 4 billion pages, or run past the
+/// end of the file. They must not make a delete, an overwrite or
+/// `mdb_drop` allocate a free list of that size. The run is checked
+/// against the snapshot first. C would try and fail with `ENOMEM`.
 #[test]
 fn robust_huge_overflow_counts() {
     for (name, count) in [
@@ -1672,10 +1703,11 @@ fn robust_overflow_runs_past_file_end() {
     }
 }
 
-/// LMDB 1.0's overflow references carry the run length (`op_pages`), which
-/// `mdb_drop` trusts instead of the page: absurd lengths in every reference
-/// must fail cleanly (checked against the snapshot), not allocate a free
-/// list of that size or free pages that are not the run's.
+/// The overflow references of LMDB 1.0 carry the run length (`op_pages`),
+/// which `mdb_drop` trusts instead of the page. Absurd lengths in every
+/// reference must fail cleanly, because they are checked against the
+/// snapshot. They must not allocate a free list of that size or free
+/// pages that are not those of the run.
 #[test]
 fn robust_huge_overflow_refs_v10() {
     let base = base("big10");

@@ -17,15 +17,18 @@
 //!   (`mdb_txn_abort`, `mdb_txn_commit`, `mdb_cursor_close`) aborts the
 //!   process with a message. Without that, the handle would be used
 //!   after it was freed. This also holds during `mdb_txn_commit`.
-//! * A callback that unwinds (a Rust panic here, standing in for a C++
-//!   exception: the callback types are `extern "C-unwind"`) aborts the
-//!   process where the library called it, with rlmdb's message and the
-//!   same signal (exit code on Windows) whatever the platform, toolchain
-//!   and optimisation level: a comparison function called by the core and
-//!   by `mdb_cmp`, the message function of `mdb_reader_list`. (Relying on
-//!   the `extern "C"` functions' own abort-on-unwind instead made the
-//!   process die however the unwinder ends a search that a caller's frame
-//!   stops: exit code 3 from MinGW-w64's C runtime at opt-level 1.)
+//! * A callback that unwinds aborts the process where the library called
+//!   it, with the message of rlmdb. The signal is the same whatever the
+//!   platform, toolchain and optimisation level. On Windows it is an exit
+//!   code. Here the callback is a Rust panic, which stands in for a C++
+//!   exception: the callback types are `extern "C-unwind"`. The test
+//!   covers a comparison function called by the core and by `mdb_cmp`,
+//!   and the message function of `mdb_reader_list`.
+//!
+//!   Relying on the abort-on-unwind of the `extern "C"` functions
+//!   themselves made the process die however the unwinder ends a search
+//!   that a frame of the caller stops. With MinGW-w64 at opt-level 1 that
+//!   was exit code 3 from its C runtime.
 //!
 //! The aborting cases run in a child process: the test binary re-runs
 //! itself with `ROBUST_CAPI_CHILD=<scenario>`.
@@ -120,8 +123,8 @@ impl Drop for Fixture {
     }
 }
 
-/// The handles the comparison functions below act on (one scenario per
-/// process at a time for the aborting ones; the others use their own).
+/// The handles that the comparison functions below act on. The aborting
+/// scenarios run one per process at a time. The others use their own.
 static TXN: AtomicPtr<MDB_txn> = AtomicPtr::new(ptr::null_mut());
 static CURSOR: AtomicPtr<MDB_cursor> = AtomicPtr::new(ptr::null_mut());
 static REENTRANT_RC: AtomicI32 = AtomicI32::new(0);
@@ -235,8 +238,8 @@ unsafe extern "C-unwind" fn msg_panics(_: *const std::os::raw::c_char, _: *mut c
 fn robust_read_cursor_outlives_its_transaction() {
     let f = Fixture::new("cursor", &[b"a", b"b", b"c"]);
     let (mut k, mut d) = (empty(), empty());
-    // SAFETY: lmdb.h contract; the cursor is used after its transaction
-    // ended on purpose (allowed for read cursors: renew or close).
+    // SAFETY: lmdb.h contract. The cursor is used after its transaction
+    // ended on purpose. That is allowed for read cursors: renew or close.
     unsafe {
         let txn = f.begin(MDB_RDONLY);
         let mut c = ptr::null_mut();
@@ -392,7 +395,7 @@ fn child_scenario(name: &str) {
             }
             "read_cursor_close" => {
                 let txn = f.begin(MDB_RDONLY);
-                // (A cursor opened before would use it as well, as in C.)
+                // A cursor opened before would use it as well, as in C.
                 assert_eq!(mdb_set_compare(txn, f.dbi, Some(cmp_closes_cursor)), 0);
                 let mut c = ptr::null_mut();
                 assert_eq!(mdb_cursor_open(txn, f.dbi, &mut c), 0);
@@ -420,7 +423,7 @@ fn child_scenario(name: &str) {
     std::process::exit(3);
 }
 
-/// Entry point of the child process (does nothing in a normal run).
+/// Entry point of the child process. It does nothing in a normal run.
 #[test]
 fn robust_child_entry() {
     if let Ok(name) = std::env::var("ROBUST_CAPI_CHILD") {
@@ -441,8 +444,8 @@ struct ChildEnd {
 }
 
 impl std::fmt::Display for ChildEnd {
-    /// For failure messages: the scenario, the exit status (with the
-    /// exit code in hex: Windows status codes) and stderr.
+    /// For failure messages: the scenario, the exit status and stderr. The
+    /// exit code is also given in hex, for Windows status codes.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let code = self
             .status
@@ -482,8 +485,8 @@ fn abort_signal(status: &std::process::ExitStatus) -> Option<i32> {
     std::os::unix::process::ExitStatusExt::signal(status)
 }
 
-/// `SIGABRT` if the process ended the way an aborting Rust program ends
-/// on Windows: `std::process::abort` fails fast, which exits with
+/// `SIGABRT` if the process ended the way an aborting Rust program ends on
+/// Windows. `std::process::abort` fails fast there, which exits with
 /// `STATUS_STACK_BUFFER_OVERRUN` (`0xC0000409`).
 #[cfg(windows)]
 fn abort_signal(status: &std::process::ExitStatus) -> Option<i32> {
@@ -512,10 +515,10 @@ fn robust_callback_freeing_its_handle_aborts() {
 }
 
 /// A callback that unwinds (here a Rust panic) aborts the process where
-/// the library called it (`rlmdb_capi`'s `callback::call`), with the same
-/// signal or exit code on every platform and toolchain, and whatever the
-/// caller's frames say: through the core's comparator, through `mdb_cmp`,
-/// and the message function of `mdb_reader_list`.
+/// the library called it (`callback::call` of `rlmdb_capi`). The signal or
+/// exit code is the same on every platform and toolchain, whatever the
+/// frames of the caller say. The test covers the comparator of the core,
+/// `mdb_cmp`, and the message function of `mdb_reader_list`.
 #[test]
 fn robust_unwinding_callback_aborts_at_the_boundary() {
     for (name, message, callback) in [

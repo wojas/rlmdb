@@ -1,14 +1,15 @@
-//! Standard output (or the file of `mdb_dump -f`) as the C tools use it:
-//! fully buffered, with write errors remembered instead of returned, so the
-//! tool's control flow stays that of the C code. Standard error is written
-//! unbuffered, as C's `stderr` is.
+//! Standard output, or the file of `mdb_dump -f`, as the C tools use it.
 //!
-//! On Windows the C tools' streams are in the C runtime's *text mode*:
-//! every `\n` written becomes `\r\n`, and on input `\r\n` becomes `\n` and
-//! Ctrl-Z ends the input. [`TextWriter`] and [`TextReader`] do the same, so
-//! the Rust tools write and read what the C tools do there. (`mdb_copy`
-//! writes the copy to the standard output handle directly, untranslated,
-//! as C does.)
+//! It is fully buffered. Write errors are remembered instead of returned,
+//! so the control flow of the tool stays that of the C code. Standard
+//! error is written unbuffered, as C's `stderr` is.
+//!
+//! On Windows the streams of the C tools are in the *text mode* of the C
+//! runtime. Every `\n` written becomes `\r\n`. On input `\r\n` becomes
+//! `\n`, and Ctrl-Z ends the input. [`TextWriter`] and [`TextReader`] do
+//! the same, so the Rust tools write and read what the C tools do there.
+//! `mdb_copy` writes the copy to the standard output handle directly,
+//! untranslated, as C does.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Read, Write};
@@ -48,7 +49,7 @@ impl Output {
         }
     }
 
-    /// Writes `bytes`; after a failure, further writes are dropped.
+    /// Writes `bytes`. After a failure, further writes are dropped.
     pub fn write(&mut self, bytes: &[u8]) {
         if self.error.is_none() {
             if let Err(e) = self.inner.write_all(bytes) {
@@ -76,8 +77,8 @@ impl Output {
         self.reported = self.error.is_some();
     }
 
-    /// Flushes the buffer; returns the first error of the stream's life
-    /// that the tool has not reported yet.
+    /// Flushes the buffer. Returns the first error of the life of the
+    /// stream that the tool has not reported yet.
     pub fn finish(mut self) -> io::Result<()> {
         match self.error.take() {
             Some(_) if self.reported => Ok(()),
@@ -87,9 +88,9 @@ impl Output {
     }
 }
 
-/// Writes the concatenation of `parts` to standard error in one call
-/// (unbuffered, like C's `fprintf(stderr, ...)`). Errors are ignored, as in
-/// C.
+/// Writes the concatenation of `parts` to standard error in one call. The
+/// write is unbuffered, like C's `fprintf(stderr, ...)`. Errors are
+/// ignored, as in C.
 pub fn eprint_bytes(parts: &[&[u8]]) {
     let mut msg: Vec<u8> = parts.concat();
     if cfg!(windows) {
@@ -111,7 +112,7 @@ fn crlf(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// `w` as a C stream of this platform writes: in text mode on Windows
-/// ([`TextWriter`]), as it is elsewhere.
+/// ([`TextWriter`]), unchanged elsewhere.
 fn text_mode(w: Box<dyn Write>) -> Box<dyn Write> {
     if cfg!(windows) {
         Box::new(TextWriter(w))
@@ -120,9 +121,9 @@ fn text_mode(w: Box<dyn Write>) -> Box<dyn Write> {
     }
 }
 
-/// The input of `mdb_load` (standard input or the `-f` file), as C reads
-/// it on this platform: in text mode on Windows ([`TextReader`]), as it is
-/// elsewhere.
+/// The input of `mdb_load`, which is standard input or the `-f` file, as C
+/// reads it on this platform: in text mode on Windows ([`TextReader`]),
+/// unchanged elsewhere.
 pub fn text_input(r: Box<dyn Read>) -> Box<dyn BufRead> {
     if cfg!(windows) {
         Box::new(io::BufReader::with_capacity(
@@ -157,8 +158,9 @@ impl<W: Write> Write for TextWriter<W> {
     }
 }
 
-/// The C runtime's text mode for input (Windows): `\r\n` is read as `\n`
-/// (a `\r` before anything else stays), and Ctrl-Z (0x1A) ends the input.
+/// The text mode of the C runtime for input (Windows). `\r\n` is read as
+/// `\n`, a `\r` before anything else stays, and Ctrl-Z (0x1A) ends the
+/// input.
 pub struct TextReader<R: BufRead> {
     inner: R,
     /// Ctrl-Z was seen.

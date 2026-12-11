@@ -1,8 +1,10 @@
-//! `mdb_stat -r`/`-rr` with readers in the table: a C process holding a
+//! `mdb_stat -r`/`-rr` with readers in the table: a C process that holds a
 //! read transaction, a Rust read transaction in this test process, and the
-//! stale slot of a killed reader. The Rust tool prints exactly what the C
-//! tool prints; only the exit code of `-r` alone differs (C exits 1,
-//! KNOWN_C_BUGS.md row 2; not on Windows, see [`C_R_EXIT`]).
+//! stale slot of a killed reader.
+//!
+//! The Rust tool prints exactly what the C tool prints. Only the exit code
+//! of `-r` alone differs: C exits 1 (KNOWN_C_BUGS.md row 2), but not on
+//! Windows, see [`C_R_EXIT`].
 
 mod common;
 
@@ -13,8 +15,8 @@ use std::process::{Child, Command, Stdio};
 
 use common::*;
 
-/// A C process with the environment open (and, with `-r`, a read
-/// transaction); it exits when dropped.
+/// A C process with the environment open and, with `-r`, a read
+/// transaction. It exits when dropped.
 struct Holder {
     child: Child,
 }
@@ -39,10 +41,11 @@ impl Holder {
         Holder { child }
     }
 
-    /// Kills the process (SIGKILL): its reader slot stays in the table.
-    /// Dropping it closes the process handle too: Windows keeps a dead
-    /// process's object while a handle to it is open, and C's reader check
-    /// would count it as alive (`KNOWN_C_BUGS.md` row 42).
+    /// Kills the process (SIGKILL). Its reader slot stays in the table.
+    ///
+    /// Dropping it closes the process handle too. Windows keeps the object
+    /// of a dead process while a handle to it is open, and the reader
+    /// check of C would count it as alive (`KNOWN_C_BUGS.md` row 42).
     fn kill(mut self) {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
@@ -56,18 +59,20 @@ impl Drop for Holder {
     }
 }
 
-/// The exit code of C's `mdb_stat -r` without `-a`/`-s`/`-f`: that of the
-/// last `fputs` of the reader list (KNOWN_C_BUGS.md row 2), which returns a
-/// positive count with glibc and macOS, 0 with the Windows C runtime,
-/// OpenBSD's libc and Android's bionic.
+/// The exit code of C's `mdb_stat -r` without `-a`/`-s`/`-f`. It is that
+/// of the last `fputs` of the reader list (KNOWN_C_BUGS.md row 2).
+///
+/// `fputs` returns a positive count with glibc and macOS. It returns 0
+/// with the Windows C runtime, the libc of OpenBSD and the bionic of
+/// Android.
 const C_R_EXIT: i32 = if cfg!(any(windows, target_os = "openbsd", target_os = "android")) {
     0
 } else {
     1
 };
 
-/// Runs `opts` with both tools; stdout and stderr must be identical;
-/// returns the exit codes (C, Rust) and Rust's output as text.
+/// Runs `opts` with both tools. Stdout and stderr must be identical.
+/// Returns the exit codes (C, Rust) and the output of Rust as text.
 fn compare(env: &Path, opts: &str) -> (i32, i32, String) {
     let mut argv = words(opts);
     argv.push(p(env));
@@ -118,9 +123,10 @@ fn live_readers() {
 /// clears it. Both tools start from the same lock file state.
 #[test]
 fn stale_reader() {
-    /// Puts the lock file back as `snapshot`. On Windows, where the file is
-    /// mapped and its byte 0 locked by the keeper, in place and from the
-    /// header's second word on (the magic does not change).
+    /// Puts the lock file back as `snapshot`. On Windows the file is
+    /// mapped, and its byte 0 is locked by the keeper. There it is
+    /// restored in place and from the second word of the header on,
+    /// because the magic does not change.
     fn restore(lock: &std::path::Path, snapshot: &[u8]) {
         #[cfg(windows)]
         {
@@ -133,10 +139,10 @@ fn stale_reader() {
         }
         #[cfg(not(windows))]
         {
-            // In place, while the holder has it mapped. On OpenBSD maps and
-            // files go out of step: the maps' dirty pages are written out
-            // first (a later write-back would undo the restore) and the
-            // restored bytes invalidated after.
+            // In place, while the holder has it mapped. On OpenBSD maps
+            // and files go out of step. So the dirty pages of the maps are
+            // written out first, because a later write-back would undo the
+            // restore. The restored bytes are invalidated after.
             use std::os::unix::fs::FileExt;
             let f = fs::OpenOptions::new()
                 .read(true)
@@ -151,7 +157,7 @@ fn stale_reader() {
     let dir = tempdir();
     let env = env_copy("main", dir.path());
     // Keeps the environment open, so the tools are not the exclusive
-    // opener (which would reset the reader table).
+    // opener, which would reset the reader table.
     let _keeper = Holder::start(&env, false);
     Holder::start(&env, true).kill();
     let lock = env.join("lock.mdb");

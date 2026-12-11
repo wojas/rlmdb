@@ -1,16 +1,20 @@
 //! ID lists: sorted page-number lists (`MDB_IDL`) and dirty lists (`MDB_ID2L`).
 //!
-//! Ports of `midl.c`. LMDB keeps free page numbers in **descending** order
-//! (`MDB_IDL`), both in memory (`me_pghead`, `mt_free_pgs`) and on disk, as
-//! the data of free-DB records: `[count: u64, pgno_1, …, pgno_count]`, each
-//! a native-endian 64-bit word (`mdb_freelist_save`). Dirty lists
+//! Ports of `midl.c`.
+//!
+//! LMDB keeps free page numbers in **descending** order (`MDB_IDL`), in
+//! memory (`me_pghead`, `mt_free_pgs`) and on disk. On disk they are the
+//! data of free-DB records: `[count: u64, pgno_1, …, pgno_count]`, each a
+//! native-endian 64-bit word (`mdb_freelist_save`). Dirty lists
 //! (`MDB_ID2L`) are sorted **ascending** by page number.
 //!
-//! C stores the count in element 0 and uses 1-based indices. Here an [`Idl`]
-//! is a `Vec<u64>` of the IDs only; [`Idl::search`] returns a 0-based index
-//! with the same meaning as `mdb_midl_search` (whose result is that index + 1).
-//! The behaviours that affect files are kept exactly: descending order,
-//! `append_range` element order, `xmerge` and the encoding.
+//! C stores the count in element 0 and uses 1-based indices. Here an
+//! [`Idl`] is a `Vec<u64>` of the IDs only. [`Idl::search`] returns a
+//! 0-based index with the same meaning as the result of
+//! `mdb_midl_search`, which is that index + 1.
+//!
+//! The behaviours that affect files are kept exactly: the descending
+//! order, the element order of `append_range`, `xmerge` and the encoding.
 
 use crate::format::get_u64;
 
@@ -63,15 +67,16 @@ impl Idl {
         self.ids.clear();
     }
 
-    /// Lowers the capacity to `max` IDs if it is larger (`Vec::shrink_to`):
-    /// what a list kept between write transactions holds on to.
+    /// Lowers the capacity to `max` IDs if it is larger
+    /// (`Vec::shrink_to`). This limits the memory that a list kept between
+    /// write transactions holds on to.
     pub fn shrink_to(&mut self, max: usize) {
         self.ids.shrink_to(max);
     }
 
     /// `mdb_midl_search`: the 0-based position of the first ID that is
-    /// `<= id` (i.e. where `id` is or would be inserted to keep the
-    /// descending order). Equal to `len()` if every ID is greater.
+    /// `<= id`. That is where `id` is, or where it would be inserted to
+    /// keep the descending order. Equal to `len()` if every ID is greater.
     pub fn search(&self, id: u64) -> usize {
         // Binary search in a descending list.
         self.ids.partition_point(|&x| x > id)
@@ -104,10 +109,12 @@ impl Idl {
         self.xmerge_ids(merge.ids.len(), merge.ids.iter().rev().copied());
     }
 
-    /// [`Idl::xmerge`] of the IDs of an encoded free-DB record (as
-    /// [`Idl::to_bytes`] encodes them), without decoding it into a list
-    /// first. Returns `None`, merging nothing, if `buf` is shorter than its
-    /// count claims (as [`Idl::from_bytes`] does).
+    /// [`Idl::xmerge`] of the IDs of an encoded free-DB record, without
+    /// decoding the record into a list first. The record is encoded as
+    /// [`Idl::to_bytes`] encodes it.
+    ///
+    /// Returns `None` and merges nothing if `buf` is shorter than its
+    /// count claims, as [`Idl::from_bytes`] does.
     pub fn xmerge_encoded(&mut self, buf: &[u8]) -> Option<()> {
         let ids = Idl::encoded_ids(buf)?;
         self.xmerge_ids(ids.len(), ids.rev());
@@ -127,10 +134,10 @@ impl Idl {
         )
     }
 
-    /// The merge of `mdb_midl_xmerge`, in place and from the back as in C:
-    /// `merge` yields the `n` IDs to merge in ascending order (the list's
-    /// end first). The list grows by `n` without a new allocation if it
-    /// has the room.
+    /// The merge of `mdb_midl_xmerge`, in place and from the back as in C.
+    /// `merge` yields the `n` IDs to merge in ascending order, that is,
+    /// from the end of their list. This list grows by `n` without a new
+    /// allocation if it has the room.
     fn xmerge_ids(&mut self, n: usize, mut merge: impl Iterator<Item = u64>) {
         let mut j = self.ids.len();
         self.ids.resize(j + n, 0);
@@ -150,10 +157,11 @@ impl Idl {
         }
     }
 
-    /// The run search of `mdb_page_alloc`: the 1-based C index `i` of the
-    /// lowest page of `num` contiguous page numbers (`ids[i-num+1..=i]` in C
-    /// terms is `pgno+num-1, ..., pgno`), preferring the tail (lowest
-    /// numbers). `None` if there is no such run.
+    /// The run search of `mdb_page_alloc`. It looks for `num` contiguous
+    /// page numbers and returns the 1-based C index `i` of the lowest page
+    /// of the run. In C terms, `ids[i-num+1..=i]` is then
+    /// `pgno+num-1, ..., pgno`. The search prefers the tail of the list,
+    /// which has the lowest numbers. `None` if there is no such run.
     pub fn find_run(&self, num: usize) -> Option<usize> {
         let n2 = num.checked_sub(1)?;
         let mut i = self.ids.len();
@@ -188,8 +196,8 @@ impl Idl {
             .splice(at..at, (0..n as u64).rev().map(|i| pgno + i));
     }
 
-    /// `mdb_midl_sort`: sort descending. (Sorting integers has a unique
-    /// result, so the algorithm need not be C's quicksort.)
+    /// `mdb_midl_sort`: sort descending. Sorting integers has a unique
+    /// result, so the algorithm need not be C's quicksort.
     pub fn sort(&mut self) {
         self.ids.sort_unstable_by(|a, b| b.cmp(a));
     }
@@ -214,17 +222,17 @@ impl Idl {
         }
     }
 
-    /// Writes the IDs encoded as [`Idl::to_bytes`] encodes them into
-    /// `out`, which must be exactly that long (C copies the list into the
-    /// space it reserved for it). `false`, with nothing written, if it is
-    /// not.
+    /// Writes the IDs into `out`, encoded as [`Idl::to_bytes`] encodes
+    /// them. `out` must be exactly as long as the encoding. C copies the
+    /// list into the space it reserved for it in the same way. Returns
+    /// `false`, with nothing written, if the length is wrong.
     pub fn encode_into(&self, out: &mut [u8]) -> bool {
         Idl::encode_slice_into(&self.ids, out)
     }
 
-    /// Writes `ids` encoded as [`Idl::encode_append`] encodes them into
-    /// `out`, which must be exactly that long. `false`, with nothing
-    /// written, if it is not.
+    /// Writes `ids` into `out`, encoded as [`Idl::encode_append`] encodes
+    /// them. `out` must be exactly as long as the encoding. Returns
+    /// `false`, with nothing written, if it is not.
     pub fn encode_slice_into(ids: &[u64], out: &mut [u8]) -> bool {
         if out.len() != (ids.len() + 1) * 8 {
             return false;
@@ -252,16 +260,16 @@ impl Idl {
         Some(Idl { ids })
     }
 
-    /// The count stored at the start of an encoded free-DB record
-    /// (`*(size_t *)data`, what `mdb_stat -f` sums up).
+    /// The count stored at the start of an encoded free-DB record. In C
+    /// this is `*(size_t *)data`, which `mdb_stat -f` sums up.
     pub fn encoded_len(buf: &[u8]) -> Option<u64> {
         get_u64(buf, 0)
     }
 }
 
 /// A list of `(pgno, value)` pairs sorted ascending by page number
-/// (`MDB_ID2L`), used for dirty pages. `V` is what a page number maps to
-/// (for dirty pages, the slot holding the page's buffer).
+/// (`MDB_ID2L`), used for dirty pages. `V` is what a page number maps to.
+/// For dirty pages that is the slot that holds the buffer of the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Id2List<V> {
     items: Vec<(u64, V)>,
@@ -315,8 +323,8 @@ impl<V> Id2List<V> {
         self.get_at_mut(i, id)
     }
 
-    /// The value at position `i`, if the ID stored there is `id` (for
-    /// callers that remember where they found an ID last time).
+    /// The value at position `i`, if the ID stored there is `id`. This is
+    /// for callers that remember where they found an ID last time.
     #[inline]
     pub fn get_at(&self, i: usize, id: u64) -> Option<&V> {
         match self.items.get(i) {
@@ -334,8 +342,9 @@ impl<V> Id2List<V> {
         }
     }
 
-    /// `mdb_mid2l_insert`: insert keeping the order. Fails with the value
-    /// handed back if `id` is already present (C returns -1).
+    /// `mdb_mid2l_insert`: insert keeping the order. If `id` is already
+    /// present, the insert fails and hands the value back. C returns -1
+    /// then.
     pub fn insert(&mut self, id: u64, value: V) -> Result<(), V> {
         let i = self.search(id);
         if matches!(self.items.get(i), Some((k, _)) if *k == id) {
@@ -370,15 +379,17 @@ impl<V> Id2List<V> {
         self.items.shrink_to(max);
     }
 
-    /// Keeps only the entries for which `keep` returns `true`, in one pass
-    /// (C compacts the list in place the same way in `mdb_page_flush`).
+    /// Keeps only the entries for which `keep` returns `true`, in one
+    /// pass. C compacts the list in place the same way in
+    /// `mdb_page_flush`.
     pub fn retain(&mut self, mut keep: impl FnMut(u64, &mut V) -> bool) {
         self.items.retain_mut(|(k, v)| keep(*k, v));
     }
 
-    /// Merges `other` into this list in one pass; where both have an entry
-    /// for a page number, `other`'s replaces this one's (the dirty-list
-    /// merge of a nested commit, `mdb_txn_commit`).
+    /// Merges `other` into this list in one pass. Where both lists have an
+    /// entry for a page number, the entry of `other` replaces the one of
+    /// this list. This is the dirty-list merge of a nested commit
+    /// (`mdb_txn_commit`).
     pub fn merge(&mut self, other: Id2List<V>) {
         if other.items.is_empty() {
             return;
@@ -457,9 +468,10 @@ mod tests {
     }
 
     /// The in-place merge from the back gives what a forward merge into a
-    /// new list gives, for lists of every length up to 6 (with equal IDs
-    /// too, as a corrupt free DB could hold), from a list or straight from
-    /// an encoded record; a record shorter than its count merges nothing.
+    /// new list gives. This is checked for lists of every length up to 6,
+    /// also with equal IDs, which a corrupt free DB could hold. The merge
+    /// is taken from a list and straight from an encoded record. A record
+    /// that is shorter than its count merges nothing.
     #[test]
     fn xmerge_in_place_matches_a_forward_merge() {
         let mut rng = 0x2545_f491_4f6c_dd1du64;

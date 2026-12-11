@@ -1,7 +1,10 @@
-//! `mdb_load`: the Rust tool against the C tool on crafted inputs (same
-//! messages and exit codes, and the C `mdb_dump`/`mdb_stat` of the loaded
-//! environments identical), the documented fixes, and dump/load round trips
-//! across the two implementations.
+//! `mdb_load`:
+//!
+//! * the Rust tool against the C tool on crafted inputs: the same messages
+//!   and exit codes, and identical C `mdb_dump` and `mdb_stat` of the
+//!   loaded environments,
+//! * the documented fixes,
+//! * dump/load round trips across the two implementations.
 
 mod common;
 
@@ -116,8 +119,8 @@ fn crafted_dumps() {
         vec![DbSpec::new(None, &[])],
     ] {
         for print in [false, true] {
-            // The leading empty block keeps C from dropping the first
-            // database's flags (KNOWN_C_BUGS.md row 1).
+            // The leading empty block keeps C from dropping the flags of
+            // the first database (KNOWN_C_BUGS.md row 1).
             let input = dump_text_for_c(&spec, print, MAPSIZE);
             assert_load_same(Start::New, &[], &input);
         }
@@ -126,8 +129,8 @@ fn crafted_dumps() {
 
 #[test]
 fn crafted_dumps_into_existing() {
-    // Loading over existing data: values are replaced (or kept with -N),
-    // duplicates added.
+    // Loading over existing data: values are replaced, or kept with -N,
+    // and duplicates are added.
     let mut spec = spec_named();
     for db in &mut spec {
         for (i, rec) in db.records.iter_mut().enumerate() {
@@ -193,9 +196,9 @@ fn plain_text() {
     assert_load_same(Start::New, &["-T"], b"");
 }
 
-/// `-N` commits after every 100 records it stores; records it skips (the
-/// key exists) do not count, as in C. When the input then breaks off, the
-/// same records are committed and the same rolled back.
+/// `-N` commits after every 100 records it stores. Records that it skips
+/// because the key exists do not count, as in C. When the input then
+/// breaks off, the same records are committed and the same rolled back.
 #[test]
 fn no_overwrite_batches_count_stored_records() {
     // Two stored records and 98 skipped ones: no commit before the error.
@@ -221,9 +224,9 @@ fn no_overwrite_batches_count_stored_records() {
 #[test]
 fn append_mode() {
     // Sorted input, as mdb_dump writes it. C 0.9.37 leaves the "always
-    // greater" comparator on the main DB after loading it with -a, so a
-    // named database after a main-DB block breaks (it crashes): only
-    // main-DB blocks, or only named ones.
+    // greater" comparator on the main DB after loading it with -a. A named
+    // database after a main-DB block then breaks: C crashes. So the input
+    // has only main-DB blocks, or only named ones.
     for spec in [spec_main(), spec_dupmain()] {
         assert_load_same(Start::New, &["-a"], &dump_text_for_c(&spec, false, MAPSIZE));
     }
@@ -260,14 +263,18 @@ fn append_mode() {
 
 /// Header values that `mdb_dump` never writes are refused with C's
 /// "invalid <keyword>" message (`KNOWN_C_BUGS.md` rows 53, 55 and 60;
-/// `rlmdb-tools/README.md`): numbers that are not a plain decimal of the
-/// field's width (C's `sscanf` takes a sign, blanks and trailing junk;
-/// `maxreaders=-1` makes it create a 256 GiB lock file, `mapsize=-1` an
-/// environment nothing opens again), reader counts beyond
-/// `MAX_READERS_LIMIT`, which the library refuses, and flag lines whose
-/// value is not `1` (C sets the flag for any value, `dupsort=0`
-/// included). C is not run here; `malformed_input` compares the accepted
-/// forms with it (`maxreaders=7`, `maxreaders=0`: the default, as in C).
+/// `rlmdb-tools/README.md`):
+///
+/// * Numbers that are not a plain decimal of the width of the field. C's
+///   `sscanf` takes a sign, blanks and trailing junk. `maxreaders=-1`
+///   makes it create a 256 GiB lock file, and `mapsize=-1` an environment
+///   that nothing opens again.
+/// * Reader counts beyond `MAX_READERS_LIMIT`, which the library refuses.
+/// * Flag lines whose value is not `1`. C sets the flag for any value,
+///   `dupsort=0` included.
+///
+/// C is not run here. `malformed_input` compares the accepted forms with
+/// it: `maxreaders=7`, and `maxreaders=0`, which is the default, as in C.
 #[test]
 fn header_values_mdb_dump_never_writes_are_refused() {
     let numbers = [
@@ -504,7 +511,7 @@ fn documented_differences() {
     let r = load("VERSION=3\nfoo\nHEADER=END\n");
     assert_eq!(r.code, 1);
     assert_eq!(r.stderr_text(), "mdb_load: line 2: unexpected format\n");
-    // format= applies per database: the second (bytevalue) database is
+    // format= applies per database. The second (bytevalue) database is
     // not read in print mode.
     let r = load("VERSION=3\nformat=print\nHEADER=END\n a\n b\nDATA=END\nVERSION=3\nformat=bytevalue\ndatabase=x\nHEADER=END\n 41\n 42\nDATA=END\n");
     assert_eq!((r.code, r.stderr_str().as_str()), (0, ""));
@@ -526,9 +533,9 @@ fn documented_differences() {
 // Round trips
 // ---------------------------------------------------------------------------
 
-/// The environments to round-trip and whether they have named databases
-/// (then only `-a` dumps can be reloaded: the main DB's records include the
-/// database records).
+/// The environments to round-trip, and whether they have named databases.
+/// With named databases only `-a` dumps can be reloaded, because the
+/// records of the main DB include the database records.
 const ROUND_TRIP: &[(&str, bool)] = &[
     ("main", false),
     ("named", true),
@@ -572,8 +579,8 @@ fn round_trips() {
                 a.push(p(&src));
                 strip_mapaddr(&c_ok("mdb_dump", &a, dir.path()))
             };
-            // Rust dump -> C load (with the empty first block for
-            // KNOWN_C_BUGS.md row 1).
+            // Rust dump -> C load, with the empty first block for
+            // KNOWN_C_BUGS.md row 1.
             let rust_dump = dump_with(Impl::Rust, &src, &opts);
             assert_eq!(strip_mapaddr(&rust_dump), expected_p, "{name} {opts:?}");
             let mut c_input = empty_block_like(&rust_dump, None);

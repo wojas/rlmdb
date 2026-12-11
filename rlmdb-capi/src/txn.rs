@@ -1,9 +1,9 @@
 //! `lmdb.h` section "Transactions": `mdb_txn_*`.
 //!
-//! Read transactions are not bound to a thread: the C rule "one read
-//! transaction per thread" (without `MDB_NOTLS`) is not enforced, which is
-//! a superset of the C behaviour. Every transaction owns its reader slot
-//! from begin to abort, as with `MDB_NOTLS` in C.
+//! Read transactions are not bound to a thread. C's rule "one read
+//! transaction per thread", which applies without `MDB_NOTLS`, is not
+//! enforced. This allows everything that C allows. Every transaction owns
+//! its reader slot from begin to abort, as with `MDB_NOTLS` in C.
 //!
 //! Write transactions follow C's thread rule: a write transaction must be
 //! committed or aborted on the thread that began it. The reason is the
@@ -65,30 +65,52 @@ pub const WRITE_TXN_OPEN_ON_THIS_THREAD: c_int = libc::EDEADLK;
 /// of any process waits for ever.
 pub const WRITE_TXN_OF_OTHER_THREAD: c_int = libc::EPERM;
 
-/// `MDB_TXN_BEGIN_FLAGS` in 0.9.37: the only flag `mdb_txn_begin` uses.
+/// C's `MDB_TXN_BEGIN_FLAGS` in 0.9.37. It holds the only flag that
+/// `mdb_txn_begin` uses.
 const TXN_BEGIN_FLAGS: c_uint = MDB_RDONLY;
 
 /// `mdb_txn_begin`: create a transaction for use with the environment.
 ///
-/// `MDB_RDONLY` begins a read transaction; without it, the write
-/// transaction (waiting for the writer lock; `EACCES` in a read-only
-/// environment). Other flags are ignored, as in C. A write transaction must
-/// end on the thread that began it (see the module documentation).
+/// # Flags
+///
+/// With `MDB_RDONLY` the call begins a read transaction. Without it, the
+/// call begins the write transaction, and waits for the writer lock
+/// first. In a read-only environment that returns `EACCES`. Other flags
+/// are ignored, as in C.
+///
+/// # Threads
+///
+/// A write transaction must end on the thread that began it, see the
+/// module documentation.
+///
 /// On a thread that already has a write transaction of this handle open,
 /// a second one returns [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`). C
 /// waits for ever there.
 ///
-/// With a `parent`, a nested write transaction: it sees the parent's
-/// changes, its own become the parent's when it commits and are discarded
-/// when it aborts. While it is active the parent cannot be used
-/// (`MDB_BAD_TXN`), so a parent has at most one child. `EINVAL` for a
-/// read-only parent; `MDB_BAD_TXN` with `MDB_RDONLY` or a blocked parent,
-/// as in C. `EINVAL` for a parent that belongs to another environment; C
-/// begins a child that mixes the two environments. Cursors of the parent
-/// (and further ancestors) work through the child while it is active, as
-/// in C: `mdb_cursor_txn` returns the child,
-/// they keep the position the child leaves them at when it commits and get
-/// their old one back when it aborts, and `mdb_cursor_close` ignores them.
+/// # Nested transactions
+///
+/// With a `parent`, the call begins a nested write transaction. It sees
+/// the changes of the parent. Its own changes become the parent's when it
+/// commits, and are discarded when it aborts.
+///
+/// While the nested transaction is active, the parent cannot be used and
+/// returns `MDB_BAD_TXN`. A parent therefore has at most one child.
+///
+/// The errors:
+///
+/// * `EINVAL` for a read-only parent, as in C.
+/// * `MDB_BAD_TXN` with `MDB_RDONLY` or a blocked parent, as in C.
+/// * `EINVAL` for a parent that belongs to another environment. C begins
+///   a child that mixes the two environments.
+///
+/// Cursors of the parent and of further ancestors work through the child
+/// while it is active, as in C:
+///
+/// * `mdb_cursor_txn` returns the child.
+/// * When the child commits, they keep the position the child leaves
+///   them at.
+/// * When the child aborts, they get their old position back.
+/// * `mdb_cursor_close` ignores them.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_begin(
     env: *mut MDB_env,
@@ -154,15 +176,18 @@ pub unsafe extern "C" fn mdb_txn_begin(
     }
 }
 
-/// `mdb_txn_env`: the transaction's environment (NULL for NULL).
+/// `mdb_txn_env`: returns the transaction's environment. Returns NULL for
+/// a NULL transaction.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_env(txn: *mut MDB_txn) -> *mut MDB_env {
     // SAFETY: txn is NULL or a live handle (lmdb.h).
     unsafe { MDB_txn::from_ptr(txn) }.map_or(ptr::null_mut(), MDB_txn::env_ptr)
 }
 
-/// `mdb_txn_id`: the transaction's ID (for a read transaction, the
-/// snapshot it reads; kept after `mdb_txn_reset`). 0 for NULL.
+/// `mdb_txn_id`: returns the transaction's ID. Returns 0 for NULL.
+///
+/// For a read transaction, the ID is that of the snapshot it reads. It is
+/// kept after `mdb_txn_reset`.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_id(txn: *mut MDB_txn) -> usize {
     // SAFETY: txn is NULL or a live handle (lmdb.h).
@@ -170,14 +195,17 @@ pub unsafe extern "C" fn mdb_txn_id(txn: *mut MDB_txn) -> usize {
 }
 
 /// `mdb_txn_commit`: commit all the operations of a transaction and free
-/// the handle (also on failure, as in C: a failed commit aborts).
+/// the handle. The handle is freed also when the commit fails, as in C. A
+/// failed commit aborts the transaction.
 ///
-/// For a write transaction, its cursors are closed (freed) and databases
-/// it created become visible to other transactions. A transaction that
-/// hit an error that left it unusable (`MDB_MAP_FULL`, `MDB_TXN_FULL`,
-/// `MDB_PAGE_FULL`, I/O errors, ...) returns `MDB_BAD_TXN`. For a read-only
-/// transaction (active or reset) this ends it; database handles opened in
-/// it stay valid.
+/// **A write transaction.** Its cursors are closed and freed. Databases
+/// that it created become visible to other transactions. If the
+/// transaction hit an error that left it unusable, the commit returns
+/// `MDB_BAD_TXN`. Such errors are `MDB_MAP_FULL`, `MDB_TXN_FULL`,
+/// `MDB_PAGE_FULL`, I/O errors and others.
+///
+/// **A read-only transaction.** The commit ends it, whether it is active
+/// or reset. Database handles opened in it stay valid.
 ///
 /// A top-level write transaction on the wrong thread returns
 /// [`WRITE_TXN_OF_OTHER_THREAD`] (`EPERM`). The wrong thread is any thread
@@ -192,14 +220,16 @@ pub unsafe extern "C" fn mdb_txn_commit(txn: *mut MDB_txn) -> c_int {
     if txn.is_null() {
         return EINVAL;
     }
-    // SAFETY: txn is a live handle; lmdb.h forbids using it afterwards.
+    // SAFETY: txn is a live handle. lmdb.h forbids using it afterwards.
     unsafe { MDB_txn::commit_and_free(txn) }
 }
 
 /// `mdb_txn_abort`: abandon all the operations of the transaction and free
-/// the handle. NULL is ignored. Cursors of a write transaction are closed
-/// (freed) with it; cursors of a read-only transaction stay allocated until
-/// `mdb_cursor_close` (or can be renewed), as in C.
+/// the handle. NULL is ignored.
+///
+/// Cursors of a write transaction are closed and freed with it. Cursors
+/// of a read-only transaction stay allocated until `mdb_cursor_close`,
+/// and can be renewed, as in C.
 ///
 /// On the wrong thread, the process aborts with a message. This applies
 /// to a top-level write transaction on systems where the writer lock
@@ -207,14 +237,15 @@ pub unsafe extern "C" fn mdb_txn_commit(txn: *mut MDB_txn) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_abort(txn: *mut MDB_txn) {
     if !txn.is_null() {
-        // SAFETY: txn is a live handle; lmdb.h forbids using it afterwards.
+        // SAFETY: txn is a live handle. lmdb.h forbids using it
+        // afterwards.
         unsafe { MDB_txn::end_and_free(txn) };
     }
 }
 
-/// `mdb_txn_reset`: reset a read-only transaction: release its snapshot
-/// but keep the reader slot for `mdb_txn_renew`. Ignored for NULL and
-/// for write transactions.
+/// `mdb_txn_reset`: reset a read-only transaction. The call releases the
+/// snapshot but keeps the reader slot for `mdb_txn_renew`. It does
+/// nothing for NULL and for write transactions.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_reset(txn: *mut MDB_txn) {
     // SAFETY: txn is NULL or a live handle (lmdb.h).
@@ -223,10 +254,16 @@ pub unsafe extern "C" fn mdb_txn_reset(txn: *mut MDB_txn) {
     }
 }
 
-/// `mdb_txn_renew`: renew a read-only transaction that was reset, on the
-/// latest snapshot. `EINVAL` unless the transaction is a reset (or
-/// failed-renew) read transaction (so also for write transactions). `MDB_MAP_RESIZED` if another process
-/// grew the database beyond this environment's map.
+/// `mdb_txn_renew`: renew a read-only transaction that was reset. The
+/// transaction then reads the latest snapshot.
+///
+/// The errors:
+///
+/// * `EINVAL` unless the transaction is a read transaction that was
+///   reset, or one whose last renew failed. Write transactions therefore
+///   get `EINVAL` too.
+/// * `MDB_MAP_RESIZED` if another process grew the database beyond the
+///   map of this environment.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_txn_renew(txn: *mut MDB_txn) -> c_int {
     // SAFETY: txn is NULL or a live handle (lmdb.h).

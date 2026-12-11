@@ -1,19 +1,23 @@
-//! `lmdb-bench`: the Rust LMDB rewrite against the C library, same
-//! workloads, same data, side by side. See `README.md` for the workloads
-//! and how to run it.
+//! `lmdb-bench`: the Rust LMDB rewrite against the C library, with the
+//! same workloads and the same data, side by side. See `README.md` for the
+//! workloads and how to run it.
 //!
 //! The driver runs every workload group once per implementation, each in a
-//! fresh process: `cbench` (the C program built by `build.rs`) and this
-//! binary in worker mode (`--worker <group> <dir> <n> <reps>
-//! <sync_commits>`, the same arguments as `cbench`). Workers print
-//! `RESULT <name> <ns>/<ops> ...` lines, one pair per timed repetition; the
-//! driver collects them and prints a markdown table with the median and the
-//! minimum time per operation of each side and the ratio of the medians.
+//! fresh process:
+//!
+//! * `cbench`, the C program built by `build.rs`,
+//! * this binary in worker mode (`--worker <group> <dir> <n> <reps>
+//!   <sync_commits>`, the same arguments as `cbench`).
+//!
+//! Workers print `RESULT <name> <ns>/<ops> ...` lines, with one pair per
+//! timed repetition. The driver collects them and prints a markdown table.
+//! The table has the median and the minimum time per operation of each
+//! side, and the ratio of the medians.
 //!
 //! With `--baseline <lmdb-bench>` the other side is not C but the Rust side
-//! of another build of this program (say, of the commit before a change):
-//! an A/B comparison of two versions of `rlmdb`, best run with several
-//! `--rounds` so the two alternate.
+//! of another build of this program, say of the commit before a change.
+//! That is an A/B comparison of two versions of `rlmdb`. It is best run
+//! with several `--rounds`, so that the two alternate.
 
 mod data;
 mod workloads;
@@ -405,8 +409,8 @@ fn print_table(o: &Options, order: &[String], rows: &BTreeMap<String, Row>) {
     }
 }
 
-/// Prints the machine, OS, compiler versions and page size (to stdout, as
-/// part of the report).
+/// Prints the machine, OS, compiler versions and page size to stdout, as
+/// part of the report.
 fn print_machine_info(o: &Options) {
     let sh = |cmd: &str| -> String {
         Command::new("sh")

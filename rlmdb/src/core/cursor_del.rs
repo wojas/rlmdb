@@ -1,15 +1,25 @@
-//! Deleting items and keeping the tree balanced: `mdb_cursor_del` (mdb.c
-//! line 7257), `mdb_cursor_del0` (line 8631), `mdb_rebalance` (line 8447),
-//! `mdb_page_merge` (line 8281), `mdb_node_move` (line 8052),
-//! `mdb_del0` (line 8759) and `mdb_drop0` (line 10126).
+//! Deleting items and keeping the tree balanced. The module holds these
+//! parts of `mdb.c`:
 //!
-//! These are needed by the write path itself: `mdb_freelist_save` deletes
-//! the free DB records it consumed. After a delete, a page that is less
-//! than a quarter full (`FILL_THRESHOLD`, or with too few keys) borrows a
-//! node from a neighbour that can spare one, or is merged into it; a
-//! branch root left with a single child is replaced by that child. As
-//! everywhere in the write path, all tracked cursors are adjusted exactly
-//! as C adjusts them.
+//! * `mdb_cursor_del` (line 7257),
+//! * `mdb_cursor_del0` (line 8631),
+//! * `mdb_rebalance` (line 8447),
+//! * `mdb_page_merge` (line 8281),
+//! * `mdb_node_move` (line 8052),
+//! * `mdb_del0` (line 8759),
+//! * `mdb_drop0` (line 10126).
+//!
+//! The write path itself needs these: `mdb_freelist_save` deletes the
+//! free DB records that it consumed.
+//!
+//! After a delete, a page may be less than a quarter full
+//! (`FILL_THRESHOLD`), or have too few keys. Such a page borrows a node
+//! from a neighbour that can spare one, or is merged into the neighbour.
+//! A branch root that is left with a single child is replaced by that
+//! child.
+//!
+//! As everywhere in the write path, all tracked cursors are adjusted
+//! exactly as C adjusts them.
 
 use crate::consts::*;
 use crate::core::cursor::{
@@ -26,8 +36,8 @@ use crate::format::node::{F_DUPDATA, F_SUBDATA};
 use crate::format::page::{P_LEAF2, P_SUBP};
 use crate::format::{Db, PageRef};
 
-/// `FILL_THRESHOLD`: pages emptier than 25% (in tenths of a percent) are
-/// candidates for merging.
+/// `FILL_THRESHOLD`: pages emptier than 25% are candidates for merging.
+/// The value is in tenths of a percent.
 const FILL_THRESHOLD: usize = 250;
 
 /// `PAGEFILL`: how full a page is, in tenths of a percent of the space
@@ -37,8 +47,8 @@ fn page_fill(ps: usize, p: &PageRef<'_>) -> usize {
     1000 * space.saturating_sub(p.size_left()) / space
 }
 
-/// The key of the first item of a page (`LEAF2KEY(p, 0, ksize)` or
-/// `NODEKEY(NODEPTR(p, 0))`), copied.
+/// Returns a copy of the key of the first item of a page. In C that is
+/// `LEAF2KEY(p, 0, ksize)` or `NODEKEY(NODEPTR(p, 0))`.
 fn first_key(p: &PageRef<'_>, ksize: usize) -> Result<Vec<u8>> {
     let k = if p.is_leaf2() {
         p.leaf2_key(0, ksize)
@@ -49,8 +59,8 @@ fn first_key(p: &PageRef<'_>, ksize: usize) -> Result<Vec<u8>> {
 }
 
 impl<'env> RwTxn<'env> {
-    /// `_mdb_cursor_del`: delete the item at `mc`; with `MDB_NODUPDATA` all
-    /// duplicates of its key.
+    /// `_mdb_cursor_del`: delete the item at `mc`. With `MDB_NODUPDATA`,
+    /// delete all duplicates of its key.
     pub(crate) fn del_at(&mut self, mc: CRef, flags: u32) -> Result<()> {
         let mut txn = FailOnPanic(self);
         let rc = txn.del_at0(mc, flags);
@@ -88,11 +98,14 @@ impl<'env> RwTxn<'env> {
         self.cursor_del0(mc)
     }
 
-    /// The part of `mdb_cursor_del` before `del_key:` for a node page:
-    /// delete duplicates and overflow pages. Returns `true` if the node
-    /// itself stays (a duplicate was removed and others remain). Errors
-    /// mark the transaction failed where C jumps to `fail:`; a failed
-    /// delete in the sub-tree is returned as is, as C does.
+    /// The part of `mdb_cursor_del` before `del_key:` for a node page. It
+    /// deletes duplicates and overflow pages.
+    ///
+    /// Returns `true` if the node itself stays, because a duplicate was
+    /// removed and others remain.
+    ///
+    /// Errors mark the transaction as failed where C jumps to `fail:`. A
+    /// failed delete in the sub-tree is returned as it is, as C does.
     fn del_node_payload(&mut self, mc: CRef, flags: u32) -> Result<bool> {
         let fail = |txn: &mut Self, e: Error| -> Result<bool> {
             txn.w.flags |= TXN_ERROR;
@@ -113,15 +126,16 @@ impl<'env> RwTxn<'env> {
             let mx = CRef::sub(mc.slot);
             if mc.sub || !self.w.cursors.slot(mc.slot).is_some_and(|s| s.x.is_some()) {
                 // F_DUPDATA in a database without MDB_DUPSORT, or among
-                // duplicates (C would follow a NULL sub-cursor).
+                // duplicates. C would follow a NULL sub-cursor.
                 return fail(self, MdbError::Corrupted.into());
             }
             if flags & MDB_NODUPDATA != 0 {
-                // C uses the sub-cursor's record as it is, which is stale if
-                // the sub-cursor was never set up for this key (after a
-                // failed MDB_SET/MDB_GET_BOTH): it would subtract another
-                // key's count, or drop another key's sub-DB. Read the
-                // record of this node instead (KNOWN_C_BUGS.md row 14).
+                // C uses the record of the sub-cursor as it is. That
+                // record is stale if the sub-cursor was never set up for
+                // this key, as after a failed MDB_SET or MDB_GET_BOTH. C
+                // would then subtract the count of another key, or drop
+                // the sub-DB of another key. Read the record of this node
+                // instead (KNOWN_C_BUGS.md row 14).
                 self.xcursor_init1(mc)?;
                 // cursor_del0 will subtract the final entry.
                 let n = self.db_of(mx).entries;
@@ -134,7 +148,7 @@ impl<'env> RwTxn<'env> {
                     x.pg[0] = SUBPAGE;
                     x.subp = true;
                 }
-                // The sub-cursor keeps its position; make sure its record
+                // The sub-cursor keeps its position. Make sure its record
                 // is this key's (KNOWN_C_BUGS.md row 14).
                 self.refresh_xdb(mc)?;
                 self.del_at(mx, MDB_NOSPILL)?;
@@ -144,9 +158,9 @@ impl<'env> RwTxn<'env> {
                         // Update sub-DB info.
                         self.store_subdb_record(mc)?;
                     } else {
-                        // Shrink fake page. (Other sub-cursors on this page
+                        // Shrink fake page. Other sub-cursors on this page
                         // find their sub-pages through their main cursor,
-                        // so C's XCURSOR_REFRESH loop has nothing to do.)
+                        // so C's XCURSOR_REFRESH loop has nothing to do.
                         let pgno = self.cur(mc).pg_top();
                         let l = self.layout();
                         let page = self.top_page_mut(mc)?;
@@ -272,9 +286,10 @@ impl<'env> RwTxn<'env> {
                     Err(e) => return Err(e),
                 }
             }
-            // (C also skips cursors with C_EOF here; m3 is on an item now,
-            // and C_EOF may be left from before, e.g. by an MDB_SET that
-            // did not clear it: KNOWN_C_BUGS.md row 28.)
+            // C also skips cursors with C_EOF here. That is not done: m3
+            // is on an item now, and C_EOF may be left from before, for
+            // example by an MDB_SET that did not clear it
+            // (KNOWN_C_BUGS.md row 28).
             if !m3.sub && self.w.cursors.slot(s).is_some_and(|sl| sl.x.is_some()) {
                 let nflags = {
                     let p = self.top_page(m3)?;
@@ -287,10 +302,10 @@ impl<'env> RwTxn<'env> {
                 // subDB) its sub-page is found through m3 anyway.
                 if nflags & F_DUPDATA != 0 {
                     let mx = CRef::sub(s);
-                    // (A cursor the delete moved here starts at the first
-                    // duplicate even if its sub-cursor still looks set up:
-                    // the deleting cursor's can be left from an earlier
-                    // key, KNOWN_C_BUGS.md row 18.)
+                    // A cursor that the delete moved here starts at the
+                    // first duplicate, even if its sub-cursor still looks
+                    // set up. The sub-cursor of the deleting cursor can be
+                    // left from an earlier key (KNOWN_C_BUGS.md row 18).
                     if moved || !self.cur(mx).is_init() {
                         self.xcursor_init1(m3)?;
                         self.read_op(mx, |txn, c, _| cursor_first(txn, c, None).map(|_| ()))?;
@@ -315,7 +330,7 @@ impl<'env> RwTxn<'env> {
     }
 
     /// `mdb_rebalance`: after a delete at `mc`, keep its page at least a
-    /// quarter full (branch pages: at least two keys).
+    /// quarter full. A branch page is kept at two keys or more.
     pub(crate) fn rebalance(&mut self, mc: CRef) -> Result<()> {
         let ps = self.psize();
         let (is_branch, fill, nkeys) = {
@@ -413,8 +428,8 @@ impl<'env> RwTxn<'env> {
             if !fromleft {
                 rc = self.page_merge(mn, mc);
             } else {
-                // indx_t arithmetic, as in C (a corrupt page can hold
-                // more keys than fit).
+                // indx_t arithmetic, as in C. A corrupt page can hold
+                // more keys than fit.
                 oldki = oldki.wrapping_add(nkeys as u16);
                 let t = self.cur(mn).top;
                 let add = self.cur(mc).ki[t].wrapping_add(1);
@@ -441,9 +456,13 @@ impl<'env> RwTxn<'env> {
     }
 
     /// Gives up the root page `mp` that `mdb_rebalance` removed from the
-    /// tree of `mc`: 0.9 puts it on the transaction's free list, 1.0 calls
-    /// `mdb_page_loose`, so a page this transaction dirtied is reused by
-    /// its next allocation (`Layout::loosens_rebalanced_root`).
+    /// tree of `mc`.
+    ///
+    /// * 0.9 puts it on the free list of the transaction.
+    /// * 1.0 calls `mdb_page_loose`. A page that this transaction dirtied
+    ///   is then reused by its next allocation.
+    ///
+    /// `Layout::loosens_rebalanced_root` says which of the two applies.
     fn free_rebalanced_root(&mut self, mc: CRef, mp: u64) -> Result<()> {
         if self.layout().loosens_rebalanced_root() {
             self.page_loose(mc, mp)
@@ -453,8 +472,8 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// The root branch of `mdb_rebalance`: an empty root empties the tree;
-    /// a branch root with one child is replaced by the child.
+    /// The root branch of `mdb_rebalance`. An empty root empties the
+    /// tree. A branch root with one child is replaced by the child.
     fn rebalance_root(&mut self, mc: CRef) -> Result<()> {
         let (mp, subp) = {
             let w = self.cur(mc);
@@ -564,8 +583,9 @@ impl<'env> RwTxn<'env> {
         })
     }
 
-    /// The lowest key below `mc`'s current branch page, found with a
-    /// temporary copy of the cursor (`mdb_page_search_lowest` on `mn`).
+    /// Returns the lowest key below the current branch page of `mc`. It is
+    /// found with a temporary copy of the cursor, as C does with
+    /// `mdb_page_search_lowest` on `mn`.
     fn lowest_key_below(&mut self, mc: CRef) -> Result<(Vec<u8>, CRef)> {
         let mn = self.copy_cursor(mc, false);
         if let Err(e) = self.page_search_lowest(mn) {
@@ -698,10 +718,11 @@ impl<'env> RwTxn<'env> {
         let depth = self.db_of(cdst).depth;
         self.cur_mut(cdst).pop();
         let rc = self.rebalance(cdst);
-        // Did the tree height change? C adds `md_depth - depth` (as `int`)
-        // and stores the sum in the 16-bit `mc_snum`, which is adding the
-        // difference modulo 2^16: done so here, as a signed 16-bit change
-        // (a file's `md_depth` is not checked, and may be 0x8000).
+        // Did the tree height change? C adds `md_depth - depth` as an
+        // `int` and stores the sum in the 16-bit `mc_snum`. That adds the
+        // difference modulo 2^16. The same is done here, as a signed
+        // 16-bit change. The `md_depth` of a file is not checked, and may
+        // be 0x8000.
         let new_depth = self.db_of(cdst).depth;
         let change = new_depth.wrapping_sub(depth) as i16;
         let snum = (snum as isize + isize::from(change)) as usize;
@@ -832,9 +853,9 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// Updates the separator key for `c`'s page in its parent, through a
-    /// tracked copy one level up (`WITH_CURSOR_TRACKING(mn,
-    /// mdb_update_key(&mn, &key))`).
+    /// Updates the separator key for the page of `c` in its parent. It
+    /// works through a tracked copy of the cursor one level up, which is
+    /// C's `WITH_CURSOR_TRACKING(mn, mdb_update_key(&mn, &key))`.
     fn update_separator(&mut self, c: CRef, key: &[u8]) -> Result<()> {
         let mn = self.copy_cursor(c, true);
         {
@@ -901,8 +922,9 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// `mdb_del0`: delete `key` (and `data` for `DUP_SORT`, else all its
-    /// items) through a temporary tracked cursor.
+    /// `mdb_del0`: delete `key` through a temporary tracked cursor. With
+    /// `data`, in a `DUP_SORT` database, it deletes only that item.
+    /// Otherwise it deletes all items of the key.
     pub(crate) fn del0(
         &mut self,
         dbi: usize,
@@ -926,8 +948,8 @@ impl<'env> RwTxn<'env> {
             CursorOp::Set
         };
         if data.is_none() && self.seeks_in_place(mc) {
-            // The cursor of `mdb_del` deleting a key with all its items:
-            // on its own stack.
+            // This is the cursor of an `mdb_del` that deletes a key with
+            // all its items. It seeks on its own stack.
             let db = self.db_of(mc);
             let cmp = self.cmp_of(mc);
             if !self.seek_key(mc, &db, cmp, key)? {
@@ -957,16 +979,20 @@ impl<'env> RwTxn<'env> {
         rc
     }
 
-    /// `mdb_drop` (mdb.c line 10219): free every page of `dbi` (including
-    /// overflow pages and, for `MDB_DUPSORT`, the sub-DBs of its keys) and
-    /// invalidate the cursors on it. With `del`, also delete the named DB's
-    /// record from the main DB and close the handle (the main DB is only
-    /// emptied); otherwise reset its record to an empty tree.
+    /// `mdb_drop` (mdb.c line 10219): free every page of `dbi` and
+    /// invalidate the cursors on it. The pages include overflow pages
+    /// and, for `MDB_DUPSORT`, the sub-DBs of its keys.
     ///
-    /// The freed pages go on this transaction's free list, even those it
-    /// dirtied itself (which C writes at commit anyway). The handle is
-    /// closed for every transaction at once, as in C; if this is a nested
-    /// transaction that aborts, it is reopened (KNOWN_C_BUGS.md row 20).
+    /// With `del`, the record of the named DB is also deleted from the
+    /// main DB, and the handle is closed. The main DB is only emptied.
+    /// Without `del`, the record is reset to an empty tree.
+    ///
+    /// The freed pages go on the free list of this transaction, also
+    /// those that it dirtied itself. C writes those at commit anyway.
+    ///
+    /// The handle is closed for every transaction at once, as in C. If
+    /// this is a nested transaction that aborts, the handle is reopened
+    /// (KNOWN_C_BUGS.md row 20).
     pub(crate) fn mdb_drop(&mut self, dbi: usize, del: bool) -> Result<()> {
         if dbi == MAIN_DBI as usize && self.layout().drops_named_dbs_with_main() {
             let main_flags = u32::from(self.core.dbs.borrow()[dbi].db.flags);
@@ -979,13 +1005,17 @@ impl<'env> RwTxn<'env> {
     }
 
     /// LMDB 1.0's `mdb_drop` of the main DB when it may record named
-    /// databases (see [`Layout::drops_named_dbs_with_main`]): refuse while
-    /// a named database is open (`MDB_DBIS_BUSY`); if the first record is a
-    /// named database's, delete that database (`mdb_drop(txn, i, 1)`) and
-    /// look at the first record again, until the main DB is empty or holds
-    /// something else; then empty the main DB. As in C, only the first
-    /// record is checked: when named databases are in use, the main DB
-    /// holds nothing else.
+    /// databases, see [`Layout::drops_named_dbs_with_main`]. The steps:
+    ///
+    /// 1. Refuse while a named database is open (`MDB_DBIS_BUSY`).
+    /// 2. If the first record is that of a named database, delete that
+    ///    database (`mdb_drop(txn, i, 1)`) and look at the first record
+    ///    again. Repeat until the main DB is empty or holds something
+    ///    else.
+    /// 3. Empty the main DB.
+    ///
+    /// As in C, only the first record is checked. When named databases
+    /// are in use, the main DB holds nothing else.
     ///
     /// [`Layout::drops_named_dbs_with_main`]: crate::format::Layout::drops_named_dbs_with_main
     fn drop_main_with_named_dbs(&mut self, del: bool) -> Result<()> {
@@ -1005,9 +1035,9 @@ impl<'env> RwTxn<'env> {
         rc
     }
 
-    /// The loop of [`Self::drop_main_with_named_dbs`] with the main-DB
-    /// cursor `id`: `Ok(false)` if the main DB was empty to begin with,
-    /// `Ok(true)` when it is time to empty it.
+    /// The loop of [`Self::drop_main_with_named_dbs`], with the main-DB
+    /// cursor `id`. Returns `Ok(false)` if the main DB was empty to begin
+    /// with, and `Ok(true)` when it is time to empty it.
     fn drop_named_dbs(&mut self, id: crate::core::CursorId) -> Result<bool> {
         use crate::core::{CursorOp, DatabaseFlags};
         let mut key = match self.cursor_get(id, None, None, CursorOp::First)? {
@@ -1019,8 +1049,8 @@ impl<'env> RwTxn<'env> {
             return Ok(true);
         }
         loop {
-            // mdb_dbi_open(txn, key.mv_data, 0, &i): the key as a C string
-            // (1.0 stores the name with its NUL).
+            // C: mdb_dbi_open(txn, key.mv_data, 0, &i). The key is used
+            // as a C string, because 1.0 stores the name with its NUL.
             let name = key.split(|&b| b == 0).next().unwrap_or_default();
             let db = match self.create_db_bytes(Some(name), DatabaseFlags::empty()) {
                 Ok(db) => db,
@@ -1036,9 +1066,11 @@ impl<'env> RwTxn<'env> {
         }
     }
 
-    /// Whether a named database is open in this transaction (C: a DBI
-    /// `>= CORE_DBS` of the transaction with `DB_VALID`): opened by it, or
-    /// open in the environment when it began and not yet looked at.
+    /// Whether a named database is open in this transaction. In C that is
+    /// a DBI `>= CORE_DBS` of the transaction with `DB_VALID`. The
+    /// database was opened by the transaction, or it was open in the
+    /// environment when the transaction began and has not been looked at
+    /// yet.
     fn named_dbi_open(&self) -> bool {
         let dbs = self.core.dbs.borrow();
         let slots = self.core.env.dbis.read();
@@ -1095,8 +1127,9 @@ impl<'env> RwTxn<'env> {
         rc
     }
 
-    /// `mdb_drop0`: add all pages of the (sub-)DB under `mc` to the free
-    /// list (with `subs`, also the sub-DBs of its `F_SUBDATA` nodes).
+    /// `mdb_drop0`: add all pages of the DB or sub-DB under `mc` to the
+    /// free list. With `subs`, the sub-DBs of its `F_SUBDATA` nodes are
+    /// added too.
     pub(crate) fn drop0(&mut self, mc: CRef, subs: bool) -> Result<()> {
         let rc = self.read_op(mc, |txn, c, _| c.page_search(txn, None, PS_FIRST));
         match rc {
@@ -1127,11 +1160,12 @@ impl<'env> RwTxn<'env> {
             self.cur_mut(mc).pop();
         }
         let mx = self.cur(mc).clone();
-        // C trusts the tree. A sound one has fewer pages than the snapshot,
-        // each named once: a walk that visits more, or a free list that
-        // would hold more pages than there are, is over branch pages that
-        // share children, which would put the shared pages on the free list
-        // once per path to them (`KNOWN_C_BUGS.md` row 50).
+        // C trusts the tree. A sound tree has fewer pages than the
+        // snapshot, and each is named once. A walk may visit more pages,
+        // or the free list would hold more pages than there are. Such a
+        // walk is over branch pages that share children. It would put the
+        // shared pages on the free list once per path to them
+        // (`KNOWN_C_BUGS.md` row 50).
         let limit = self.core.next_pgno;
         let mut visits = 0u64;
         while self.cur(mc).snum > 0 {

@@ -1,14 +1,18 @@
 /* Checks the data-file format support of the C API against librlmdb,
- * built with its own headers (rlmdb.h, which includes the lmdb.h next to
- * it, LMDB 1.0's): rlmdb.h's format functions, LMDB 1.0's constants, and
- * LMDB 1.0 environments through the lmdb.h functions (C LMDB has no rlmdb.h, and
- * C 0.9 cannot open 1.0 files, so there is no C build; interop's
- * tests/capi10.rs has C 1.0 read and write what this library writes).
+ * built with its own headers. Those are rlmdb.h, which includes the
+ * lmdb.h next to it, that of LMDB 1.0.
+ *
+ * It checks the format functions of rlmdb.h, the constants of LMDB 1.0,
+ * and LMDB 1.0 environments through the functions of lmdb.h.
+ *
+ * There is no C build: C LMDB has no rlmdb.h, and C 0.9 cannot open 1.0
+ * files. tests/capi10.rs of interop has C 1.0 read and write what this
+ * library writes.
  *
  *   capi_format <scratch-dir>
  *
  * The program changes the process default format and the
- * RLMDB_DEFAULT_FORMAT variable; both are its own, so nothing else is
+ * RLMDB_DEFAULT_FORMAT variable. Both are its own, so nothing else is
  * affected. Prints "capi_format: N checks, F failures" and exits 1 on
  * failures.
  */
@@ -57,8 +61,8 @@ static unsigned sniffed(const char *dir, unsigned flags)
 	return f;
 }
 
-/* Opens dir with an optional format request (0: none) and page size (0:
- * none); returns the mdb_env_open result, the handle in *envp (closed and
+/* Opens dir with an optional format request and page size (0: none).
+ * Returns the result of mdb_env_open, and the handle in *envp (closed and
  * NULL on failure). */
 static int open_env(const char *dir, unsigned format, unsigned psize, unsigned flags,
 	MDB_env **envp)
@@ -157,8 +161,8 @@ static void test_set_get(void)
 	OK(rlmdb_env_set_format(env, RLMDB_FORMAT_10));
 	OK(rlmdb_env_get_format(env, &f));
 	CHECK(f == RLMDB_FORMAT_10);
-	/* Before the open: the 1.0 limit for the page size a new environment
-	 * gets (C 1.0 says 0 here). */
+	/* Before the open: the 1.0 limit for the page size that a new
+	 * environment gets. C 1.0 says 0 here. */
 	CHECK(mdb_env_get_maxkeysize(env) == maxkey10(os));
 	OK(rlmdb_env_set_pagesize(env, 1024));
 	CHECK(mdb_env_get_maxkeysize(env) == 442);
@@ -220,7 +224,7 @@ static void test_set_get(void)
 		CHECK(st.ms_psize == 1024);
 		mdb_env_close(env);
 	}
-	/* The other format is refused, read-only too; the lock file is not
+	/* The other format is refused, read-only too. The lock file is not
 	 * touched first. */
 	RC(open_env(dir, RLMDB_FORMAT_09, 0, 0, &env), MDB_VERSION_MISMATCH);
 	RC(open_env(dir, RLMDB_FORMAT_09, 0, MDB_RDONLY, &env), MDB_VERSION_MISMATCH);
@@ -389,7 +393,7 @@ static void test_refused_flags(void)
 	const char *dir;
 
 	/* MDB_ENCRYPT is not implemented. MDB_PREVSNAPSHOT is, for both
-	 * formats (tests/c/capi_prevsnapshot.c); it cannot be set on an open
+	 * formats (tests/c/capi_prevsnapshot.c). It cannot be set on an open
 	 * environment, as in C. */
 	dir = new_dir();
 	OK(open_env(dir, RLMDB_FORMAT_10, 0, 0, &env));
@@ -432,11 +436,16 @@ static int eq(MDB_val v, const unsigned char *p, size_t n)
 	return v.mv_size == n && !memcmp(v.mv_data, p, n);
 }
 
-/* Keys of maxkey bytes, data of 3/8 of a page (inline: up to 24 KiB, above
- * the 16 KiB 0.9 limit on 64 KiB pages) and of two pages (overflow), through
- * mdb_put, mdb_cursor_put (MDB_CURRENT, MDB_RESERVE, MDB_MULTIPLE),
- * mdb_get, mdb_del and mdb_dbi_open, with inputs that point into the
- * transaction's own dirty pages. Checked again after a reopen. */
+/* Keys of maxkey bytes, and data of two sizes:
+ *
+ * - 3/8 of a page, which is inline. That is up to 24 KiB on 64 KiB
+ *   pages, above the 16 KiB limit of 0.9.
+ * - two pages, which is on overflow pages.
+ *
+ * They go through mdb_put, mdb_cursor_put (MDB_CURRENT, MDB_RESERVE,
+ * MDB_MULTIPLE), mdb_get, mdb_del and mdb_dbi_open, with inputs that
+ * point into the dirty pages of the transaction itself. Everything is
+ * checked again after a reopen. */
 static void test_large_items(unsigned psize)
 {
 	MDB_env *env;
@@ -499,10 +508,10 @@ static void test_large_items(unsigned psize)
 	d = val(key2, maxkey);
 	OK(mdb_put(txn, dups, &k, &d, 0));
 
-	/* Inputs that point into the dirty leaf: the key and data of the
-	 * first record, put again under the second key's prefix, and the
-	 * first record replaced through the cursor (MDB_CURRENT) by data of
-	 * another size with its own key as the key. */
+	/* Inputs that point into the dirty leaf. The key and data of the
+	 * first record are put again under the prefix of the second key.
+	 * And the first record is replaced through the cursor (MDB_CURRENT)
+	 * by data of another size, with its own key as the key. */
 	OK(mdb_cursor_open(txn, plain, &cur));
 	OK(mdb_cursor_get(cur, &kk, &dd, MDB_FIRST));
 	CHECK(eq(kk, key, maxkey) && eq(dd, inl, inline_len));
@@ -511,8 +520,9 @@ static void test_large_items(unsigned psize)
 	OK(mdb_cursor_put(cur, &kk, &dd, MDB_CURRENT));
 	OK(mdb_cursor_get(cur, &kk, &dd, MDB_GET_CURRENT));
 	CHECK(eq(kk, key, maxkey) && eq(dd, inl, inline_len / 2));
-	/* A new key made of the dirty page's bytes (the first maxkey - 1 of
-	 * the cursor's key), data from the same page. */
+	/* A new key made of the bytes of the dirty page (the first
+	 * maxkey - 1 of the key of the cursor), with data from the same
+	 * page. */
 	OK(mdb_cursor_get(cur, &kk, &dd, MDB_FIRST));
 	kk.mv_size = maxkey - 1;
 	if (dd.mv_size > 100)
@@ -656,13 +666,16 @@ static void test_large_items(unsigned psize)
 	free(items);
 }
 
-/* MDB_CURRENT replacing a key's only item in a DUPSORT DB by one that does
- * not fit a node with the key (keys of 103 bytes, items of the maximum key
- * size; with 4 KiB pages the Go port's reproducer: 1978 bytes). C stores
- * it on overflow pages and misreads it at the next duplicate put
- * (KNOWN_C_BUGS.md row 38); rlmdb deletes and inserts it, into a sub-DB, so
- * nothing is on overflow pages and the second duplicate goes next to it.
- * One byte more than the maximum fails before anything changes. */
+/* MDB_CURRENT replacing the only item of a key in a DUPSORT DB by one
+ * that does not fit a node with the key. The keys have 103 bytes and the
+ * items the maximum key size. With 4 KiB pages that is the reproducer of
+ * the Go port: 1978 bytes.
+ *
+ * C stores the item on overflow pages and misreads it at the next
+ * duplicate put (KNOWN_C_BUGS.md row 38). rlmdb deletes and inserts it,
+ * into a sub-DB. So nothing is on overflow pages, and the second
+ * duplicate goes next to it. One byte more than the maximum fails before
+ * anything changes. */
 static void test_current_too_big(unsigned psize)
 {
 	MDB_env *env;

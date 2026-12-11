@@ -31,10 +31,10 @@
 //!   (and is not `--` itself) for one unknown long option:
 //!   `"<argv[0]>: illegal option -- foo"` for `--foo`.
 //!
-//! Common to both: `--` ends the options, a lone `-` is an operand, options
-//! can be clustered (`-ff`), and an option argument is either the rest of
-//! the cluster (`-sname`) or the next argument (`-s name`, even if that
-//! starts with `-`). Arguments are bytes, as in C.
+//! Common to all of them: `--` ends the options, a lone `-` is an operand,
+//! options can be clustered (`-ff`), and an option argument is either the
+//! rest of the cluster (`-sname`) or the next argument (`-s name`, even if
+//! that starts with `-`). Arguments are bytes, as in C.
 
 /// Which `getopt` to reproduce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,9 +104,9 @@ pub enum Opt {
     Invalid(Vec<u8>),
 }
 
-/// An option parser over `args` (`args[0]` is the program name), following
-/// an `optstring` like `"Vaefnrs:"` (a letter followed by `:` takes an
-/// argument).
+/// An option parser over `args`, where `args[0]` is the program name. It
+/// follows an `optstring` like `"Vaefnrs:"`, in which a letter followed by
+/// `:` takes an argument.
 #[derive(Debug)]
 pub struct GetOpt<'a> {
     args: &'a [Vec<u8>],

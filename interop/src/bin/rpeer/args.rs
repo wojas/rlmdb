@@ -5,8 +5,9 @@
 //! rpeer <command> <positional args...> [options...]
 //! ```
 //!
-//! Options start with `--` and may appear anywhere after the command;
-//! everything else (including a lone `-`, the main DB) is positional.
+//! Options start with `--` and may appear anywhere after the command.
+//! Everything else is positional, including a lone `-`, which is the main
+//! DB.
 
 use std::fmt;
 use std::time::Instant;
@@ -25,16 +26,16 @@ pub const EXIT_MISMATCH: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
 /// An LMDB call failed unexpectedly.
 pub const EXIT_LMDB: u8 = 3;
-/// The command exists in the protocol but rpeer does not implement it yet
-/// (it needs a part of `rlmdb` that does not exist yet).
+/// The command exists in the protocol but rpeer does not implement it yet.
+/// It needs a part of `rlmdb` that does not exist yet.
 pub const EXIT_NOT_IMPLEMENTED: u8 = 4;
 
 /// Why a command stopped early: the process exit status plus a message for
 /// stderr (`rpeer: <message>`), like C's `die()`.
 ///
-/// Commands return `Result<(), Fail>` instead of exiting on the spot, so
-/// that every `Environment` and transaction is dropped (reader slots
-/// cleared, files closed) before the process exits.
+/// Commands return `Result<(), Fail>` instead of exiting on the spot. So
+/// every `Environment` and transaction is dropped before the process
+/// exits, which clears reader slots and closes files.
 #[derive(Debug)]
 pub struct Fail {
     /// Exit status.
@@ -72,8 +73,8 @@ impl Fail {
     }
 
     /// [`EXIT_NOT_IMPLEMENTED`]: `command` needs a part of `rlmdb` that
-    /// does not exist yet. (Every command is implemented now; this stays
-    /// for protocol additions that run ahead of the library.)
+    /// does not exist yet. Every command is implemented. This stays for
+    /// protocol additions that run ahead of the library.
     #[allow(dead_code)]
     pub fn not_implemented(command: &str) -> Fail {
         Fail::new(
@@ -82,7 +83,7 @@ impl Fail {
         )
     }
 
-    /// Exit with `code`; the diagnostics are already on stderr.
+    /// Exits with `code`. The diagnostics are already on stderr.
     pub fn quiet(code: u8) -> Fail {
         Fail {
             code,
@@ -113,7 +114,7 @@ pub type CmdResult<T = ()> = Result<T, Fail>;
 /// `CHECK(call)`: turn an LMDB error into an [`EXIT_LMDB`] failure naming
 /// the call.
 pub trait Check<T> {
-    /// `Ok` passes through; an error becomes [`Fail::lmdb`]`(what, ..)`.
+    /// `Ok` passes through. An error becomes [`Fail::lmdb`]`(what, ..)`.
     fn check(self, what: &str) -> CmdResult<T>;
 }
 
@@ -149,7 +150,7 @@ pub struct Opts {
     // Environment options, valid for every command.
     /// `--nosubdir`: `MDB_NOSUBDIR`.
     pub nosubdir: bool,
-    /// `--notls`: `MDB_NOTLS` (the Rust library always behaves like it).
+    /// `--notls`: `MDB_NOTLS`. The Rust library always behaves like it.
     pub notls: bool,
     /// `--nosync`: `MDB_NOSYNC`.
     pub nosync: bool,
@@ -157,26 +158,26 @@ pub struct Opts {
     pub nometasync: bool,
     /// `--writemap`: `MDB_WRITEMAP`.
     pub writemap: bool,
-    /// `--prevsnapshot`: `MDB_PREVSNAPSHOT` (LMDB 1.0's flag; rlmdb takes
-    /// it for 0.9 environments too).
+    /// `--prevsnapshot`: `MDB_PREVSNAPSHOT`, a flag of LMDB 1.0. rlmdb
+    /// takes it for 0.9 environments too.
     pub prevsnapshot: bool,
-    /// `--mapsize N`; 0 keeps the environment's size.
+    /// `--mapsize N`. 0 keeps the size of the environment.
     pub mapsize: u64,
     /// `--maxdbs N` (default 64).
     pub maxdbs: u32,
-    /// `--maxreaders N`; 0 keeps LMDB's default (126).
+    /// `--maxreaders N`. 0 keeps LMDB's default (126).
     pub maxreaders: u32,
     /// `--format 0.9|1.0`: the data-file format asked for
-    /// (`EnvironmentBuilder::format`); `None` takes the file's, or rlmdb's
-    /// default for a new environment.
+    /// (`EnvironmentBuilder::format`). `None` takes the format of the
+    /// file, or the default of rlmdb for a new environment.
     pub format: Option<Format>,
-    /// `--pagesize N` (LMDB 1.0, `EnvironmentBuilder::page_size`): the page
-    /// size of a new environment; an existing one keeps its own.
+    /// `--pagesize N`, for LMDB 1.0 (`EnvironmentBuilder::page_size`): the
+    /// page size of a new environment. An existing one keeps its own.
     pub pagesize: usize,
 
     // Data set and command options.
-    /// The data set options (`--dupsort`, `--valsize`, ...); the positional
-    /// part is filled in by [`Opts::dataset`].
+    /// The data set options (`--dupsort`, `--valsize`, ...).
+    /// [`Opts::dataset`] fills in the positional part.
     pub ds: DataSet,
     /// `--per-txn N` (fill/delete).
     pub per_txn: u32,
@@ -205,8 +206,8 @@ pub struct Opts {
 }
 
 impl Opts {
-    /// `parse_args`: split `args` (without the program name) into the
-    /// command, positional arguments and options.
+    /// `parse_args`: splits `args`, which come without the program name,
+    /// into the command, positional arguments and options.
     pub fn parse(args: &[String]) -> CmdResult<Opts> {
         let mut o = Opts {
             maxdbs: 64,
@@ -301,7 +302,8 @@ impl Opts {
     }
 
     /// [`Opts::open_env`] for the environment at `path`, asking for
-    /// `format` (`None`: the file's, or rlmdb's default for a new one).
+    /// `format`. `None` takes the format of the file, or the default of
+    /// rlmdb for a new one.
     pub fn open_env_at(
         &self,
         path: &str,
@@ -311,7 +313,7 @@ impl Opts {
         let mut flags = EnvironmentFlags::empty();
         flags.set(EnvironmentFlags::READ_ONLY, read_only);
         flags.set(EnvironmentFlags::NO_SUB_DIR, self.nosubdir);
-        // Accepted for symmetry with C; read transactions of the Rust
+        // Accepted for symmetry with C. Read transactions of the Rust
         // library are never bound to a thread anyway.
         flags.set(EnvironmentFlags::NO_TLS, self.notls);
         flags.set(EnvironmentFlags::NO_SYNC, self.nosync);
@@ -322,8 +324,8 @@ impl Opts {
         let mut builder = Environment::builder();
         builder.max_dbs(self.maxdbs).flags(flags);
         // Plain compatibility mode: the matrix compares what the peers
-        // write with C byte for byte, so every feature that is on by
-        // default is off here (none is so far).
+        // write with C byte for byte. So every feature that is on by
+        // default is off here. None is on by default so far.
         for f in rlmdb::features() {
             if f.default == rlmdb::FeatureDefault::On {
                 builder
@@ -353,8 +355,8 @@ impl Opts {
 
 // ---- Number parsing ------------------------------------------------------------------
 
-/// `parse_u64`: like `strtoull(s, &end, 0)` with the whole string consumed:
-/// decimal, `0x` hex or leading-`0` octal.
+/// `parse_u64`: like `strtoull(s, &end, 0)` with the whole string consumed.
+/// It takes decimal, `0x` hex or leading-`0` octal.
 pub fn parse_u64(s: &str, what: &str) -> CmdResult<u64> {
     if s.is_empty() {
         return Err(Fail::usage(format!("missing {what}")));
@@ -378,7 +380,8 @@ pub fn parse_u32(s: &str, what: &str) -> CmdResult<u32> {
     u32::try_from(v).map_err(|_| Fail::usage(format!("{what} out of range: '{s}'")))
 }
 
-/// [`parse_u32`] of an optional argument (`missing <what>` if absent).
+/// [`parse_u32`] of an optional argument. Fails with `missing <what>` if
+/// it is absent.
 pub fn parse_u32_opt(s: Option<&str>, what: &str) -> CmdResult<u32> {
     parse_u32(s.unwrap_or_default(), what)
 }
@@ -394,7 +397,8 @@ pub fn parse_seconds(s: Option<&str>) -> CmdResult<f64> {
 
 /// The value of a counter as C's `strtoull(buf, NULL, 10)` reads it:
 /// leading whitespace, an optional `+`, then decimal digits up to the
-/// first non-digit (0 if there are none; saturating on overflow).
+/// first non-digit. It is 0 if there are no digits, and it saturates on
+/// overflow.
 pub fn strtoull10(bytes: &[u8]) -> u64 {
     let s = bytes.trim_ascii_start();
     let s = s.strip_prefix(b"+").unwrap_or(s);
@@ -433,7 +437,8 @@ pub fn hex(data: &[u8]) -> String {
     s
 }
 
-/// `short_hex`: up to 40 bytes as hex, `...` if longer (error messages).
+/// `short_hex`: up to 40 bytes as hex, with `...` if there are more. For
+/// error messages.
 pub fn short_hex(data: &[u8]) -> String {
     let mut s = hex(&data[..data.len().min(40)]);
     if data.len() > 40 {

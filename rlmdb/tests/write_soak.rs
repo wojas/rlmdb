@@ -4,22 +4,30 @@
 //! SOAK_SECS=120 cargo test -p rlmdb --release --test write_soak -- --ignored --nocapture
 //! ```
 //!
-//! Random transactions on a plain DB (values from 1 byte to several
-//! overflow pages) and a DUPSORT DB (few to many duplicates per key, so
-//! sub-pages grow, turn into sub-DBs and shrink again): puts, overwrites,
-//! deletes through the API and through cursors, nested transactions (up to
-//! three deep, committed or aborted), a scratch DB that is emptied
-//! (`clear_db`) or deleted and created again (`drop_db`), and aborted
-//! transactions, for `SOAK_SECS` seconds (default 20). A model of the
-//! expected contents is kept; every so often the C page audit (`cpeer
-//! check-freelist`) and a full comparison with the model run, and at the
-//! end `mdb_dump` must agree with the model too.
+//! Random transactions run for `SOAK_SECS` seconds (default 20), on two
+//! databases:
+//!
+//! * a plain DB, with values from 1 byte to several overflow pages,
+//! * a DUPSORT DB, with few to many duplicates per key. So sub-pages grow,
+//!   turn into sub-DBs and shrink again.
+//!
+//! The transactions do:
+//!
+//! * puts, overwrites and deletes, through the API and through cursors,
+//! * nested transactions, up to three deep, committed or aborted,
+//! * work on a scratch DB that is emptied (`clear_db`) or deleted and
+//!   created again (`drop_db`),
+//! * aborts.
+//!
+//! A model of the expected contents is kept. Every so often the C page
+//! audit (`cpeer check-freelist`) and a full comparison with the model
+//! run. At the end `mdb_dump` must agree with the model too.
 //!
 //! With `SOAK_SPILL=1` the run starts with transactions that dirty more
 //! pages than a transaction can hold in memory (`MDB_IDL_UM_MAX`), so they
-//! spill: half a GiB of data with 4 KiB pages, 2 GiB with 16 KiB pages.
-//! (Spilling under a lowered limit, with nested transactions, is soaked by
-//! the crate's own `core::spill::tests::soak` unit test.)
+//! spill. That is half a GiB of data with 4 KiB pages and 2 GiB with 16
+//! KiB pages. Spilling under a lowered limit, with nested transactions, is
+//! soaked by the unit test `core::spill::tests::soak` of the crate.
 
 mod common;
 
@@ -178,8 +186,9 @@ fn soak() {
     );
 }
 
-/// Transactions that spill: overflow values of about one page each, more
-/// of them than the dirty list holds, then all of them deleted again.
+/// Transactions that spill. They put overflow values of about one page
+/// each, more of them than the dirty list holds, and then delete all of
+/// them again.
 fn spill_txns(env: &Environment, plain_db: Dbi, m: &mut Model) {
     let ps = env.page_size();
     let n = rlmdb::consts::MDB_IDL_UM_MAX as u32 + 20_000;
@@ -192,8 +201,8 @@ fn spill_txns(env: &Environment, plain_db: Dbi, m: &mut Model) {
         m.plain.insert(k, v);
     }
     txn.commit().unwrap();
-    // Delete them again in two steps (the second large transaction frees
-    // what the first one reclaims; the model stays small for the rest).
+    // Delete them again in two steps. The second large transaction frees
+    // what the first one reclaims. The model stays small for the rest.
     for start in [0, 1] {
         let mut txn = env.begin_rw_txn().unwrap();
         for i in (start..n).step_by(2) {
@@ -287,9 +296,9 @@ fn run_txn(
                 }
             }
             15 => {
-                // The scratch DB: fill, empty, or delete it. (The handle is
-                // looked up every time: dropping it in a child that aborts
-                // closes the handle but keeps the DB.)
+                // The scratch DB: fill, empty, or delete it. The handle is
+                // looked up every time, because dropping it in a child that
+                // aborts closes the handle but keeps the DB.
                 let s = txn
                     .create_db(Some("scratch"), DatabaseFlags::CREATE)
                     .unwrap();

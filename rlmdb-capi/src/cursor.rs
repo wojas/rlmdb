@@ -1,18 +1,27 @@
-//! `lmdb.h` sections "mdb_get" and "Cursors" (read side): `mdb_get`,
+//! `lmdb.h` sections "mdb_get" and "Cursors", the read side: `mdb_get`,
 //! `mdb_cursor_open`, `mdb_cursor_close`, `mdb_cursor_renew`,
 //! `mdb_cursor_txn`, `mdb_cursor_dbi`, `mdb_cursor_get`,
 //! `mdb_cursor_count`.
 //!
-//! Returned keys and data point into the memory map (zero copy) and stay
-//! valid until the transaction ends, as in C. In a write transaction they
-//! may point into the transaction's dirty pages and are valid until the
-//! next change in that transaction, as in C.
+//! # Returned values
 //!
-//! Output parameters: `mdb_cursor_get` writes `key` and `data` (when not
-//! NULL) on success exactly where C does. In particular `key` is left
-//! untouched by the exact-match lookups, `MDB_GET_MULTIPLE`,
-//! `MDB_FIRST_DUP`/`MDB_LAST_DUP` on a key with duplicates and
-//! `MDB_PREV_MULTIPLE` on a positioned cursor.
+//! Returned keys and data point into the memory map, without a copy. They
+//! stay valid until the transaction ends, as in C.
+//!
+//! In a write transaction they are valid only until the next change in
+//! that transaction, as in C. They may point into the dirty pages of the
+//! transaction.
+//!
+//! # Output parameters
+//!
+//! On success, `mdb_cursor_get` writes `key` and `data`, when they are not
+//! NULL, exactly where C does. In particular it leaves `key` untouched in
+//! these cases:
+//!
+//! * the exact-match lookups,
+//! * `MDB_GET_MULTIPLE`,
+//! * `MDB_FIRST_DUP` and `MDB_LAST_DUP` on a key with duplicates,
+//! * `MDB_PREV_MULTIPLE` on a positioned cursor.
 
 use std::os::raw::{c_int, c_uint};
 use std::ptr::{self, NonNull};
@@ -30,8 +39,8 @@ fn not_found() -> c_int {
     rlmdb::MdbError::NotFound.to_err_code()
 }
 
-/// `mdb_get`: get items from a database. For `MDB_DUPSORT` databases the
-/// first data item of the key.
+/// `mdb_get`: get items from a database. In an `MDB_DUPSORT` database it
+/// gets the first data item of the key.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_get(
     txn: *mut MDB_txn,
@@ -55,7 +64,7 @@ pub unsafe extern "C" fn mdb_get(
         |rt| {
             match rt.get(Dbi::from_raw(dbi), key) {
                 Ok(Some(value)) => {
-                    // SAFETY: data is non-NULL and writable (lmdb.h); the
+                    // SAFETY: data is non-NULL and writable (lmdb.h). The
                     // value lives in the map until the transaction ends.
                     unsafe { output(data, value) };
                     Ok(())
@@ -69,8 +78,8 @@ pub unsafe extern "C" fn mdb_get(
     result.err().unwrap_or(SUCCESS)
 }
 
-/// The persistent flags of `dbi` for a new cursor (the free DB has none
-/// that matter here).
+/// Returns the persistent flags of `dbi` for a new cursor. The free DB
+/// has none that matter here.
 fn cursor_db_flags(txn: &dyn Transaction, dbi: MDB_dbi) -> c_uint {
     if dbi == FREE_DBI {
         return 0;
@@ -78,15 +87,19 @@ fn cursor_db_flags(txn: &dyn Transaction, dbi: MDB_dbi) -> c_uint {
     txn.db_flags(Dbi::from_raw(dbi)).map_or(0, |f| f.bits())
 }
 
-/// `mdb_cursor_open`: create a cursor handle. `EINVAL` for a reset
-/// transaction (C: `TXN_DBI_EXIST` fails) and for the free DB in a write
-/// transaction (as in C).
+/// `mdb_cursor_open`: create a cursor handle.
 ///
-/// A cursor of a write transaction is closed (freed) when the transaction
-/// ends, unless `mdb_cursor_close` closed it before, as in C; it stays
-/// valid across all changes made in the transaction. A cursor of a
-/// read-only transaction must be closed explicitly, also after its
-/// transaction ended.
+/// Returns `EINVAL` in two cases:
+///
+/// * A reset transaction. In C, `TXN_DBI_EXIST` fails for it.
+/// * The free DB in a write transaction, as in C.
+///
+/// A cursor of a write transaction is closed and freed when the
+/// transaction ends, unless `mdb_cursor_close` closed it before, as in C.
+/// It stays valid across all changes made in the transaction.
+///
+/// A cursor of a read-only transaction must be closed explicitly, also
+/// after its transaction ended.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_open(
     txn: *mut MDB_txn,
@@ -131,22 +144,26 @@ pub unsafe extern "C" fn mdb_cursor_open(
     }
 }
 
-/// `mdb_cursor_close`: close a cursor handle. For a read-only transaction
-/// valid before or after the transaction ended; a cursor of a write
-/// transaction must be closed before the transaction ends (it is freed
-/// with it), as in C.
+/// `mdb_cursor_close`: close a cursor handle.
+///
+/// A cursor of a read-only transaction may be closed before or after the
+/// transaction ended. A cursor of a write transaction must be closed
+/// before the transaction ends, because it is freed with the
+/// transaction, as in C.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_close(cursor: *mut MDB_cursor) {
     if let Some(c) = NonNull::new(cursor) {
-        // SAFETY: a live handle from mdb_cursor_open; lmdb.h forbids using
+        // SAFETY: a live handle from mdb_cursor_open. lmdb.h forbids using
         // it afterwards.
         unsafe { MDB_cursor::close(c) };
     }
 }
 
-/// `mdb_cursor_renew`: renew a cursor handle on a (new) read-only
-/// transaction, for the same database. The previous transaction may be
-/// live or ended. `EINVAL` for a cursor of a write transaction or a write
+/// `mdb_cursor_renew`: renew a cursor handle on a read-only transaction,
+/// for the same database. The transaction may be a new one. The previous
+/// transaction may be live or ended.
+///
+/// Returns `EINVAL` for a cursor of a write transaction, and for a write
 /// transaction `txn`, as in C.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_renew(txn: *mut MDB_txn, cursor: *mut MDB_cursor) -> c_int {
@@ -162,8 +179,9 @@ pub unsafe extern "C" fn mdb_cursor_renew(txn: *mut MDB_txn, cursor: *mut MDB_cu
     let dbi = c.dbi();
     let of_write_txn = c.txn().is_some_and(|o| !o.is_read_only());
     if c.write_id().is_some() || of_write_txn || !t.is_read_only() {
-        // C: C_UNTRACK cursor (also one mdb_txn_prepare closed) or a
-        // transaction with mt_cursors.
+        // In C this is a C_UNTRACK cursor, or a transaction with
+        // mt_cursors. A cursor that mdb_txn_prepare closed is a C_UNTRACK
+        // cursor too.
         return EINVAL;
     }
     let result = t.with_read(EINVAL, |rt| {
@@ -177,27 +195,33 @@ pub unsafe extern "C" fn mdb_cursor_renew(txn: *mut MDB_txn, cursor: *mut MDB_cu
     result.err().unwrap_or(SUCCESS)
 }
 
-/// `mdb_cursor_txn`: the cursor's transaction handle (NULL once that
-/// read-only transaction was committed or aborted).
+/// `mdb_cursor_txn`: returns the cursor's transaction handle. Returns NULL
+/// once that read-only transaction was reset, committed or aborted, until
+/// `mdb_cursor_renew` binds the cursor again.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_txn(cursor: *mut MDB_cursor) -> *mut MDB_txn {
     // SAFETY: cursor is NULL or a live handle (lmdb.h).
     unsafe { MDB_cursor::from_ptr(cursor) }.map_or(ptr::null_mut(), MDB_cursor::txn_ptr)
 }
 
-/// `mdb_cursor_dbi`: the cursor's database handle (0 for NULL; C would
-/// crash).
+/// `mdb_cursor_dbi`: returns the cursor's database handle. Returns 0 for
+/// NULL, where C would crash.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_dbi(cursor: *mut MDB_cursor) -> MDB_dbi {
     // SAFETY: cursor is NULL or a live handle (lmdb.h).
     unsafe { MDB_cursor::from_ptr(cursor) }.map_or(0, MDB_cursor::dbi)
 }
 
-/// Whether C's `mdb_cursor_get` stores the key for `op`. It leaves the
-/// caller's key alone for exact-match lookups and `MDB_GET_MULTIPLE`, for
-/// `MDB_FIRST_DUP`/`MDB_LAST_DUP` when the item has duplicates (`has_dups`,
-/// after the operation, which does not change the item), and for
-/// `MDB_PREV_MULTIPLE` when the cursor was positioned before (`was_init`).
+/// Whether C's `mdb_cursor_get` stores the key for `op`.
+///
+/// C leaves the caller's key alone in these cases:
+///
+/// * The exact-match lookups and `MDB_GET_MULTIPLE`.
+/// * `MDB_FIRST_DUP` and `MDB_LAST_DUP` when the item has duplicates.
+///   `has_dups` says so. It is asked after the operation, which does not
+///   change the item.
+/// * `MDB_PREV_MULTIPLE` when the cursor was positioned before the
+///   operation. `was_init` says so.
 fn writes_key(
     op: CursorOp,
     was_init: impl FnOnce() -> bool,
@@ -211,7 +235,8 @@ fn writes_key(
     }
 }
 
-/// Whether `op` needs a `data` argument (`EINVAL` if NULL).
+/// Whether `op` needs a `data` argument. A NULL `data` then gives
+/// `EINVAL`.
 fn requires_data(op: CursorOp) -> bool {
     matches!(
         op,
@@ -233,10 +258,16 @@ fn raw_entry(e: Option<(&[u8], &[u8])>) -> Option<(MDB_val, MDB_val)> {
 /// `mdb_cursor_get`: retrieve by cursor.
 ///
 /// `MDB_SET`, `MDB_SET_KEY`, `MDB_SET_RANGE`, `MDB_GET_BOTH` and
-/// `MDB_GET_BOTH_RANGE` read `key` (and the `GET_BOTH` ones `data`); every
-/// operation stores its results in the non-NULL arguments. `MDB_BAD_TXN`
-/// if the transaction was reset, has an active child or failed (checked
-/// before the operation, as in C); `EINVAL` if it ended.
+/// `MDB_GET_BOTH_RANGE` read `key`. The two `GET_BOTH` operations also
+/// read `data`. Every operation stores its results in the arguments that
+/// are not NULL.
+///
+/// Returns `MDB_BAD_TXN` if the transaction was reset or failed. That is
+/// checked before the operation, as in C. Returns `EINVAL` if the
+/// transaction ended.
+///
+/// A cursor of a transaction with an active child works through that
+/// child, as in C (`mdb_cursor_shadow`).
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_get(
     cursor: *mut MDB_cursor,
@@ -250,8 +281,9 @@ pub unsafe extern "C" fn mdb_cursor_get(
     };
     let result = c.with_cursor(|access| {
         // C checks MDB_TXN_BLOCKED before the operation and its arguments.
-        // with_cursor has checked for a reset read transaction and an
-        // active child; a failed write transaction is the core's to say.
+        // with_cursor has checked for a reset read transaction, and has
+        // picked the innermost active child for a write cursor. Whether a
+        // write transaction has failed is for the core to say.
         if let CursorAccess::Write(w, _) = &access {
             w.check_usable().map_err(|e| e.to_err_code())?;
         }
@@ -301,8 +333,9 @@ pub unsafe extern "C" fn mdb_cursor_get(
                     // SAFETY: key is non-NULL and writable (lmdb.h).
                     unsafe { *key = k };
                 }
-                // MDB_GET_MULTIPLE with nothing to fetch: C returns success
-                // and leaves `data` untouched (KNOWN_C_BUGS.md row 8).
+                // When MDB_GET_MULTIPLE has nothing to fetch, C returns
+                // success and leaves `data` untouched (KNOWN_C_BUGS.md
+                // row 8).
                 if !(op == CursorOp::GetMultiple && d.mv_size == 0) && !data.is_null() {
                     // SAFETY: data is non-NULL and writable (lmdb.h).
                     unsafe { *data = d };
@@ -316,8 +349,9 @@ pub unsafe extern "C" fn mdb_cursor_get(
     result.err().unwrap_or(SUCCESS)
 }
 
-/// `mdb_cursor_count`: return the count of duplicates for the current key
-/// (`MDB_DUPSORT` only, `MDB_INCOMPATIBLE` otherwise).
+/// `mdb_cursor_count`: return the count of duplicates for the current key.
+/// This is for `MDB_DUPSORT` databases only. Other databases give
+/// `MDB_INCOMPATIBLE`.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_cursor_count(cursor: *mut MDB_cursor, countp: *mut usize) -> c_int {
     // SAFETY: cursor is NULL or a live handle (lmdb.h).

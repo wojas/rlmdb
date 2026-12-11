@@ -1,22 +1,32 @@
 //! Adapting C comparison functions (`MDB_cmp_func`) to the Rust core's
 //! comparators.
 //!
-//! The core takes a plain `fn(&[u8], &[u8]) -> Ordering` ([`CmpFn`]), which
-//! cannot carry a C function pointer. Design: a fixed table of
-//! [`SLOTS`] trampolines, each a distinct Rust `fn` that calls the C
-//! function stored in its own slot of a global table. `mdb_set_compare`
-//! looks the C function up in the table (or claims a free slot for it) and
-//! installs the matching trampoline with `Environment::set_compare`.
+//! The core takes a plain `fn(&[u8], &[u8]) -> Ordering` ([`CmpFn`]). Such
+//! a function cannot carry a C function pointer.
+//!
+//! # Design
+//!
+//! There is a fixed table of [`SLOTS`] trampolines. Each trampoline is a
+//! distinct Rust `fn` that calls the C function stored in its own slot of
+//! a global table. `mdb_set_compare` looks the C function up in the table,
+//! or claims a free slot for it. It then installs the matching trampoline
+//! with `Environment::set_compare`.
 //!
 //! The table is keyed by the C function pointer, not by environment and
-//! DBI: a program has a handful of distinct comparison functions, the same
-//! function serves any number of databases and environments, and a slot
-//! never needs to be freed (code addresses stay valid). No thread-local
-//! state is involved, so comparisons work on any thread. More than
-//! [`SLOTS`] distinct functions in one process make `mdb_set_compare` fail
-//! with `ENOMEM`. A trampoline leads back to its C function
-//! ([`c_function_of`]), so the core's comparators are the one record of
-//! which C function orders a database (`mdb_cmp`, `mdb_dcmp`).
+//! DBI. The reasons:
+//!
+//! * A program has a handful of distinct comparison functions.
+//! * The same function serves any number of databases and environments.
+//! * A slot never needs to be freed, because code addresses stay valid.
+//!
+//! No thread-local state is involved, so comparisons work on any thread.
+//!
+//! If a process installs more than [`SLOTS`] distinct functions,
+//! `mdb_set_compare` fails with `ENOMEM`.
+//!
+//! A trampoline leads back to its C function ([`c_function_of`]). The
+//! comparators of the core are therefore the one record of which C
+//! function orders a database. `mdb_cmp` and `mdb_dcmp` read it there.
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -40,9 +50,10 @@ fn call_slot(slot: usize, a: &[u8], b: &[u8]) -> Ordering {
     };
     let a = MDB_val::from_slice(a);
     let b = MDB_val::from_slice(b);
-    // SAFETY: `f` is a comparison function the C program installed with
-    // mdb_set_compare/mdb_set_dupsort; it gets two valid values that live
-    // for the duration of the call and must not modify them (lmdb.h).
+    // SAFETY: `f` is a comparison function that the C program installed
+    // with mdb_set_compare or mdb_set_dupsort. It gets two valid values
+    // that live for the duration of the call. lmdb.h says that it must
+    // not modify them.
     let r = callback::call("a comparison function", || unsafe { f(&a, &b) });
     r.cmp(&0)
 }
@@ -65,13 +76,14 @@ trampolines!(
     62 63
 );
 
-/// The Rust comparator that calls `f`, claiming a table slot for `f` on
-/// first use. `None` if all slots hold other functions.
+/// The Rust comparator that calls `f`. On first use it claims a table
+/// slot for `f`. `None` if all slots hold other functions.
 pub(crate) fn trampoline_for(f: MDB_cmp_func) -> Option<CmpFn> {
     let same = |g: &MDB_cmp_func| *g as usize == f as usize;
     for (slot, cell) in C_FUNCTIONS.iter().enumerate() {
-        // Either the slot already holds `f`, or we claim it for `f`; if
-        // another thread claimed it first, it may have installed `f` too.
+        // Claim the slot for `f` if it is free. Afterwards the slot holds
+        // `f` if it held `f` before, if we claimed it, or if another
+        // thread claimed it first and installed `f` too.
         if cell.get().is_none() {
             let _ = cell.set(f);
         }
@@ -82,8 +94,9 @@ pub(crate) fn trampoline_for(f: MDB_cmp_func) -> Option<CmpFn> {
     None
 }
 
-/// The C function a comparator of the core calls, if it is one of the
-/// trampolines (installed by `mdb_set_compare` / `mdb_set_dupsort`).
+/// The C function that a comparator of the core calls, if the comparator
+/// is one of the trampolines. `mdb_set_compare` and `mdb_set_dupsort`
+/// install trampolines.
 pub(crate) fn c_function_of(cmp: CmpFn) -> Option<MDB_cmp_func> {
     let slot = TRAMPOLINES
         .iter()

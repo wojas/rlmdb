@@ -1,25 +1,32 @@
 //! Scenarios with all three peers of a format at once ([`Peer::all`]): the
-//! C peer of the format's release, Rust, and C on the Rust library. They
-//! take the format, not a pair; `tests/three_peers.rs` (LMDB 0.9) and
-//! `tests/three_peers10.rs` (LMDB 1.0) run them, `tests/external_peer.rs`
-//! with the external peer as a fourth ([`writers`]).
+//! C peer of the format's release, Rust, and C on the Rust library.
+//!
+//! They take the format, not a pair. These tests run them:
+//!
+//! * `tests/three_peers.rs` for LMDB 0.9,
+//! * `tests/three_peers10.rs` for LMDB 1.0,
+//! * `tests/external_peer.rs`, with the external peer as a fourth
+//!   ([`writers`]).
 
 use super::{audit, finish_reader_loop, loop_secs, new_env, Pair, MIB};
 use crate::report::WriterLoopReport;
 use crate::{ensure, Format, Peer, Result};
 
-/// Writer loops of all three implementations at once (one `--nosync`),
-/// next to reader loops of all three, on an environment of `format`: the
-/// writer lock serialises the writers (`#commits` ends at exactly 1 + the
-/// sum of their commits), and every reader sees consistent snapshots
-/// throughout. Audited by all three.
+/// Writer loops of all three implementations at once, next to reader loops
+/// of all three, on an environment of `format`. One writer loop is
+/// `--nosync`.
+///
+/// The writer lock serialises the writers: `#commits` ends at exactly
+/// 1 + the sum of their commits. Every reader sees consistent snapshots
+/// throughout. All three audit the file.
 pub fn three_writers(format: Format) -> Result<()> {
     writers(format, &Peer::all(format))
 }
 
-/// [`three_writers`] with the peers `peers` (the first is the format's C
-/// peer, [`Peer::reference`]; `tests/external_peer.rs` adds
-/// [`Peer::External`]).
+/// [`three_writers`] with the peers `peers`.
+///
+/// The first is the C peer of the format, [`Peer::reference`].
+/// `tests/external_peer.rs` adds [`Peer::External`].
 pub fn writers(format: Format, peers: &[Peer]) -> Result<()> {
     let reference = Peer::reference(format);
     ensure!(

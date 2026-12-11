@@ -5,20 +5,24 @@
 //! mdb_stat [-V] [-n] [-e] [-r[r]] [-f[f[f]]] [-v] [-a|-s subdb] dbpath
 //! ```
 //!
-//! `-v` (C 1.0's option, here for both formats) opens the previous
-//! snapshot (`MDB_PREVSNAPSHOT`); the usage line names it, where C 0.9's
-//! does not know it. C 1.0's tool publishes the previous snapshot in the
-//! lock file of an environment other processes use, which makes their
-//! next commit overwrite the latest one; this one does not
-//! (`KNOWN_C_BUGS.md` row 68).
+//! `-v`, an option of C 1.0 that works here for both formats, opens the
+//! previous snapshot (`MDB_PREVSNAPSHOT`). The usage line names it, where
+//! that of C 0.9 does not know it. The tool of C 1.0 publishes the
+//! previous snapshot in the lock file of an environment that other
+//! processes use, which makes their next commit overwrite the latest one.
+//! This tool does not (`KNOWN_C_BUGS.md` row 68).
 //!
-//! Output and messages are those of the C tool of the environment's format:
-//! for an LMDB 1.0 environment those of 1.0's `mdb_stat` (a `Page size` line
-//! in every database's block, `mdb_dbi_open` in the message, `-a` lists the
-//! records of named databases, whose keys end with a NUL). One deliberate
-//! difference (`KNOWN_C_BUGS.md` row 2): `mdb_stat -r` without `-a`, `-s` or
-//! `-f` exits with 0 on success; C exits with 1 because it returns the
-//! value of the last `fputs` call.
+//! Output and messages are those of the C tool of the format of the
+//! environment. For an LMDB 1.0 environment they are those of the
+//! `mdb_stat` of 1.0:
+//!
+//! * a `Page size` line in the block of every database,
+//! * `mdb_dbi_open` in the message,
+//! * `-a` lists the records of named databases, whose keys end with a NUL.
+//!
+//! One difference is deliberate (`KNOWN_C_BUGS.md` row 2). `mdb_stat -r`
+//! without `-a`, `-s` or `-f` exits with 0 on success. C exits with 1,
+//! because it returns the value of the last `fputs` call.
 
 use rlmdb::{format_reader_list, Dbi, Environment, EnvironmentFlags, Format, Transaction};
 
@@ -139,8 +143,8 @@ fn stat_env(tool: &mut Tool, env: &Environment, o: &Options) -> i32 {
             print_reader_table(out, env);
         }
         if !(o.subname.is_some() || o.all_dbs > 0 || o.free_info > 0) {
-            // C returns the result of the last fputs here, i.e. exits with 1
-            // (KNOWN_C_BUGS.md row 2). Success is 0.
+            // C returns the result of the last fputs here, so it exits
+            // with 1 (KNOWN_C_BUGS.md row 2). Success is 0.
             return 0;
         }
     }
@@ -257,8 +261,8 @@ fn print_reader_table(out: &mut Output, env: &Environment) {
     }
 }
 
-/// `-f`: the "Freelist Status" block; `-ff` adds a summary line per free
-/// list record, `-fff` its page numbers.
+/// `-f`: the "Freelist Status" block. `-ff` adds a summary line per free
+/// list record, and `-fff` its page numbers.
 fn print_freelist<T: Transaction>(
     out: &mut Output,
     format: Format,
@@ -291,11 +295,12 @@ fn print_freelist<T: Transaction>(
     Ok(())
 }
 
-/// A record of the free DB: the transaction that freed the pages and the
-/// page numbers (an `MDB_IDL`: count, then the ids in descending order).
+/// A record of the free DB: the transaction that freed the pages, and the
+/// page numbers. The numbers are an `MDB_IDL`: the count, then the ids in
+/// descending order.
 struct FreeRecord {
     txnid: u64,
-    /// The stored count (C trusts it; we only read the ids that exist).
+    /// The stored count. C trusts it. We only read the ids that exist.
     count: u64,
     ids: Vec<u64>,
 }
@@ -323,8 +328,9 @@ impl FreeRecord {
         }
     }
 
-    /// `-ff`: `"    Transaction T, N pages, maxspan S"`, flagging page
-    /// numbers that are not strictly descending or include a meta page.
+    /// `-ff`: `"    Transaction T, N pages, maxspan S"`. It flags page
+    /// numbers that are not strictly descending or that include a meta
+    /// page.
     fn print_summary(&self, out: &mut Output) {
         let ids = &self.ids;
         let mut bad = "";

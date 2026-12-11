@@ -1,14 +1,18 @@
-//! Key and data comparators: exact ports of `mdb_cmp_memn`, `mdb_cmp_memnr`,
-//! `mdb_cmp_long`, `mdb_cmp_int` and `mdb_cmp_cint` (mdb.c lines 5321-5405),
-//! and the default selection of `mdb_default_cmp` (line 9940).
+//! Key and data comparators. They are exact ports of `mdb_cmp_memn`,
+//! `mdb_cmp_memnr`, `mdb_cmp_long`, `mdb_cmp_int` and `mdb_cmp_cint`
+//! (mdb.c lines 5321-5405), and of the default selection of
+//! `mdb_default_cmp` (line 9940).
 //!
-//! The sort order of every B-tree is defined by these functions, so a Rust
-//! process and a C process must agree bit for bit, including how keys of
-//! different lengths compare. Where the C code would read past the end of a
-//! too-short operand (integer comparators handed odd or mismatched sizes,
-//! which `mdb_put` does not forbid), we treat the missing bytes as zero
-//! instead of reading out of bounds; for well-formed integer keys (all 4 or
-//! all 8 bytes) the result is identical to C.
+//! These functions define the sort order of every B-tree. A Rust process
+//! and a C process must therefore agree bit for bit, including how keys
+//! of different lengths compare.
+//!
+//! There is one deviation. The C code reads past the end of an operand
+//! that is too short. That happens when an integer comparator gets odd or
+//! mismatched sizes, which `mdb_put` does not forbid. Here the missing
+//! bytes count as zero, and nothing is read out of bounds. For well-formed
+//! integer keys (all 4 bytes, or all 8 bytes) the result is identical to
+//! C's.
 
 use std::cmp::Ordering;
 
@@ -29,13 +33,13 @@ pub enum Comparator {
     /// `mdb_cmp_long`: native `size_t` (u64) comparison. Used for the free DB.
     Long,
     /// `mdb_cmp_int`: native `unsigned int` comparison of the first 4 bytes.
-    /// The default for `INTEGERDUP|DUPFIXED`; the cursor code switches to
-    /// [`Comparator::Clong`] for 8-byte items exactly where C does
+    /// It is the default for `INTEGERDUP|DUPFIXED`. For 8-byte items the
+    /// cursor code switches to [`Comparator::Clong`], exactly where C does
     /// (`mdb_xcursor_init1`, `mdb_cursor_set`, `mdb_dcmp`).
     Int,
     /// `mdb_cmp_clong`: `size_t`s of unknown alignment. C defines it as
     /// `mdb_cmp_long` on x86 (`MISALIGNED_OK`) and as `mdb_cmp_cint`
-    /// elsewhere; the two agree on 8-byte operands.
+    /// elsewhere. The two agree on 8-byte operands.
     Clong,
     /// `mdb_cmp_cint`: native unsigned integer of the size of the first
     /// operand, compared 16 bits at a time from the most significant end.
@@ -74,14 +78,15 @@ impl Comparator {
         }
     }
 
-    /// Compares `a` with the stored key `b`, where `b_tail` is `b` followed
-    /// by whatever bytes come after it in its page.
+    /// Compares `a` with the stored key `b`. `b_tail` is `b` followed by
+    /// whatever bytes come after it in its page.
     ///
-    /// The integer comparators read as many bytes of `b` as *they* need
-    /// (`a.len()` for `cint`, 4 or 8 for `int`/`long`), not `b.len()`; when
-    /// `a` is longer than the stored key C therefore reads the bytes that
-    /// follow the key in the page (usually the node's data). Using the tail
-    /// reproduces that exactly instead of padding with zeros.
+    /// The integer comparators read as many bytes of `b` as *they* need,
+    /// not `b.len()`. That is `a.len()` bytes for `cint`, and 4 or 8 for
+    /// `int` and `long`. When `a` is longer than the stored key, C
+    /// therefore reads the bytes that follow the key in the page, which
+    /// are usually the data of the node. Using the tail reproduces that
+    /// exactly, where padding with zeros would not.
     #[inline]
     pub fn compare_in_page(&self, a: &[u8], b: &[u8], b_tail: &[u8]) -> Ordering {
         match self {
@@ -159,11 +164,11 @@ pub fn cmp_memn(a: &[u8], b: &[u8]) -> Ordering {
         // Slice `Ord` for `[u8]` is exactly memcmp + length tie-break.
         return a.cmp(b);
     }
-    // Short keys are compared here, eight bytes at a time as big-endian
-    // integers (which order exactly like memcmp), then byte by byte. The
-    // binary searches compare the search key with a dozen keys per page,
-    // and a call into the C library's memcmp costs more than such a
-    // comparison and makes the search loop spill its registers.
+    // Short keys are compared here: eight bytes at a time as big-endian
+    // integers, which order exactly like memcmp, and then byte by byte.
+    // The binary searches compare the search key with a dozen keys per
+    // page. A call into the C library's memcmp costs more than such a
+    // comparison, and it makes the search loop spill its registers.
     let (a8, b8) = (&a[..common], &b[..common]);
     let mut words_a = a8.chunks_exact(8);
     let mut words_b = b8.chunks_exact(8);
@@ -182,8 +187,8 @@ pub fn cmp_memn(a: &[u8], b: &[u8]) -> Ordering {
     a.len().cmp(&b.len())
 }
 
-/// Longest common length [`cmp_memn`] compares itself; longer operands go
-/// to memcmp, which is faster on long common prefixes.
+/// The longest common length that [`cmp_memn`] compares itself. Longer
+/// operands go to memcmp, which is faster on long common prefixes.
 const MEMN_INLINE_MAX: usize = 32;
 
 /// `mdb_cmp_memnr`: compare bytes from the end backwards over the common
@@ -200,7 +205,7 @@ pub fn cmp_memnr(a: &[u8], b: &[u8]) -> Ordering {
 }
 
 /// `mdb_cmp_long`: compares the first 8 bytes of each operand as native
-/// `u64`s (missing bytes count as zero).
+/// `u64`s. Missing bytes count as zero.
 #[inline]
 pub fn cmp_long(a: &[u8], b: &[u8]) -> Ordering {
     native_u64(a).cmp(&native_u64(b))
@@ -247,10 +252,10 @@ fn native_u32(buf: &[u8]) -> u32 {
 }
 
 /// `mdb_cmp_cint`: both operands are taken to be `a.len()` bytes long and
-/// compared as unsigned 16-bit words starting from the most significant
-/// word (the last one on little-endian hosts, the first on big-endian
-/// hosts). For 4- and 8-byte operands this equals a native integer
-/// comparison.
+/// compared as unsigned 16-bit words, starting from the most significant
+/// word. That is the last word on little-endian hosts and the first on
+/// big-endian hosts. For 4- and 8-byte operands this equals a native
+/// integer comparison.
 #[inline]
 pub fn cmp_cint(a: &[u8], b: &[u8]) -> Ordering {
     // Fast paths for the sizes INTEGERKEY is meant for.
@@ -304,9 +309,10 @@ mod tests {
 
     #[test]
     fn memn_is_memcmp_order() {
-        // Every pair of lengths up to twice the inline limit, sharing
-        // every possible prefix, random bytes after it: the same order as
-        // slices (memcmp, then length).
+        // For every pair of lengths up to twice the inline limit, and for
+        // every possible length of a shared prefix, with random bytes
+        // after the prefix: the order must be that of slices, which is
+        // memcmp and then length.
         let mut seed = 0x5eed_u64;
         let mut byte = || {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -359,10 +365,10 @@ mod tests {
         assert_eq!(Comparator::Clong.compare(&l(5), &l(5)), Equal);
     }
 
-    /// Literal port of both `mdb_cmp_cint` loops over padded buffers (the
-    /// host's: from the last 16-bit word backwards on little-endian hosts,
-    /// from the first forwards on big-endian ones), to check the generic
-    /// path on even sizes other than 4/8.
+    /// A literal port of both `mdb_cmp_cint` loops, over padded buffers.
+    /// It checks the generic path on even sizes other than 4 and 8. The
+    /// loop of the host is used: from the last 16-bit word backwards on
+    /// little-endian hosts, from the first forwards on big-endian ones.
     fn c_cint(a: &[u8], b: &[u8]) -> i32 {
         let n = a.len() / 2;
         let w = |buf: &[u8], i: usize| -> i32 {
@@ -415,10 +421,10 @@ mod tests {
     #[cfg(target_endian = "little")]
     #[test]
     fn cint_short_operand_on_le() {
-        // b shorter than a: missing bytes count as zero...
+        // b is shorter than a. The missing bytes count as zero ...
         assert_eq!(cmp_cint(&[0, 0, 0, 0, 0, 1], &[5, 0]), Greater);
-        // ...unless the bytes after the key in its page are known, which C
-        // would read: here the tail makes b's top word 7 > 1.
+        // ... unless the bytes after the key in its page are known. C
+        // would read them. Here the tail makes the top word of b 7 > 1.
         let tail = [5u8, 0, 0, 0, 0, 7];
         assert_eq!(
             Comparator::Cint.compare_in_page(&[0, 0, 0, 0, 0, 1], &tail[..2], &tail),
@@ -429,12 +435,13 @@ mod tests {
     #[cfg(target_endian = "big")]
     #[test]
     fn cint_short_operand_on_be() {
-        // b shorter than a: the first word decides on big-endian hosts...
+        // b is shorter than a. On big-endian hosts the first word decides
+        // ...
         assert_eq!(cmp_cint(&[0, 5, 0, 0, 0, 0], &[0, 5]), Equal);
         assert_eq!(cmp_cint(&[0, 6, 0, 0, 0, 0], &[0, 5]), Greater);
-        // ...then the missing bytes count as zero, unless the bytes after
-        // the key in its page are known, which C would read: here the tail
-        // makes b's last word 7 > 1.
+        // ... and then the missing bytes count as zero. That changes when
+        // the bytes after the key in its page are known, which C would
+        // read. Here the tail makes the last word of b 7 > 1.
         assert_eq!(cmp_cint(&[0, 5, 0, 0, 0, 1], &[0, 5]), Greater);
         let tail = [0u8, 5, 0, 0, 0, 7];
         assert_eq!(

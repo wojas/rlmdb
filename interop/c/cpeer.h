@@ -1,16 +1,17 @@
 /* cpeer.h - shared declarations of the C interop peer.
  *
  * `cpeer` implements the peer command protocol documented in
- * interop/README.md using only the public LMDB API (lmdb.h), except for
+ * interop/README.md. It uses only the public LMDB API (lmdb.h), except for
  * `check-freelist`, which reads the data file directly to audit page usage.
- * A Rust peer (`rpeer`) implements the same protocol; the test harness runs
+ * A Rust peer (`rpeer`) implements the same protocol. The test harness runs
  * both against one environment and compares what they see.
  *
  * Files:
  *   cpeer.c           main(), option parsing, env open helpers
  *   dataset.c         the deterministic data set (keys, values, comparators)
  *   cpeer_data.c      fill, verify, delete, drop, dump
- *   cpeer_loops.c     hold-reader, hold-env, hold-writer, writer-loop, reader-loop
+ *   cpeer_loops.c     hold-reader, hold-env, hold-writer, prepare, rollback,
+ *                     writer-loop, reader-loop
  *   cpeer_misc.c      create, stat, readers, reader-check, copy, nested-test, gen
  *   cpeer_pagewalk.c  check-freelist (raw page walk of a pinned snapshot)
  */
@@ -58,7 +59,7 @@ struct dataset {
 uint32_t fmix32(uint32_t h);
 uint64_t splitmix64(uint64_t *state);
 
-/* Fill in defaults that depend on the flags; returns 0 or an error message. */
+/* Fill in defaults that depend on the flags. Returns 0 or an error message. */
 const char *ds_finish(struct dataset *ds);
 size_t ds_key(const struct dataset *ds, uint32_t i, unsigned char *buf);
 uint32_t ds_ndups(const struct dataset *ds, uint32_t i);
@@ -138,13 +139,13 @@ void parse_dataset_args(struct opts *o, int first);
 
 /* Open the environment named by o->pos[0] (path) with the global options. */
 MDB_env *open_env(const struct opts *o, unsigned int extra_flags);
-/* Is `env` (open) an LMDB 1.0 environment? cpeer: never, cpeer10: always,
- * cpeer_capi: as rlmdb_env_get_format() says. */
+/* Is the open environment `env` an LMDB 1.0 environment? Never in cpeer,
+ * always in cpeer10. In cpeer_capi it is what rlmdb_env_get_format() says. */
 int env_is_10(MDB_env *env);
 /* The name of the named DB whose record in the main DB has key `key`, as
- * a malloc'd C string, or NULL if `key` cannot be a DB name: a name has no
- * NUL byte, and in LMDB 1.0 the key is the name with its terminating NUL
- * (0.9: without). */
+ * a malloc'd C string. NULL if `key` cannot be a DB name. A name has no
+ * NUL byte. In LMDB 1.0 the key is the name with its terminating NUL, in
+ * 0.9 without. */
 char *subdb_name(int v10, const MDB_val *key);
 /* Parse an unsigned number, or die with a usage error. */
 uint64_t parse_u64(const char *s, const char *what);
@@ -173,8 +174,9 @@ int cmd_hold_env(struct opts *o);
 int cmd_hold_writer(struct opts *o);
 int cmd_prepare(struct opts *o);
 int cmd_rollback(struct opts *o);
-/* Whether the library has LMDB 1.0's two-phase commit (mdb_txn_prepare,
- * mdb_env_rollback): cpeer10 and cpeer_capi, not cpeer (LMDB 0.9). */
+/* Whether the library has the two-phase commit of LMDB 1.0
+ * (mdb_txn_prepare, mdb_env_rollback). cpeer10 and cpeer_capi have it.
+ * cpeer, which is LMDB 0.9, does not. */
 #if MDB_VERSION_MAJOR >= 1 || defined(LMDB_RUST)
 #define HAVE_TWO_PHASE_COMMIT 1
 #else
@@ -182,8 +184,9 @@ int cmd_rollback(struct opts *o);
 #endif
 #if defined(LMDB_RUST) && MDB_VERSION_MAJOR < 1
 /* cpeer_capi is compiled against LMDB 0.9's lmdb.h, which does not
- * declare them; librlmdb exports LMDB 1.0's functions (rlmdb.h declares
- * only rlmdb's own). mdb_size_t is size_t on every supported platform. */
+ * declare them. librlmdb exports the functions of LMDB 1.0, and rlmdb.h
+ * declares only rlmdb's own. mdb_size_t is size_t on every supported
+ * platform. */
 int mdb_txn_prepare(MDB_txn *txn);
 int mdb_env_rollback(MDB_env *env, size_t txnid);
 #endif
@@ -195,12 +198,12 @@ int cmd_copy(struct opts *o);
 int cmd_gen(struct opts *o);
 
 /* Put the data set o->ds into DB dbi in the write transaction txn, in index
- * order (fill without its options). */
+ * order. This is fill without its options. */
 void fill_in_txn(MDB_txn *txn, MDB_dbi dbi, const struct opts *o);
 
-/* Verify the data set `ds` inside an existing transaction (shared by verify
- * and hold-reader --verify). Returns 0, or EXIT_MISMATCH after printing the
- * first difference to stderr. */
+/* Verify the data set `ds` inside an existing transaction. verify and
+ * hold-reader --verify share it. Returns 0, or EXIT_MISMATCH after printing
+ * the first difference to stderr. */
 int verify_in_txn(MDB_txn *txn, const struct dataset *ds, int quiet);
 
 #endif /* CPEER_H */

@@ -1,17 +1,22 @@
 //! The data-file format functions of `include/rlmdb.h`:
 //! `rlmdb_env_set_format`, `rlmdb_env_get_format`, `rlmdb_sniff_format`,
 //! `rlmdb_set_default_format` and `rlmdb_env_set_pagesize`
-//! (`DUAL_FORMAT.md` §4.4). C LMDB has none of them: a C library
-//! handles one format only. (`rlmdb_env_set_pagesize` is LMDB 1.0's
-//! `mdb_env_set_pagesize`, which [`crate::v10`] exports too.)
+//! (`DUAL_FORMAT.md` §4.4).
 //!
-//! Formats are numbered as in `rlmdb.h`: [`RLMDB_FORMAT_09`] (LMDB 0.9,
-//! `MDB_DATA_VERSION 1`), [`RLMDB_FORMAT_10`] (LMDB 1.0, `MDB_DATA_VERSION
-//! 3`) and [`RLMDB_FORMAT_UNKNOWN`] for "none". The decisions are the core's
-//! ([`rlmdb::EnvironmentBuilder::format`], [`rlmdb::sniff_format`],
-//! [`rlmdb::set_default_format`]); an existing data file always keeps its
-//! format, and asking for the other one makes `mdb_env_open` fail with
-//! `MDB_VERSION_MISMATCH`.
+//! C LMDB has none of them, because a C library handles one format only.
+//! The exception is `rlmdb_env_set_pagesize`. It is LMDB 1.0's
+//! `mdb_env_set_pagesize`, which [`crate::v10`] exports too.
+//!
+//! Formats are numbered as in `rlmdb.h`:
+//!
+//! * [`RLMDB_FORMAT_09`]: LMDB 0.9, `MDB_DATA_VERSION 1`.
+//! * [`RLMDB_FORMAT_10`]: LMDB 1.0, `MDB_DATA_VERSION 3`.
+//! * [`RLMDB_FORMAT_UNKNOWN`]: no format.
+//!
+//! The decisions are the core's ([`rlmdb::EnvironmentBuilder::format`],
+//! [`rlmdb::sniff_format`], [`rlmdb::set_default_format`]). An existing
+//! data file always keeps its format. Asking for the other one makes
+//! `mdb_env_open` fail with `MDB_VERSION_MISMATCH`.
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uint};
@@ -54,10 +59,12 @@ fn format_of(n: c_uint) -> Result<Option<Format>, c_int> {
     }
 }
 
-/// `rlmdb_env_set_format`: the format `mdb_env_open` uses for a new data
-/// file and requires of an existing one; `RLMDB_FORMAT_UNKNOWN` removes the
-/// request again. `EINVAL` after the open, for a NULL handle, and for
-/// other values.
+/// `rlmdb_env_set_format`: sets the format that `mdb_env_open` uses for a
+/// new data file and requires of an existing one. `RLMDB_FORMAT_UNKNOWN`
+/// removes the request again.
+///
+/// Returns `EINVAL` after the open, for a NULL handle, and for other
+/// values.
 #[no_mangle]
 pub unsafe extern "C" fn rlmdb_env_set_format(env: *mut MDB_env, format: c_uint) -> c_int {
     // SAFETY: env is NULL or a live handle (rlmdb.h).
@@ -76,9 +83,10 @@ pub unsafe extern "C" fn rlmdb_env_set_format(env: *mut MDB_env, format: c_uint)
     }
 }
 
-/// `rlmdb_env_get_format`: the format of the open environment, or before
-/// `mdb_env_open` the one requested with [`rlmdb_env_set_format`]
-/// (`RLMDB_FORMAT_UNKNOWN` if none). `EINVAL` for NULL arguments.
+/// `rlmdb_env_get_format`: the format of the open environment. Before
+/// `mdb_env_open` it is the format requested with
+/// [`rlmdb_env_set_format`], or `RLMDB_FORMAT_UNKNOWN` if none was
+/// requested. Returns `EINVAL` for NULL arguments.
 #[no_mangle]
 pub unsafe extern "C" fn rlmdb_env_get_format(env: *mut MDB_env, format: *mut c_uint) -> c_int {
     // SAFETY: env is NULL or a live handle (rlmdb.h).
@@ -98,14 +106,25 @@ pub unsafe extern "C" fn rlmdb_env_get_format(env: *mut MDB_env, format: *mut c_
 }
 
 /// `rlmdb_sniff_format`: the format of the data file of the environment
-/// at `path` (a directory, or with `MDB_NOSUBDIR` in `flags` the data
-/// file; other flags are ignored), read from its first meta page without
-/// opening the environment or touching its lock file.
-/// `RLMDB_FORMAT_UNKNOWN` if there is no data file or it is empty (a new
-/// environment). `MDB_VERSION_MISMATCH` for the version 2 files of lmdb-js
-/// prerelease builds, `MDB_INVALID` for a file that is not an LMDB data
-/// file, an `errno` value if it cannot be read, `EINVAL` for NULL
-/// arguments. On error `*format` is not changed.
+/// at `path`.
+///
+/// `path` is a directory, or the data file itself with `MDB_NOSUBDIR` in
+/// `flags`. Other flags are ignored. The format is read from the first
+/// meta page of the file. The environment is not opened and its lock file
+/// is not touched.
+///
+/// The result is `RLMDB_FORMAT_UNKNOWN` if there is no data file or the
+/// file is empty, that is, for a new environment.
+///
+/// Errors:
+///
+/// * `MDB_VERSION_MISMATCH` for the version 2 files of lmdb-js prerelease
+///   builds;
+/// * `MDB_INVALID` for a file that is not an LMDB data file;
+/// * an `errno` value if the file cannot be read;
+/// * `EINVAL` for NULL arguments.
+///
+/// On error `*format` is not changed.
 #[no_mangle]
 pub unsafe extern "C" fn rlmdb_sniff_format(
     path: *const c_char,
@@ -128,10 +147,12 @@ pub unsafe extern "C" fn rlmdb_sniff_format(
     }
 }
 
-/// `rlmdb_set_default_format`: the format of new environments of this
-/// process that do not request one ([`rlmdb::set_default_format`]; it
-/// takes precedence over the experimental `RLMDB_DEFAULT_FORMAT`
-/// variable). `RLMDB_FORMAT_UNKNOWN` removes the process default; `EINVAL`
+/// `rlmdb_set_default_format`: sets the format of new environments of
+/// this process that do not request one ([`rlmdb::set_default_format`]).
+/// It takes precedence over the experimental `RLMDB_DEFAULT_FORMAT`
+/// variable.
+///
+/// `RLMDB_FORMAT_UNKNOWN` removes the process default. Returns `EINVAL`
 /// for other values.
 #[no_mangle]
 pub unsafe extern "C" fn rlmdb_set_default_format(format: c_uint) -> c_int {
@@ -145,21 +166,29 @@ pub unsafe extern "C" fn rlmdb_set_default_format(format: c_uint) -> c_int {
 }
 
 /// `rlmdb_env_set_pagesize`: LMDB 1.0's `mdb_env_set_pagesize` under
-/// rlmdb's prefix, from before rlmdb exported the 1.0 name; both behave
-/// alike (`set_pagesize` of this module).
+/// rlmdb's prefix. Both names behave alike, through `set_pagesize` of
+/// this module. This name is the older one: rlmdb had it before it
+/// exported the 1.0 name.
 #[no_mangle]
 pub unsafe extern "C" fn rlmdb_env_set_pagesize(env: *mut MDB_env, size: c_uint) -> c_int {
     // SAFETY: env is NULL or a live handle (rlmdb.h).
     unsafe { set_pagesize(env, i64::from(size)) }
 }
 
-/// `mdb_env_set_pagesize` (LMDB 1.0, `mdb.c` line 12205): the page size
-/// of a new 1.0 environment, with C 1.0's checks in its order: `EINVAL`
-/// for a NULL handle or after the open, then for a size outside 256 ..
-/// `MAX_PAGESIZE` (65536), then for one that is not a power of two. An
-/// existing environment keeps its page size. LMDB 0.9 has no such call:
-/// `mdb_env_open` fails with `EINVAL` if the environment turns out to be
-/// 0.9 ([`rlmdb::EnvironmentBuilder::page_size`]).
+/// `mdb_env_set_pagesize` (LMDB 1.0, `mdb.c` line 12205): sets the page
+/// size of a new 1.0 environment.
+///
+/// The checks are C 1.0's, in its order. Each returns `EINVAL`:
+///
+/// 1. a NULL handle, or a call after the open;
+/// 2. a size outside 256 .. `MAX_PAGESIZE` (65536);
+/// 3. a size that is not a power of two.
+///
+/// An existing environment keeps its page size.
+///
+/// LMDB 0.9 has no such call. If the environment turns out to be 0.9,
+/// `mdb_env_open` fails with `EINVAL`
+/// ([`rlmdb::EnvironmentBuilder::page_size`]).
 ///
 /// # Safety
 ///
@@ -183,9 +212,10 @@ pub(crate) unsafe fn set_pagesize(env: *mut MDB_env, size: i64) -> c_int {
     SUCCESS
 }
 
-/// The page size a new environment of `format` gets with `page_size` set
-/// by [`rlmdb_env_set_pagesize`]: that size, or the OS page size (C 1.0's
-/// `me_os_psize`), capped at the format's `MAX_PAGESIZE`.
+/// The page size that a new environment of `format` gets. `page_size` is
+/// the size set by [`rlmdb_env_set_pagesize`], if any. Without it, the
+/// size is the OS page size (C 1.0's `me_os_psize`). Either is capped at
+/// the format's `MAX_PAGESIZE`.
 pub(crate) fn new_page_size(format: Format, page_size: Option<usize>) -> usize {
     page_size
         .unwrap_or_else(crate::platform::os_page_size)

@@ -1,32 +1,36 @@
 /* cpeer_pagewalk.c - check-freelist: audit the page usage of a snapshot.
  *
  * Every page 0..last_pg of a committed snapshot is used exactly once (see
- * the comment above MDB_page in mdb.c, and mdb_audit()):
- *   - pages 0 and 1 are the meta pages;
- *   - a page of a B-tree: branch, leaf or overflow page of the free DB, the
- *     main DB, a named DB, or a DUPSORT sub-DB;
- *   - or it is listed in a free DB record (txnid -> [count, pgno...]).
- * Anything else is a leak (page used by nothing) or a double use, and a C
- * writer meeting such a file would sooner or later corrupt data.
+ * the comment above MDB_page in mdb.c, and mdb_audit()). A page is one of:
+ *   - a meta page, which pages 0 and 1 are,
+ *   - a page of a B-tree: a branch, leaf or overflow page of the free DB,
+ *     the main DB, a named DB, or a DUPSORT sub-DB,
+ *   - a page listed in a free DB record (txnid -> [count, pgno...]).
+ * Anything else is a leak (a page used by nothing) or a double use. A C
+ * writer that meets such a file would sooner or later corrupt data.
  *
- * The walk reads the data file with pread() and decodes the on-disk format
- * at the offsets documented in DESIGN.md (LMDB 0.9) and
- * DUAL_FORMAT.md (LMDB 1.0), independently of LMDB's own code, so it
- * doubles as a check of that documentation. The snapshot is pinned with an
- * LMDB read transaction, which keeps writers from reusing its pages while
- * we read them. It also checks every B-tree descriptor (MDB_db) against
- * what the walk found: depth, page counts, entries.
+ * The walk reads the data file with pread(). It decodes the on-disk format
+ * at the offsets documented in DESIGN.md (LMDB 0.9) and DUAL_FORMAT.md
+ * (LMDB 1.0), independently of LMDB's own code. So it doubles as a check
+ * of that documentation. The snapshot is pinned with an LMDB read
+ * transaction, which keeps writers from reusing its pages while the walk
+ * reads them. The walk also checks every B-tree descriptor (MDB_db)
+ * against what it found: depth, page counts, entries.
  *
- * The format is the one of the library this file is compiled against
- * (cpeer: LMDB 0.9, cpeer10: LMDB 1.0), checked at run time in the meta
- * pages. cpeer_capi (built with LMDB_RUST, on rlmdb, which opens both)
- * takes it from meta page 0 instead. A 1.0 snapshot is also checked for what only 1.0 records: every
- * page reachable from it carries the txnid of the transaction that wrote
- * it (mp_txnid in 1..snapshot; not meta pages, which carry 0, nor
- * sub-pages, which the compacting copy leaves as they were while it
- * stamps every page 1), and the MDB_ovpage of an F_BIGDATA node agrees
- * with its overflow run (op_pages == mp_pages, op_txnid in 1..mp_txnid:
- * an in-place overwrite restamps the page but not the reference).
+ * The format is that of the library that this file is compiled against:
+ * LMDB 0.9 in cpeer, LMDB 1.0 in cpeer10. It is checked at run time in the
+ * meta pages. cpeer_capi is built with LMDB_RUST, on rlmdb, which opens
+ * both formats. It takes the format from meta page 0 instead.
+ *
+ * A 1.0 snapshot is also checked for what only 1.0 records:
+ *   - Every page reachable from it carries the txnid of the transaction
+ *     that wrote it, so mp_txnid is in 1..snapshot. Meta pages are
+ *     excepted, because they carry 0. Sub-pages are excepted too: the
+ *     compacting copy leaves them as they were while it stamps every
+ *     page 1.
+ *   - The MDB_ovpage of an F_BIGDATA node agrees with its overflow run:
+ *     op_pages == mp_pages, and op_txnid is in 1..mp_txnid. An in-place
+ *     overwrite restamps the page but not the reference.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -42,7 +46,7 @@
 /* ---- On-disk format (host byte order; see DESIGN.md) -------------------- */
 
 /* What differs between the two data-file formats (DUAL_FORMAT.md §1).
- * The node header, MDB_db and MDB_meta are the same in both; so are the
+ * The node header, MDB_db and MDB_meta are the same in both. So are the
  * last 8 bytes of the page header (mp_pad, mp_flags, mp_lower/mp_upper or
  * mp_pages), which 1.0 moves up by the 8 bytes of mp_txnid. */
 struct layout {
@@ -65,8 +69,8 @@ static const struct layout layouts[2] = {
 	{ "LMDB 1.0", 3, 24, 24, 1, 1, 24, 0 },
 };
 
-/* The format of the lmdb.h this file is compiled against; on rlmdb
- * (LMDB_RUST) the one meta page 0 is in (choose_format()). */
+/* The format of the lmdb.h that this file is compiled against. On rlmdb
+ * (LMDB_RUST) it is the format that meta page 0 is in (choose_format()). */
 #if MDB_VERSION_MAJOR == 0
 #define FORMAT		0
 #elif MDB_VERSION_MAJOR == 1
@@ -236,7 +240,7 @@ mark(struct walker *w, uint64_t pgno, uint64_t n, uint32_t use)
 	}
 }
 
-/* Read n pages starting at pgno; NULL (after reporting) on error. */
+/* Read n pages starting at pgno. Returns NULL on error, after reporting it. */
 static unsigned char *
 load(struct walker *w, uint64_t pgno, uint64_t n)
 {
@@ -261,9 +265,10 @@ load(struct walker *w, uint64_t pgno, uint64_t n)
 }
 
 /* 1.0: a page reachable from the snapshot was written by a transaction of
- * it, so 1 <= mp_txnid <= snapshot txnid (mdb_page_flush stamps the
- * writer's txnid, the compacting copy 1). C 1.0 writers rely on it: a page
- * with a too large mp_txnid looks like their own and is changed in place. */
+ * it, so 1 <= mp_txnid <= snapshot txnid. mdb_page_flush stamps the txnid
+ * of the writer, and the compacting copy stamps 1. C 1.0 writers rely on
+ * this: a page with a too large mp_txnid looks like their own and is
+ * changed in place. */
 static void
 check_txnid(struct walker *w, uint64_t pgno, const unsigned char *page)
 {
@@ -278,7 +283,7 @@ check_txnid(struct walker *w, uint64_t pgno, const unsigned char *page)
 			(unsigned long long)w->txnid);
 }
 
-/* A node of a branch/leaf page; returns 0 if it does not fit in the page. */
+/* A node of a branch/leaf page. Returns 0 if it does not fit in the page. */
 struct node {
 	uint16_t	flags, ksize;
 	uint32_t	dsize;		/* leaf nodes */
@@ -429,12 +434,16 @@ free_record(struct tree *t, const struct node *n, const unsigned char *data)
 	w->free_listed += count;
 }
 
-/* The header of a P_LEAF2 page or sub-page of `size` bytes: packed items
- * of mp_pad bytes, no pointers, no nodes. mp_lower and mp_upper only count
- * (mdb_node_add: mp_lower += sizeof(indx_t), mp_upper -= ksize -
- * sizeof(indx_t), unsigned and stored modulo 2^16), so mp_upper lies past
- * the end of a page of 1-byte items. What holds: the items fit, and
- * SIZELEFT is exactly the space after them. */
+/* The header of a P_LEAF2 page or sub-page of `size` bytes. Such a page
+ * has packed items of mp_pad bytes, no pointers and no nodes.
+ *
+ * mp_lower and mp_upper only count. mdb_node_add does
+ * mp_lower += sizeof(indx_t) and mp_upper -= ksize - sizeof(indx_t),
+ * unsigned and stored modulo 2^16. So mp_upper lies past the end of a page
+ * of 1-byte items.
+ *
+ * What holds: the items fit, and SIZELEFT is exactly the space after
+ * them. */
 static int
 leaf2_ok(const unsigned char *p, size_t size)
 {
@@ -473,8 +482,9 @@ leaf_node(struct tree *t, const struct node *n)
 		t->c.entries += sc.entries;
 		t->c.subdbs++;
 	} else if (f == F_DUPDATA) {
-		/* DUPSORT values in a sub-page inside the node: P_LEAF|P_SUBP
-		 * (|P_LEAF2), and in 0.9 maybe P_DIRTY, which C 0.9 sets */
+		/* DUPSORT values in a sub-page inside the node. Its flags are
+		 * P_LEAF|P_SUBP (|P_LEAF2), and in 0.9 maybe P_DIRTY, which C 0.9
+		 * sets. */
 		const unsigned char *sp = n->data;
 		unsigned int want = P_LEAF | P_SUBP | (t->dupfixed ? P_LEAF2 : 0);
 		if (n->dsize < PAGEHDRSZ || (PG_FLAGS(sp) & ~(unsigned)fmt->subp_dirty) != want ||
@@ -610,8 +620,8 @@ walk_db(struct walker *w, const char *label, const struct db *db, enum tree_kind
 		walk_page(&t, db->root, 1);
 	}
 
-	/* Since ITS#9388 a DUPSORT DB's branch/leaf counts include the pages
-	 * of its sub-DBs; overflow pages never occur in sub-DBs. */
+	/* Since ITS#9388 the branch and leaf counts of a DUPSORT DB include
+	 * the pages of its sub-DBs. Overflow pages never occur in sub-DBs. */
 	want_branch = t.c.branch + t.c.sub_branch;
 	want_leaf = t.c.leaf + t.c.sub_leaf;
 	if (db->branch != want_branch || db->leaf != want_leaf ||
@@ -667,7 +677,7 @@ wrong_format(int k, const unsigned char *buf)
 }
 
 #ifdef LMDB_RUST
-/* rlmdb opens environments of both formats: decode the one whose meta page
+/* rlmdb opens environments of both formats. Decode the one whose meta page
  * is at its place in page 0 (`buf`). */
 static void
 choose_format(const unsigned char *buf)
@@ -741,7 +751,7 @@ cmd_check_freelist(struct opts *o)
 	w.psize = st.ms_psize;
 
 	/* Pin a snapshot, then find its meta page. A concurrent writer may
-	 * already have overwritten it (two commits later); then try again. */
+	 * already have overwritten it, two commits later. Then try again. */
 	for (tries = 0;; tries++) {
 		CHECK(mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
 		txnid = mdb_txn_id(txn);

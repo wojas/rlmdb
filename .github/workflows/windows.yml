@@ -1,47 +1,60 @@
-# Windows x86-64: lints and rustdoc with both Rust toolchains, the tests
-# with MSVC's, the primary one: the platform suite (RLMDB_TEST_SCOPE=
-# platform, see interop/README.md; nightly.yml runs the whole suite on
-# Windows, and ci.yml on Linux x86-64). With MinGW-w64's only what
-# depends on the compilers: that everything compiles (clippy, rustdoc), that
-# the three C libraries build, and that C programs compile, link and run
-# against them (the rlmdb-capi tests, the install test included); the
-# rlmdb, rlmdb-tools, interop and bench tests do not run there, as the
-# compilers are not expected to make a difference to them. The tests build
-# the C reference library from tests/lmdb-c with the toolchain's C compiler:
-# MSVC's cl (found by the cc crate in the runner's Visual Studio) or
-# MinGW-w64's gcc from MSYS2. Formatting does not depend on the platform and
-# is checked in ci.yml.
+# Windows x86-64, with both Rust toolchains.
 #
-# The checkout keeps the repository's line endings (no core.autocrlf): the
-# tests compare files and outputs byte for byte.
+# * MSVC is the primary toolchain. Its job runs the lints, rustdoc and the
+#   tests. The tests are the platform suite (RLMDB_TEST_SCOPE=platform,
+#   see interop/README.md). nightly.yml runs the whole suite on Windows,
+#   and ci.yml on Linux x86-64.
+# * MinGW-w64 runs only what depends on the compilers:
+#   - that everything compiles (clippy, rustdoc),
+#   - that the three C libraries build,
+#   - that C programs compile, link and run against them. These are the
+#     rlmdb-capi tests, the install test included.
+#
+#   The rlmdb, rlmdb-tools, interop and bench tests do not run there. The
+#   compilers are not expected to make a difference to them.
+#
+# The tests build the C reference library from tests/lmdb-c with the C
+# compiler of the toolchain. That is the cl of MSVC, which the cc crate
+# finds in the Visual Studio of the runner, or the gcc of MinGW-w64 from
+# MSYS2. Formatting does not depend on the platform and is checked in
+# ci.yml.
+#
+# The checkout keeps the line endings of the repository (no
+# core.autocrlf). The tests compare files and outputs byte for byte.
 #
 # RLMDB_DEFAULT_FORMAT, RLMDB_FEATURES and RLMDB_IGNORE_ENV are deliberately
-# not set: the tests assume they are unset (see scripts/check-all.sh).
+# not set. The tests assume that they are unset, see scripts/check-all.sh.
 #
-# The tests' environments go to the runner's local disk (TMP and TEMP set to
-# runner.temp, on D: with the workspace) instead of the user's temp
-# directory on C:, the network-backed OS disk. C LMDB's synced writes on
-# Windows are written through (FILE_FLAG_WRITE_THROUGH), which is what the
-# time of its writers is made of (a C 1.0 fill with 256-byte pages: 2.2 s
-# synced, 0.16 s with MDB_NOSYNC, on a local SSD); with the temp directory
-# on C:, C 1.0 writers with 256-byte pages ran past the 120 s command
-# timeout of the interop scenarios. INTEROP_TIMEOUT_SECS gives slow runners
-# a margin on top: even on D:, with the scenarios of all page sizes running
-# in parallel on the runner's four cores, a C 1.0 fill or delete with
-# 256-byte pages has taken over five minutes (a 300 s margin failed three
-# runs out of four). A peer that hangs still fails the test, later. (The
-# MinGW-w64 job runs no interop scenarios and needs no such margin.)
+# The environments of the tests go to the local disk of the runner: TMP
+# and TEMP are set to runner.temp, which is on D: with the workspace. The
+# temp directory of the user is on C:, the OS disk, which is backed by the
+# network.
 #
-# timeout-minutes is about three times a job's usual run (12 to 14 minutes
-# with MSVC, 7 to 9 with MinGW-w64): room for a cold cache and for two
-# commands that run into INTEROP_TIMEOUT_SECS, and a test that hangs
-# outside that limit costs 45 minutes of a runner, not two hours.
+# The synced writes of C LMDB on Windows are written through
+# (FILE_FLAG_WRITE_THROUGH). That is what the time of its writers is made
+# of. On a local SSD, a C 1.0 fill with 256-byte pages takes 2.2 s synced
+# and 0.16 s with MDB_NOSYNC. With the temp directory on C:, C 1.0 writers
+# with 256-byte pages ran past the 120 s command timeout of the interop
+# scenarios.
+#
+# INTEROP_TIMEOUT_SECS gives slow runners a margin on top. Even on D:, a
+# C 1.0 fill or delete with 256-byte pages has taken over five minutes,
+# with the scenarios of all page sizes running in parallel on the four
+# cores of the runner. A margin of 300 s failed three runs out of four. A
+# peer that hangs still fails the test, later. The MinGW-w64 job runs no
+# interop scenarios and needs no such margin.
+#
+# timeout-minutes is about three times the usual run of a job. The usual
+# run takes 12 to 14 minutes with MSVC and 7 to 9 with MinGW-w64. That
+# leaves room for a cold cache and for two commands that run into
+# INTEROP_TIMEOUT_SECS. A test that hangs outside that limit then costs 45
+# minutes of a runner, not two hours.
 name: Windows
 
 on:
-  # Pushes to main and pull requests, not both for a branch with a pull
-  # request (that ran every check twice). A branch without a pull request
-  # runs nothing; start it by hand with workflow_dispatch.
+  # Pushes to main and pull requests. A branch with a pull request does
+  # not trigger both: that once ran every check twice. A branch without a
+  # pull request runs nothing. Start it by hand with workflow_dispatch.
   push:
     branches: [main]
   pull_request:
@@ -61,12 +74,16 @@ jobs:
     steps:
       - name: line endings as committed
         run: git config --global core.autocrlf false
-      # Microsoft Defender scans every file the build and the tests write
-      # and every program they start (each interop test binary starts
-      # hundreds of peer processes, and C's write-through commits write
-      # the tests' environments page by page): not in the workspace (the
-      # build), the runner's temp directory (the tests' environments, and
-      # MSYS2) and the toolchain.
+      # Microsoft Defender scans every file that the build and the tests
+      # write, and every program that they start. Each interop test binary
+      # starts hundreds of peer processes, and the write-through commits
+      # of C write the environments of the tests page by page. So Defender
+      # does not scan:
+      #
+      # * the workspace, for the build,
+      # * the temp directory of the runner, for the environments of the
+      #   tests and for MSYS2,
+      # * the toolchain.
       - name: no Defender scans of the build and the tests
         shell: pwsh
         run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "${{ runner.temp }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"

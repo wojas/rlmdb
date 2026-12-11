@@ -162,9 +162,9 @@ fn errors_and_usage() {
     for argv in cases {
         assert_same("mdb_stat", &argv, b"", dir.path());
     }
-    // getopt's own messages use argv[0] (glibc) or its last component
-    // (macOS): run both with a path as argv[0]. (Windows cannot give a
-    // program an argv[0] other than its own name.)
+    // The messages of getopt itself use argv[0] (glibc) or its last
+    // component (macOS), so both are run with a path as argv[0]. Windows
+    // cannot give a program an argv[0] other than its own name.
     #[cfg(unix)]
     {
         let c = run_with_arg0(Impl::C, "/some/dir/mdb_stat", &args(&["-x", "db"]));
@@ -173,9 +173,9 @@ fn errors_and_usage() {
     }
 }
 
-/// The binaries are `rlmdb_stat` & co. (the tests run them as `mdb_stat`
-/// & co. to compare them with C); run under their own name, their messages
-/// name them so, as C's name themselves after `argv[0]`.
+/// The binaries are `rlmdb_stat` & co. The tests run them as `mdb_stat`
+/// & co. to compare them with C. Run under their own name, their messages
+/// name them so, as those of C name themselves after `argv[0]`.
 #[test]
 fn own_name() {
     for tool in ["mdb_stat", "mdb_dump", "mdb_load", "mdb_copy", "mdb_drop"] {
@@ -221,10 +221,10 @@ fn posixly_correct() {
     }
 }
 
-/// `-r` alone: same output, but exit code 0 where C exits 1
-/// (KNOWN_C_BUGS.md row 2: the result of the last `fputs`, which is 0 with
-/// the Windows C runtime and OpenBSD's libc, so there C exits 0 too). With
-/// `-a`/`-s`/`-f` both exit 0.
+/// `-r` alone: the same output, but exit code 0 where C exits 1
+/// (KNOWN_C_BUGS.md row 2). C's exit code is the result of the last
+/// `fputs`. That is 0 with the Windows C runtime and the libc of OpenBSD,
+/// so C exits 0 there too. With `-a`/`-s`/`-f` both exit 0.
 #[test]
 fn reader_table_exit_code() {
     let dir = tempdir();
@@ -250,13 +250,16 @@ fn reader_table_exit_code() {
     }
 }
 
-/// Database names C's `mdb_dbi_open` refuses: an empty name fails with
-/// `MDB_BAD_VALSIZE` (C's `mdb_cursor_set` rejects the zero-length key);
-/// a name over the 511-byte key limit is `MDB_NOTFOUND` when opening (the
-/// lookup finds nothing) but `MDB_BAD_VALSIZE` when creating (`mdb_load`
-/// opens with `MDB_CREATE`). The C tools are the oracle: the expected
-/// errors are checked in their output, and the Rust tools must print the
-/// same.
+/// Database names that C's `mdb_dbi_open` refuses:
+///
+/// * An empty name fails with `MDB_BAD_VALSIZE`, because C's
+///   `mdb_cursor_set` rejects the zero-length key.
+/// * A name over the 511-byte key limit is `MDB_NOTFOUND` when opening,
+///   because the lookup finds nothing. It is `MDB_BAD_VALSIZE` when
+///   creating: `mdb_load` opens with `MDB_CREATE`.
+///
+/// The C tools are the oracle. The expected errors are checked in their
+/// output, and the Rust tools must print the same.
 #[test]
 fn empty_db_name() {
     let dir = tempdir();

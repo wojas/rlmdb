@@ -1,23 +1,25 @@
-/* rlmdb.h after either lmdb.h, and LMDB 1.0's API from rlmdb's headers.
+/* rlmdb.h after either lmdb.h, and the API of LMDB 1.0 from the headers
+ * of rlmdb.
  *
  *   capi_headers
  *
  * Compiled with warnings as errors, as C and as C++, in three ways, and
  * linked against librlmdb:
  *
- *  - with rlmdb-capi/include alone, whose lmdb.h is LMDB 1.0's: the API
- *    of librlmdb, as a program written for LMDB 1.0 that also uses
- *    rlmdb's functions is built;
- *  - the same with RLMDB_H_ONLY defined: rlmdb.h without an lmdb.h
- *    before it, which then includes the one next to it;
- *  - with the vendored LMDB 0.9 lmdb.h (tests/lmdb-c/0.9) first on the
- *    include path: a program written for LMDB 0.9 that also uses rlmdb's
- *    functions.
+ *  - With rlmdb-capi/include alone, whose lmdb.h is that of LMDB 1.0.
+ *    This is the API of librlmdb, as a program written for LMDB 1.0 that
+ *    also uses the functions of rlmdb is built.
+ *  - The same with RLMDB_H_ONLY defined. That is rlmdb.h without an
+ *    lmdb.h before it, which then includes the one next to it.
+ *  - With the vendored lmdb.h of LMDB 0.9 (tests/lmdb-c/0.9) first on the
+ *    include path. This is a program written for LMDB 0.9 that also uses
+ *    the functions of rlmdb.
  *
  * rlmdb.h must compile after either lmdb.h without defining anything
- * twice. The program takes the address of every function rlmdb.h
- * declares and, with LMDB 1.0's lmdb.h, of the 13 functions 1.0 adds,
- * uses 1.0's types and constants, and calls some of the functions.
+ * twice. The program takes the address of every function that rlmdb.h
+ * declares and, with the lmdb.h of LMDB 1.0, of the 13 functions that 1.0
+ * adds. It uses the types and constants of 1.0, and calls some of the
+ * functions.
  *
  * Prints "capi_headers (LMDB <version> header, <language>): N checks, F
  * failures" and exits 1 on failures.
@@ -114,8 +116,8 @@ static void test_v10_api(void)
 
 	CHECK(sizeof(mdb_size_t) == sizeof(size_t));
 	CHECK(MDB_SIZE_MAX == SIZE_MAX);
-	/* Not passed to printf: MinGW's format checking does not know the
-	 * "I" of Windows' MDB_FMT_Z. */
+	/* Not passed to printf: the format checking of MinGW does not know
+	 * the "I" of the MDB_FMT_Z of Windows. */
 	snprintf(buf, sizeof(buf), "%s|%s", MDB_PRIy(u), MDB_SCNy(x));
 	CHECK(strcmp(buf, MDB_FMT_Z "u|" MDB_FMT_Z "x") == 0 && count == MDB_SIZE_MAX - MDB_SIZE_MAX + 42);
 	CHECK(mcf->mcf_encfunc == encp && mcf->mcf_sumfunc == sump && mcf->mcf_keysize == 32);
@@ -166,8 +168,8 @@ int main(void)
 	CHECK(RLMDB_UNKNOWN_FEATURE == -30600 && RLMDB_FEATURE_IS_FIXED == -30601);
 	CHECK(RLMDB_FEATURE_OFF == 0 && RLMDB_FEATURE_ON == 1 && RLMDB_FEATURE_FIXED == 2);
 
-	/* librlmdb reports rlmdb's version from mdb_version, whichever header
-	 * the program was built with, and the same line as
+	/* librlmdb reports the version of rlmdb from mdb_version, whichever
+	 * header the program was built with. It is the same line as that of
 	 * rlmdb_version_string. */
 	mdb_version(&major, &minor, &patch);
 	CHECK(major == info->rlmdb_major && minor == info->rlmdb_minor &&

@@ -1,7 +1,9 @@
-//! Nested write transactions: the scenarios of the interop C peer's
-//! `nested-test` (interop/c/cpeer_misc.c) written by Rust and checked
-//! by C (and the other way round), plus the cursor and handle rules around
-//! a child transaction.
+//! Nested write transactions.
+//!
+//! The scenarios are those of `nested-test` of the interop C peer
+//! (interop/c/cpeer_misc.c). Rust writes them and C checks them, and the
+//! other way round. The cursor and handle rules around a child transaction
+//! are tested too.
 
 mod common;
 
@@ -127,7 +129,7 @@ fn nested_write(env: &Environment) {
     t.abort();
     expect_no_db(env, "nested2");
 
-    // 5. Page splits: an aborted child with many keys leaves no trace; a
+    // 5. Page splits. An aborted child with many keys leaves no trace. A
     //    committed child whose committed grandchild deletes half of them
     //    leaves the other half.
     let mut t = env.begin_rw_txn().unwrap();
@@ -308,7 +310,7 @@ fn parent_cursors_follow_child_commit_and_restore_on_abort() {
     c.cursor_get(cur, None, None, CursorOp::Next)
         .unwrap()
         .unwrap();
-    // Closing it through the child does nothing (C: it has an mc_backup).
+    // Closing it through the child does nothing. In C it has an mc_backup.
     c.close_cursor(cur);
     assert_eq!(
         cursor_at(&mut c, cur).map(|(k, _)| k),
@@ -400,8 +402,8 @@ fn child_handles_and_failures() {
     assert_eq!(t.get(b, b"x").unwrap(), Some(&b"y"[..]));
     assert_eq!(t.get(a, b"k").unwrap(), Some(&b"g"[..]));
 
-    // Errors that do not fail a transaction leave the child usable;
-    // dropping it aborts it.
+    // Errors that do not fail a transaction leave the child usable.
+    // Dropping it aborts it.
     let mut c = t.begin_nested_txn().unwrap();
     let err = c.put(a, &[], b"v", WriteFlags::empty()).unwrap_err();
     assert_eq!(err.to_err_code(), MdbError::BadValSize.to_err_code());
@@ -424,7 +426,7 @@ fn nested_txn_on_failed_parent_is_refused() {
         .open(dir.path())
         .unwrap();
     let mut t = env.begin_rw_txn().unwrap();
-    // Fill the 1 MiB map: MDB_MAP_FULL fails the transaction.
+    // Fill the 1 MiB map. MDB_MAP_FULL fails the transaction.
     let mut i = 0u32;
     let err = loop {
         if let Err(e) = t.put(Dbi::MAIN, &i.to_be_bytes(), &[0; 1000], WriteFlags::empty()) {
@@ -493,8 +495,8 @@ fn comparator_set_in_child_survives_abort() {
     assert_eq!(keys, [b"c".to_vec(), b"b".to_vec(), b"a".to_vec()]);
 }
 
-/// A nested transaction leaked with `mem::forget` keeps the parent's
-/// pages: the parent then refuses everything, commit included, so nothing
+/// A nested transaction leaked with `mem::forget` keeps the pages of the
+/// parent. The parent then refuses everything, commit included. So nothing
 /// half-written reaches the file.
 #[test]
 fn leaked_child_blocks_the_parent() {
@@ -542,11 +544,13 @@ fn assert_blocked(t: &mut RwTxn<'_>, at: &str) {
     assert_bad_txn(t.begin_nested_txn().map(|_| ()), at);
 }
 
-/// Begins `ends.len() + 1` transactions below `t` (at `level`), each
-/// nested in the one before, each writing `key` and creating a database
-/// `made at <level>`. The innermost is leaked; then the others, innermost
-/// first, must refuse everything and are committed (`true`, which must
-/// fail) or aborted (`false`) as `ends` says.
+/// Begins `ends.len() + 1` transactions below `t`. The first is at
+/// `level`. Each is nested in the one before, writes `key` and creates a
+/// database `made at <level>`, named after its own level.
+///
+/// The innermost is leaked. Then the others, innermost first, must refuse
+/// everything. Each is ended as `ends` says: committed for `true`, which
+/// must fail, or aborted for `false`.
 fn leak_innermost(t: &mut RwTxn<'_>, level: usize, ends: &[bool]) {
     let mut c = t.begin_nested_txn().unwrap();
     let value = format!("level {level}");
@@ -569,9 +573,13 @@ fn leak_innermost(t: &mut RwTxn<'_>, level: usize, ends: &[bool]) {
 }
 
 /// A nested transaction leaked at any depth blocks every ancestor, as a
-/// leaked child blocks its parent: committing one of them fails, aborting
-/// one is safe, the top-level transaction cannot commit (none of the
-/// changes reach the file) and the environment works on.
+/// leaked child blocks its parent.
+///
+/// * Committing one of them fails.
+/// * Aborting one is safe.
+/// * The top-level transaction cannot commit, so none of the changes reach
+///   the file.
+/// * The environment works on.
 #[test]
 fn leaked_descendant_blocks_every_ancestor() {
     let cases: [&[bool]; 6] = [
@@ -651,13 +659,14 @@ fn leaked_descendant_blocks_every_ancestor() {
 /// `P_INVALID`: the root of an empty database.
 const P_INVALID: u64 = u64::MAX;
 
-/// The default key order with the top bit of every byte flipped: bytes from
-/// 0x80 sort before the others.
+/// The default key order with the top bit of every byte flipped. So bytes
+/// from 0x80 sort before the others.
 fn hibit_first(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     a.iter().map(|x| x ^ 0x80).cmp(b.iter().map(|x| x ^ 0x80))
 }
 
-/// The key of database `name` in the main DB (with its NUL in LMDB 1.0).
+/// The key of database `name` in the main DB. In LMDB 1.0 it includes its
+/// NUL.
 fn name_key(format: Format, name: &str) -> Vec<u8> {
     let mut k = name.as_bytes().to_vec();
     if format == Format::V10 {
@@ -667,13 +676,17 @@ fn name_key(format: Format, name: &str) -> Vec<u8> {
 }
 
 /// Begins a write transaction whose main DB is out of order, as
-/// `rlmdb-capi/tests/c/capi_unsorted_main.c` leaves it: "dups" (one item),
-/// "fixed", "ints" and "plain", then the key 89 8a 8b 8c put in an order
-/// that sorts it first. A comparator changed within the transaction is
-/// misuse C does not detect, as it cannot detect one changed between opens
-/// or a damaged file. In the default order a search for "dups" turns left
-/// at "fixed", then at 89 8a 8b 8c, and misses it. Returns the transaction
-/// and the handle of "dups".
+/// `rlmdb-capi/tests/c/capi_unsorted_main.c` leaves it. Returns the
+/// transaction and the handle of "dups".
+///
+/// The main DB holds "dups" (one item), "fixed", "ints" and "plain". Then
+/// the key 89 8a 8b 8c is put in an order that sorts it first. In the
+/// default order a search for "dups" turns left at "fixed", then at
+/// 89 8a 8b 8c, and misses it.
+///
+/// A comparator changed within the transaction is misuse that C does not
+/// detect. It cannot detect one changed between opens or a damaged file
+/// either.
 fn unsorted_main(env: &Environment) -> (RwTxn<'_>, Dbi) {
     let mut t = env.begin_rw_txn().unwrap();
     let dups = t.create_db(Some("dups"), DatabaseFlags::CREATE).unwrap();
@@ -699,8 +712,8 @@ fn unsorted_main(env: &Environment) -> (RwTxn<'_>, Dbi) {
     (t, dups)
 }
 
-/// A main DB record: the key and, for a named database's record (48
-/// bytes), its entries and root.
+/// A record of the main DB: the key and, for the 48-byte record of a named
+/// database, its entries and root.
 type MainRecord = (Vec<u8>, Option<(u64, u64)>);
 
 /// The committed main DB's records in page order.
@@ -716,13 +729,21 @@ fn main_records(env: &Environment) -> Vec<MainRecord> {
     out
 }
 
-/// The page count of an environment written by [`unsorted_main`]: the
-/// pages of the main DB, of every database whose record is in it (read
-/// from the record, as the C page audit does, so a record a search cannot
-/// find counts too), of the free DB and the page numbers it lists must add
-/// up to all pages but the two meta pages. A leaked page breaks it. (The C
-/// page audit, which checks more, runs on the 0.9 environments here, and
-/// on both formats in `rlmdb-capi/tests/capi_unsorted_main.rs`.)
+/// Checks the page count of an environment written by [`unsorted_main`].
+///
+/// These must add up to all pages but the two meta pages:
+///
+/// * the pages of the main DB,
+/// * the pages of every database whose record is in it. The count is read
+///   from the record, as the C page audit does. So a record that a search
+///   cannot find counts too.
+/// * the pages of the free DB,
+/// * the page numbers that the free DB lists.
+///
+/// A leaked page breaks it.
+///
+/// The C page audit checks more. It runs on the 0.9 environments here, and
+/// on both formats in `rlmdb-capi/tests/capi_unsorted_main.rs`.
 fn assert_pages_accounted(env: &Environment, at: &str) {
     let txn = env.begin_ro_txn().unwrap();
     let pages = |s: rlmdb::Stat| s.branch_pages + s.leaf_pages + s.overflow_pages;
@@ -746,11 +767,15 @@ fn assert_pages_accounted(env: &Environment, at: &str) {
     );
 }
 
-/// One of the three runs of `capi_unsorted_main.c`: with `child`, a nested
-/// transaction begins and aborts; with `reuse`, "xa" is created then; the
-/// transaction commits. The main DB's records must be C's, in C's order
-/// (the C program's trace against C 0.9 and C 1.0; its driver compares the
-/// files byte for byte).
+/// One of the three runs of `capi_unsorted_main.c`.
+///
+/// * With `child`, a nested transaction begins and aborts.
+/// * With `reuse`, "xa" is created then.
+/// * The transaction commits.
+///
+/// The records of the main DB must be C's, in C's order. They are those of
+/// the trace of the C program against C 0.9 and C 1.0. The driver of that
+/// program compares the files byte for byte.
 fn unsorted_main_run(format: Format, child: bool, reuse: bool) {
     let at = format!("{format:?}, child {child}, reuse {reuse}");
     let dir = common::tempdir();
@@ -773,14 +798,15 @@ fn unsorted_main_run(format: Format, child: bool, reuse: bool) {
     let names =
         |list: &[&str]| -> Vec<MainRecord> { list.iter().map(|n| (key(n), empty)).collect() };
     let unsorted = (vec![0x89, 0x8a, 0x8b, 0x8c], None);
-    // At commit C puts the record of every database the transaction
-    // changed, all with one cursor, so each search starts on the leaf the
-    // last put left it on: a name the search misses gets a second record
-    // where the search ended.
+    // At commit C puts the record of every database that the transaction
+    // changed, all with one cursor. So each search starts on the leaf that
+    // the last put left the cursor on. A name that the search misses gets
+    // a second record where the search ended.
     let want: Vec<_> = if reuse {
-        // "xa" was put at the front (C's search for it ended on the only
-        // leaf, and "xa" sorts before its first key); at commit "dups" is
-        // found, "fixed" goes to the front and "xa" to the end.
+        // "xa" was put at the front. C's search for it ended on the only
+        // leaf, and "xa" sorts before the first key of that leaf. At
+        // commit "dups" is found, "fixed" goes to the front and "xa" to
+        // the end.
         let mut w = names(&["fixed", "xa"]);
         w.push(unsorted);
         w.push((key("dups"), Some((1, 3))));
@@ -803,14 +829,17 @@ fn unsorted_main_run(format: Format, child: bool, reuse: bool) {
     }
 }
 
-/// A nested transaction that aborts keeps the handles of the databases its
-/// parent has a live view of, as C does (it closes only the handles of
-/// databases the child created, `mdb_dbis_update`): the parent commits,
-/// with its changes to them. Before, the abort looked each up in the
-/// parent's main DB to close the handles of databases that do not exist
-/// there (`KNOWN_C_BUGS.md` row 19), missed "dups" in the main DB out of
-/// order and closed its handle: the commit failed with `MDB_BAD_DBI`, or,
-/// once "xa" had taken the slot, lost the put and leaked its page.
+/// A nested transaction that aborts keeps the handles of the databases
+/// that its parent has a live view of, as C does. C closes only the
+/// handles of databases that the child created (`mdb_dbis_update`). So the
+/// parent commits, with its changes to them.
+///
+/// The abort once looked each one up in the main DB of the parent, to
+/// close the handles of databases that do not exist there
+/// (`KNOWN_C_BUGS.md` row 19). It missed "dups" in the main DB out of
+/// order and closed its handle. The commit then failed with
+/// `MDB_BAD_DBI`. Or, once "xa" had taken the slot, it lost the put and
+/// leaked its page.
 #[test]
 fn child_abort_keeps_parent_handles_in_unsorted_main() {
     for format in [Format::V09, Format::V10] {
@@ -820,12 +849,13 @@ fn child_abort_keeps_parent_handles_in_unsorted_main() {
 }
 
 /// In an LMDB 0.9 file, emptying the main DB removes the records of the
-/// named databases but keeps their handles (`KNOWN_C_BUGS.md` row 21), and
-/// the commit writes back the records of those the transaction changed. A
-/// nested transaction's abort keeps such a handle, as C does: the parent
-/// has a live view of the database. (The abort used to look it up in the
-/// parent's empty main DB and close it; the commit then failed with
-/// `MDB_BAD_DBI`.)
+/// named databases but keeps their handles (`KNOWN_C_BUGS.md` row 21). The
+/// commit writes back the records of those that the transaction changed.
+///
+/// The abort of a nested transaction keeps such a handle, as C does: the
+/// parent has a live view of the database. The abort once looked it up in
+/// the empty main DB of the parent and closed it. The commit then failed
+/// with `MDB_BAD_DBI`.
 #[test]
 fn child_abort_keeps_handles_after_the_parent_emptied_the_main_db() {
     let dir = common::tempdir();
@@ -845,10 +875,11 @@ fn child_abort_keeps_handles_after_the_parent_emptied_the_main_db() {
     expect(&r, x, "b", Some(b"2"), "committed");
 }
 
-/// A new database's record goes where C's `mdb_dbi_open` puts it: with the
-/// cursor its search left on the leaf, whose `mdb_cursor_set` puts a name
-/// before the first key at index 0 (a new search of a main DB out of order
-/// put "xa" last).
+/// The record of a new database goes where C's `mdb_dbi_open` puts it. C
+/// puts it with the cursor that its search left on the leaf. The
+/// `mdb_cursor_set` of that search puts a name before the first key at
+/// index 0. rlmdb once made a new search, which put "xa" last in a main
+/// DB out of order.
 #[test]
 fn new_database_record_goes_where_c_puts_it_in_unsorted_main() {
     for format in [Format::V09, Format::V10] {
@@ -856,11 +887,13 @@ fn new_database_record_goes_where_c_puts_it_in_unsorted_main() {
     }
 }
 
-/// What row 19's abort still does in a nested transaction: a handle the
-/// child opened for a database that exists only because the child created
-/// it, registered again (without `DB_NEW`) after its first handle was
-/// closed and that slot reused, is closed when the child aborts. Otherwise
-/// it would name nothing, and `create_db` in the parent would return it.
+/// What the abort of row 19 still does in a nested transaction.
+///
+/// The child creates a database, so it exists only because of the child.
+/// Its first handle is closed and that slot is reused. The child then
+/// opens the database again, and the handle is registered without
+/// `DB_NEW`. That handle is closed when the child aborts. Otherwise it
+/// would name nothing, and `create_db` in the parent would return it.
 #[test]
 fn child_abort_closes_the_handle_of_a_database_only_the_child_had() {
     for format in [Format::V09, Format::V10] {
@@ -875,8 +908,8 @@ fn child_abort_closes_the_handle_of_a_database_only_the_child_had() {
         let mut c = t.begin_nested_txn().unwrap();
         let x1 = c.create_db(Some("x"), DatabaseFlags::CREATE).unwrap();
         env.close_db(x1);
-        // "y" takes the slot, so "x" is found in the main DB and registered
-        // in another, as a database that existed before.
+        // "y" takes the slot. So "x" is found in the main DB and registered
+        // in another slot, as a database that existed before.
         assert_eq!(c.open_db(Some("y")).unwrap(), x1);
         let x2 = c.open_db(Some("x")).unwrap();
         assert_ne!(x2, x1);
@@ -892,16 +925,19 @@ fn child_abort_closes_the_handle_of_a_database_only_the_child_had() {
     }
 }
 
-/// What row 19's abort still does in a nested transaction for a database
-/// another transaction deleted after its handle was opened (here a read
-/// transaction on an older snapshot opened it, as another process could
-/// have deleted it): once the child looked at the handle, its abort closes
-/// it, and `create_db` in the parent creates the database afresh instead
-/// of returning a handle that names nothing (as C's `mdb_dbi_open` would,
-/// finding the name open). The parent has no live view of such a
-/// database, so this does not depend on which transaction registered the
-/// handle: looking only at the handles registered in the child would keep
-/// this one open.
+/// What the abort of row 19 still does in a nested transaction, for a
+/// database that another transaction deleted after its handle was opened.
+/// Here a read transaction on an older snapshot opened the handle. Another
+/// process could have deleted the database in the same way.
+///
+/// Once the child looked at the handle, its abort closes it. Then
+/// `create_db` in the parent creates the database afresh. It does not
+/// return a handle that names nothing, as C's `mdb_dbi_open` would, which
+/// finds the name open.
+///
+/// The parent has no live view of such a database. So this does not depend
+/// on which transaction registered the handle. Looking only at the handles
+/// registered in the child would keep this one open.
 #[test]
 fn child_abort_closes_the_handle_of_a_database_deleted_elsewhere() {
     for format in [Format::V09, Format::V10] {
@@ -922,7 +958,7 @@ fn child_abort_closes_the_handle_of_a_database_deleted_elsewhere() {
 
         let mut t = env.begin_rw_txn().unwrap();
         let c = t.begin_nested_txn().unwrap();
-        // (The record is not found: the handle names nothing.)
+        // The record is not found: the handle names nothing.
         assert!(c.get(gone, b"k").is_err(), "{at}");
         c.abort();
         let db = t.create_db(Some("gone"), DatabaseFlags::CREATE).unwrap();

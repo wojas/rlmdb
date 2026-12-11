@@ -1,16 +1,21 @@
 //! The public read cursor: [`RoCursor`] and [`CursorOp`].
 //!
-//! [`RoCursor::get`] is `mdb_cursor_get` (mdb.c line 6458): it validates the
-//! operation against the database type and dispatches to the movement
-//! functions in `super::cursor`. Values returned borrow the transaction
-//! (`'txn`): pages of a read snapshot never move or change while the
-//! transaction is alive.
+//! [`RoCursor::get`] is `mdb_cursor_get` (mdb.c line 6458). It validates
+//! the operation against the database type and dispatches to the movement
+//! functions in `super::cursor`.
 //!
-//! Differences to the C signature: C's `key`/`data` are in/out parameters;
-//! here the inputs are `Option<&[u8]>` and the position is returned as
-//! `Some((key, data))`. `MDB_NOTFOUND` becomes `Ok(None)`. Operations that in
-//! C leave `key` untouched (`MDB_SET`, `MDB_GET_BOTH`, `MDB_GET_MULTIPLE`,
-//! …) return the key stored in the database.
+//! Values that it returns borrow the transaction (`'txn`), because pages
+//! of a read snapshot never move or change while the transaction is
+//! alive.
+//!
+//! Differences from the C signature:
+//!
+//! * C's `key` and `data` are in/out parameters. Here the inputs are
+//!   `Option<&[u8]>`, and the position is returned as `Some((key, data))`.
+//! * `MDB_NOTFOUND` becomes `Ok(None)`.
+//! * Some operations leave `key` untouched in C (`MDB_SET`,
+//!   `MDB_GET_BOTH`, `MDB_GET_MULTIPLE`, …). Here they return the key that
+//!   is stored in the database.
 
 use crate::cmp::Comparator;
 use crate::consts::*;
@@ -112,9 +117,9 @@ pub type Entry<'txn> = (&'txn [u8], &'txn [u8]);
 
 /// A read cursor (`MDB_cursor`) over one database of a transaction.
 ///
-/// Also usable on a write transaction (later stage), where the values it
-/// returns may live in dirty pages; the transaction cannot be modified while
-/// the cursor or anything it returned is alive.
+/// It is also usable on a write transaction, where the values that it
+/// returns may live in dirty pages. The transaction cannot be modified
+/// while the cursor or anything it returned is alive.
 pub struct RoCursor<'txn> {
     txn: &'txn TxnCore<'txn>,
     dbi: Dbi,
@@ -148,8 +153,8 @@ impl<'txn> RoCursor<'txn> {
         }
     }
 
-    /// A cursor over existing positions (used to run read operations on a
-    /// write cursor's state, see `wcursor`).
+    /// A cursor over existing positions. It is used to run read operations
+    /// on the state of a write cursor, see `wcursor`.
     pub(crate) fn from_parts(
         txn: &'txn TxnCore<'txn>,
         dbi: Dbi,
@@ -176,37 +181,46 @@ impl<'txn> RoCursor<'txn> {
         self.dbi
     }
 
-    /// `true` once the cursor has been positioned (C's `C_INITIALIZED`):
-    /// after a successful positioning operation, and also after a failed
-    /// search that left it on a page (C then still has the flag set).
+    /// `true` once the cursor has been positioned (C's `C_INITIALIZED`).
+    /// That is after a successful positioning operation, and also after a
+    /// failed search that left the cursor on a page. C still has the flag
+    /// set then.
     pub fn is_initialized(&self) -> bool {
         self.mc.is_initialized()
     }
 
-    /// `true` if the cursor is on an item whose key has its duplicates in a
-    /// sub-page or sub-DB (an `F_DUPDATA` node of a `DUP_SORT` database).
-    /// For such a key C's `MDB_FIRST_DUP`/`MDB_LAST_DUP` (and
-    /// `MDB_GET_MULTIPLE` & co.) leave the caller's `key` untouched.
+    /// `true` if the cursor is on an item whose key has its duplicates in
+    /// a sub-page or sub-DB. That is an `F_DUPDATA` node of a `DUP_SORT`
+    /// database. For such a key, C's `MDB_FIRST_DUP` and `MDB_LAST_DUP`
+    /// leave the caller's `key` untouched, and so do `MDB_GET_MULTIPLE` &
+    /// co.
     pub fn current_has_dups(&self) -> bool {
         current_has_dups(&self.mc)
     }
 
     /// `mdb_cursor_is_db` (LMDB 1.0): `true` if the cursor is on the record
-    /// of a named database. "Db" means a database opened by name
-    /// ([`Environment::open_db`](crate::Environment::open_db) with
-    /// `Some(name)`): the main DB stores each one's record under its name,
-    /// in a node with the sub-database flag (`F_SUBDATA`) and without the
-    /// duplicates flag (`F_DUPDATA`, which a `DUP_SORT` key's sub-DB also
-    /// has). Only a cursor on the main DB can see one; `mdb_dump -a` and
-    /// `mdb_stat -a` of 1.0 list the named databases with it, where 0.9's
-    /// tools try to open every key of the main DB (or look for 48-byte
-    /// values, the size of a record, which plain values may have too).
+    /// of a named database.
     ///
-    /// Never an error: `false` for any other item and for a cursor that
-    /// is not on a page (never positioned, or `None` from an empty
-    /// database). As in C, a cursor that a failed move left on a page
-    /// (past either end, a [`set`](RoCursor::set) of a missing key) reports
-    /// the node it is still on. The same in both formats.
+    /// A named database is one opened by name
+    /// ([`Environment::open_db`](crate::Environment::open_db) with
+    /// `Some(name)`). The main DB stores the record of each one under its
+    /// name, in a node with the sub-database flag (`F_SUBDATA`) and
+    /// without the duplicates flag (`F_DUPDATA`). The sub-DB of a
+    /// `DUP_SORT` key has both flags. Only a cursor on the main DB can
+    /// see such a record.
+    ///
+    /// `mdb_dump -a` and `mdb_stat -a` of 1.0 use this function to list
+    /// the named databases. The tools of 0.9 try to open every key of the
+    /// main DB instead, or look for values of 48 bytes, the size of a
+    /// record. Plain values may have that size too.
+    ///
+    /// This is never an error. The result is `false` for any other item,
+    /// and for a cursor that is not on a page: one that was never
+    /// positioned, or one that got `None` from an empty database. As in
+    /// C, a cursor that a failed move left on a page reports the node it
+    /// is still on. Such a move is one past either end, or a
+    /// [`set`](RoCursor::set) of a missing key. The behaviour is the same
+    /// in both formats.
     pub fn is_db(&self) -> bool {
         let mc = &self.mc;
         if !mc.is_initialized() || mc.depth() == 0 {
@@ -220,9 +234,11 @@ impl<'txn> RoCursor<'txn> {
             })
     }
 
-    /// `mdb_cursor_get`: perform `op`. `key` is required by `Set`, `SetKey`,
-    /// `SetRange`, `GetBoth` and `GetBothRange`; `data` by `GetBoth` and
-    /// `GetBothRange` (`EINVAL` if missing). Returns `Ok(None)` for
+    /// `mdb_cursor_get`: perform `op`.
+    ///
+    /// `key` is required by `Set`, `SetKey`, `SetRange`, `GetBoth` and
+    /// `GetBothRange`. `data` is required by `GetBoth` and `GetBothRange`.
+    /// A missing one gives `EINVAL`. Returns `Ok(None)` for
     /// `MDB_NOTFOUND`.
     pub fn get(
         &mut self,
@@ -261,18 +277,24 @@ impl<'txn> RoCursor<'txn> {
     }
 
     /// Takes the key order and the order of a key's single data item from
-    /// the transaction before a search: C's cursor reaches them through
-    /// `mc_dbx`, the handle's entry in the environment's `me_dbxs`, so an
-    /// `mdb_set_compare` / `mdb_set_dupsort` after the cursor was opened
-    /// applies to its next search. The order of the sub-cursor (a key's
-    /// duplicates) is copied when the cursor is opened
-    /// (`mdb_xcursor_init0`) and stays, as in C. Only searches compare, so
-    /// moves skip this.
+    /// the transaction before a search.
+    ///
+    /// C's cursor reaches them through `mc_dbx`, the entry of the handle
+    /// in the environment's `me_dbxs`. So an `mdb_set_compare` or
+    /// `mdb_set_dupsort` after the cursor was opened applies to its next
+    /// search.
+    ///
+    /// The order of the sub-cursor, which is the order of a key's
+    /// duplicates, is different. It is copied when the cursor is opened
+    /// (`mdb_xcursor_init0`) and stays, as in C.
+    ///
+    /// Only searches compare, so moves skip this.
     fn refresh_orders(&mut self) {
         let dbs = self.txn.dbs.borrow();
         if let Some(e) = dbs.get(self.dbi.0 as usize) {
-            // An entry the transaction forgot (a closed handle) is not
-            // this database's; keep what the cursor has.
+            // An entry that the transaction forgot belongs to a closed
+            // handle. It is not the entry of this database, so keep what
+            // the cursor has.
             if e.state & DB_VALID != 0 {
                 self.mc.cmp = e.key_cmp;
                 self.dcmp = e.dup_cmp;
@@ -331,18 +353,22 @@ impl<'txn> RoCursor<'txn> {
                 self.require_dupfixed()?;
                 let key = self.current_key().unwrap_or(&[]);
                 // The sub-cursor stays initialised when the cursor moves
-                // from a key with duplicates onto one without (as in C,
-                // which then returns the other key's duplicates,
-                // KNOWN_C_BUGS.md row 27): only fetch for a key with some.
+                // from a key with duplicates onto one without. C then
+                // returns the duplicates of the other key
+                // (KNOWN_C_BUGS.md row 27). So only fetch for a key that
+                // has duplicates.
                 let dups = current_has_dups(&self.mc);
                 let mx = self.mx.as_mut().ok_or(MdbError::Incompatible)?;
-                // C tests C_EOF, which MDB_LAST & co. also set on the last
-                // item (and which stays when more duplicates are added after
-                // it): it fetches nothing there (KNOWN_C_BUGS.md row 28). We
-                // fetch on an item, and past the end of the page only
-                // without C_EOF, as C: a failed MDB_GET_BOTH whose datum
-                // sorts after all the key's duplicates leaves the sub-cursor
-                // there, and C returns that (valid) last page.
+                // C tests C_EOF here and fetches nothing when it is set
+                // (KNOWN_C_BUGS.md row 28). But MDB_LAST & co. also set
+                // C_EOF on the last item, and it stays set when more
+                // duplicates are added after that item.
+                //
+                // We fetch when the sub-cursor is on an item. Past the end
+                // of the page we fetch only without C_EOF, as C does. That
+                // case exists: a failed MDB_GET_BOTH whose datum sorts
+                // after all duplicates of the key leaves the sub-cursor
+                // there, and C returns that last page, which is valid.
                 let fetch = mx.depth() > 0 && {
                     let nkeys = mx.top_page().num_keys();
                     mx.ki_top() < nkeys || (nkeys > 0 && mx.flags & C_EOF == 0)
@@ -353,9 +379,10 @@ impl<'txn> RoCursor<'txn> {
                         data: mx.fetch_multiple()?,
                     })
                 } else {
-                    // Nothing to fetch (a key with a single item, or the
-                    // sub-cursor past its end): C returns success and leaves
-                    // `data` untouched; we return empty data.
+                    // There is nothing to fetch: the key has a single
+                    // item, or the sub-cursor is past its end. C returns
+                    // success and leaves `data` untouched. We return empty
+                    // data.
                     Ok(Kv { key, data: &[] })
                 }
             }
@@ -375,11 +402,11 @@ impl<'txn> RoCursor<'txn> {
                 if !self.mc.is_initialized() {
                     cursor_last(txn, &mut self.mc, self.mx.as_mut())?;
                 }
-                // C does not read the key here: a cursor left past the end
-                // of its page by a failed MDB_SET has an uninitialised
-                // sub-cursor (mdb_cursor_set clears it), so C returns
-                // MDB_NOTFOUND. Only read the key once there is a node with
-                // duplicates under the cursor.
+                // C does not read the key here. A failed MDB_SET can leave
+                // a cursor past the end of its page. Its sub-cursor is
+                // then uninitialised, because mdb_cursor_set clears it,
+                // and C returns MDB_NOTFOUND. So only read the key once
+                // there is a node with duplicates under the cursor.
                 let dups = current_has_dups(&self.mc);
                 match self.mx.as_mut() {
                     Some(mx) if dups && mx.is_initialized() => {
@@ -435,10 +462,10 @@ impl<'txn> RoCursor<'txn> {
         Ok(Kv { key, data: dup.key })
     }
 
-    /// `mdb_cursor_count`: number of data items for the current key (1 for
-    /// a key without duplicates). `MdbError::Incompatible` unless the
-    /// database is `DUP_SORT`; `MdbError::NotFound` if the cursor is not on
-    /// an item.
+    /// `mdb_cursor_count`: the number of data items for the current key.
+    /// It is 1 for a key without duplicates. Returns
+    /// `MdbError::Incompatible` unless the database is `DUP_SORT`, and
+    /// `MdbError::NotFound` if the cursor is not on an item.
     pub fn count(&mut self) -> Result<u64> {
         if self.mx.is_none() {
             return Err(MdbError::Incompatible.into());
@@ -455,9 +482,9 @@ impl<'txn> RoCursor<'txn> {
             }
             self.mc.flags ^= C_EOF;
         }
-        // C only checks the index under C_EOF and otherwise reads
-        // NODEPTR(mp, ki) unchecked, typically reporting 1 for a cursor left
-        // past the end by a failed MDB_SET. We report MDB_NOTFOUND
+        // C only checks the index under C_EOF. Otherwise it reads
+        // NODEPTR(mp, ki) unchecked, and typically reports 1 for a cursor
+        // that a failed MDB_SET left past the end. We report MDB_NOTFOUND
         // (KNOWN_C_BUGS.md).
         if self.mc.ki_top() >= self.mc.top_page().num_keys() {
             return Err(not_found());
@@ -486,23 +513,24 @@ impl<'txn> RoCursor<'txn> {
 
     /// `MDB_NEXT` (the first item if the cursor is not positioned).
     ///
-    /// Named after the C operation; a cursor is not an `Iterator` because
-    /// each step can fail.
+    /// The method is named after the C operation. A cursor is not an
+    /// `Iterator`, because each step can fail.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Result<Option<Entry<'txn>>> {
-        // `self.get(None, None, CursorOp::Next)` without the dispatch on
-        // the operation: scans call this once per item. A step within the
-        // page returns at once: it leaves `C_DEL` clear, so `finish` would
-        // have nothing to do.
+        // This is `self.get(None, None, CursorOp::Next)` without the
+        // dispatch on the operation, because scans call it once per item.
+        // A step within the page returns at once. It leaves `C_DEL`
+        // clear, so `finish` would have nothing to do.
         if let Some(kv) = next_in_page(&mut self.mc) {
             return Ok(Some((kv.key, kv.data)));
         }
         self.next_any()
     }
 
-    /// [`RoCursor::next`] in the cases `next_in_page` leaves to the
-    /// general path (the end of a page, duplicates, overflow pages, …).
-    /// Out of line, so that the step within a page needs no stack frame.
+    /// [`RoCursor::next`] in the cases that `next_in_page` leaves to the
+    /// general path: the end of a page, duplicates, overflow pages, … The
+    /// function is out of line, so that the step within a page needs no
+    /// stack frame.
     #[inline(never)]
     fn next_any(&mut self) -> Result<Option<Entry<'txn>>> {
         let rc = cursor_next_any(self.txn, &mut self.mc, self.mx.as_mut(), CursorOp::Next);
@@ -518,8 +546,8 @@ impl<'txn> RoCursor<'txn> {
         self.prev_any()
     }
 
-    /// [`RoCursor::prev`] in the cases `prev_in_page` leaves to the
-    /// general path, out of line as [`RoCursor::next_any`].
+    /// [`RoCursor::prev`] in the cases that `prev_in_page` leaves to the
+    /// general path. Out of line, as [`RoCursor::next_any`] is.
     #[inline(never)]
     fn prev_any(&mut self) -> Result<Option<Entry<'txn>>> {
         let rc = cursor_prev_any(self.txn, &mut self.mc, self.mx.as_mut(), CursorOp::Prev);
@@ -587,9 +615,10 @@ impl<'txn> RoCursor<'txn> {
         self.get(Some(key), Some(data), CursorOp::GetBothRange)
     }
 
-    /// `MDB_GET_MULTIPLE`: the duplicates on the sub-cursor's current page,
-    /// concatenated (`DUP_FIXED`). The data is empty if there is nothing to
-    /// fetch (C reports success but leaves `data` untouched then).
+    /// `MDB_GET_MULTIPLE`: the duplicates on the current page of the
+    /// sub-cursor, concatenated (`DUP_FIXED`). The data is empty if there
+    /// is nothing to fetch. C reports success then but leaves `data`
+    /// untouched.
     pub fn get_multiple(&mut self) -> Result<Option<Entry<'txn>>> {
         self.get(None, None, CursorOp::GetMultiple)
     }

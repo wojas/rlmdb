@@ -185,8 +185,8 @@ fn cursor_current_rules() {
         errno(c.put(b"a", b"x", WriteFlags::CURRENT).unwrap_err()),
         libc::EINVAL
     );
-    // Past the end after a failed SET: C asserts in mdb_node_del (or
-    // corrupts the page); Rust reports MDB_NOTFOUND.
+    // Past the end after a failed SET. C asserts in mdb_node_del or
+    // corrupts the page. Rust reports MDB_NOTFOUND.
     assert!(c.set_key(b"zz").unwrap().is_none());
     assert_eq!(
         mdb(c.put(b"zz", b"x", WriteFlags::CURRENT).unwrap_err()),
@@ -562,26 +562,37 @@ fn dupfixed_without_dupsort_is_refused() {
     txn.commit().unwrap();
 }
 
-/// `KNOWN_C_BUGS.md` row 56: `MDB_CURRENT` replacing a duplicate in a sub-DB
-/// tree by an item that sorts where the old one is. C keeps the new item
-/// in the old one's leaf at its index and does not look at the branch keys
-/// around the leaf, which need not be its items (deleting a leaf's first
-/// item leaves the key above it): the first item of a leaf other than the
-/// leftmost, replaced by one of another size that sorts before the branch
-/// key above the leaf, and the last item of a leaf other than the
-/// rightmost, replaced by one at or after the next leaf's branch key, end
-/// up where searches do not look. rlmdb deletes and inserts there.
+/// `KNOWN_C_BUGS.md` row 56: `MDB_CURRENT` replacing a duplicate in a
+/// sub-DB tree by an item that sorts where the old one is.
+///
+/// C keeps the new item in the leaf of the old one, at its index. It does
+/// not look at the branch keys around the leaf. Those need not be items of
+/// the leaf: deleting the first item of a leaf leaves the key above it. So
+/// two kinds of item end up where searches do not look:
+///
+/// * the first item of a leaf other than the leftmost, replaced by one of
+///   another size that sorts before the branch key above the leaf,
+/// * the last item of a leaf other than the rightmost, replaced by one at
+///   or after the branch key of the next leaf.
+///
+/// rlmdb deletes and inserts there.
 ///
 /// Every item of a key whose duplicates span several leaves is replaced in
-/// turn by items between it and its neighbours (the same size, and without
-/// `MDB_DUPFIXED` shorter and longer), also after deleting the item after
-/// it, then an item between the new one and the old ones is put: the
-/// cursor is on the new item, `MDB_GET_BOTH` finds it, and the duplicates
-/// stay in order. In 0.9 and 1.0 (256-byte and 1 KiB pages), with
-/// `MDB_DUPSORT`, `MDB_REVERSEDUP` and `MDB_DUPFIXED` (there also
-/// `MDB_MULTIPLE` with one item).
+/// turn by items between it and its neighbours. Those have the same size,
+/// and without `MDB_DUPFIXED` also shorter and longer ones. The same is
+/// done after deleting the item after it. Then an item between the new one
+/// and the old ones is put.
+///
+/// Each time the cursor is on the new item, `MDB_GET_BOTH` finds it, and
+/// the duplicates stay in order.
+///
+/// The test runs in 0.9 and 1.0 (256-byte and 1 KiB pages), with
+/// `MDB_DUPSORT`, `MDB_REVERSEDUP` and `MDB_DUPFIXED`. With `MDB_DUPFIXED`
+/// it also uses `MDB_MULTIPLE` with one item.
+///
 /// `rlmdb/tests/write_differential.rs` and
-/// `interop/tests/write_differential10.rs` compare the files with C's.
+/// `interop/tests/write_differential10.rs` compare the files with those of
+/// C.
 #[test]
 fn current_dup_outside_its_leaf() {
     let shapes = [
@@ -628,7 +639,7 @@ fn current_outside_leaf(
     let fixed = flags.contains(DatabaseFlags::DUP_FIXED);
     let reverse = flags.contains(DatabaseFlags::REVERSE_DUP);
     // Stored so that the duplicate order is the byte order of the plain
-    // item (MDB_REVERSEDUP compares from the end); `dec` undoes it.
+    // item, because MDB_REVERSEDUP compares from the end. `dec` undoes it.
     let enc = |s: &[u8]| -> Vec<u8> {
         let mut b = s.to_vec();
         if reverse {
@@ -659,8 +670,9 @@ fn current_outside_leaf(
     }
     txn.commit().unwrap();
     let mut count = n;
-    // Replaces item j by `nw` (after deleting item `del`, if any), puts
-    // `between` (if any) and checks the duplicates; commits if `commit`.
+    // Replaces item j by `nw`, after deleting item `del` if there is one.
+    // Then puts `between` if there is one, and checks the duplicates.
+    // Commits if `commit`.
     let mut attempt =
         |j: usize, del: Option<usize>, nw: &[u8], between: Option<&[u8]>, commit: bool| {
             let what = format!(
@@ -725,8 +737,8 @@ fn current_outside_leaf(
         };
     for j in 1..n - 1 {
         let prev = item(j - 1);
-        // Between item j-1 and item j: the same size, and (without
-        // MDB_DUPFIXED) shorter and longer.
+        // Between item j-1 and item j: the same size, and without
+        // MDB_DUPFIXED also shorter and longer.
         attempt(j, None, &last(&item(j), b'o'), None, false);
         if !fixed {
             let (s, b) = (cat(&prev[..5], "q"), cat(&prev[..5], "r"));
@@ -734,9 +746,10 @@ fn current_outside_leaf(
             let (s, b) = (cat(&prev, "q"), cat(&prev, "r"));
             attempt(j, None, &s, Some(&b), false);
         }
-        // Item j-1 after deleting item j, by items between item j-2 and
-        // item j+1, at or after the old item j (the stale branch key where
-        // item j was the first of its leaf); then item j put back.
+        // Item j-1 after deleting item j. It is replaced by items between
+        // item j-2 and item j+1 that are at or after the old item j. That
+        // is the stale branch key where item j was the first of its leaf.
+        // Then item j is put back.
         let next = item(j);
         attempt(j - 1, Some(j), &next, None, false);
         attempt(j - 1, Some(j), &last(&next, b'q'), Some(&next), false);
@@ -768,16 +781,26 @@ fn current_outside_leaf(
     }
 }
 
-/// `KNOWN_C_BUGS.md` row 58: `MDB_CURRENT` with a key other than the
-/// cursor's. C writes the caller's key over the node where it rewrites it
-/// (data of another size, or too large for the overflow pages in place),
-/// leaving the leaf unsorted, and keeps the old key where it overwrites the
-/// data in place; rlmdb keeps the cursor's key for every size. Wrong keys
-/// that sort before and after every key, next to the item, equal to a
-/// neighbour's and longer than any; data of the same size, larger, smaller,
-/// on overflow pages (in place and not) and reserved; then puts of keys
-/// between the items, which C would place by the unsorted leaf. Both
-/// formats, small 1.0 pages too.
+/// `KNOWN_C_BUGS.md` row 58: `MDB_CURRENT` with a key other than the key
+/// of the cursor.
+///
+/// * Where C rewrites the node, it writes the key of the caller over it,
+///   which leaves the leaf unsorted. It rewrites the node for data of
+///   another size, or data too large for the overflow pages in place.
+/// * Where C overwrites the data in place, it keeps the old key.
+///
+/// rlmdb keeps the key of the cursor for every size.
+///
+/// The test uses:
+///
+/// * wrong keys that sort before and after every key, next to the item,
+///   equal to the key of a neighbour and longer than any,
+/// * data of the same size, larger, smaller, on overflow pages (in place
+///   and not) and reserved,
+/// * then puts of keys between the items, which C would place by the
+///   unsorted leaf.
+///
+/// It runs in both formats, with small 1.0 pages too.
 #[test]
 fn current_with_another_key() {
     let shapes = [
@@ -843,7 +866,7 @@ fn current_other_key(format: Format, ps: Option<usize>, flags: DatabaseFlags) {
         }
     }
     let c = txn.open_cursor(db).unwrap();
-    // An empty key fails as in C (the size check comes first).
+    // An empty key fails as in C, because the size check comes first.
     txn.cursor_get(c, Some(&key(1)), None, CursorOp::Set)
         .unwrap()
         .unwrap();
@@ -866,10 +889,10 @@ fn current_other_key(format: Format, ps: Option<usize>, flags: DatabaseFlags) {
             vec![b'w'; maxkey],
         ]
     };
-    // Data sizes: the same, larger, smaller, then (plain DB) on overflow
-    // pages, overwritten there in place, and back inline; for DUPSORT the
-    // largest item (it does not fit a node with 256-byte pages,
-    // KNOWN_C_BUGS.md row 38).
+    // Data sizes: the same, larger, smaller. Then in a plain DB: on
+    // overflow pages, overwritten there in place, and back inline. For
+    // DUPSORT: the largest item, which does not fit a node with 256-byte
+    // pages (KNOWN_C_BUGS.md row 38).
     let sizes: Vec<usize> = if dupsort {
         vec![8, 40, 2, maxkey, 8]
     } else {
@@ -928,10 +951,10 @@ fn current_other_key(format: Format, ps: Option<usize>, flags: DatabaseFlags) {
         }
     }
     if dupsort {
-        // A duplicate replaced through a wrong key: the key stays, also
-        // where the sub-page is rebuilt (an item of another size).
-        // The middle one of the three is replaced by items between the
-        // other two: of the same size, larger and smaller.
+        // A duplicate replaced through a wrong key. The key stays, also
+        // where the sub-page is rebuilt for an item of another size. The
+        // middle one of the three is replaced by items between the other
+        // two: of the same size, larger and smaller.
         for i in (3..n).step_by(7).take(4) {
             let news = [
                 (&b"a"[..], [&[b'd', 20][..], &val(6, i + 50)].concat()),
@@ -959,8 +982,8 @@ fn current_other_key(format: Format, ps: Option<usize>, flags: DatabaseFlags) {
             .collect()
     };
     common::verify_db(&env, db, &pairs(&model));
-    // Keys between the items land in order (C's unsorted leaf would send
-    // them elsewhere).
+    // Keys between the items land in order. The unsorted leaf of C would
+    // send them elsewhere.
     let mut txn = env.begin_rw_txn().unwrap();
     for i in (0..n).step_by(3) {
         let mut k = key(i);
@@ -978,14 +1001,23 @@ fn current_other_key(format: Format, ps: Option<usize>, flags: DatabaseFlags) {
     }
 }
 
-/// `mdb_cursor_count` of a cursor on a key after another cursor (or a
-/// plain put, or `MDB_MULTIPLE`) put duplicates of that key: converting
-/// the key's single item, into its sub-page, growing it, promoting it to a
-/// sub-DB, into the sub-DB, splitting the sub-DB's leaf; before and after
-/// the cursor's item. The count is the key's (C's is the one before the
-/// put, `KNOWN_C_BUGS.md` row 14; `rlmdb-capi/tests/c/capi_write.c` runs
-/// the same against C), and the cursor stays on its item. Both formats, 1.0
-/// at 256 B and 1 KiB pages too, `MDB_DUPSORT` and `MDB_DUPFIXED`.
+/// `mdb_cursor_count` of a cursor on a key after duplicates of that key
+/// were put by another cursor, by a plain put or by `MDB_MULTIPLE`.
+///
+/// The puts cover:
+///
+/// * converting the single item of the key,
+/// * into its sub-page, and growing it,
+/// * promoting it to a sub-DB,
+/// * into the sub-DB, and splitting the leaf of the sub-DB,
+/// * before and after the item of the cursor.
+///
+/// The count is that of the key, and the cursor stays on its item. The
+/// count of C is the one before the put (`KNOWN_C_BUGS.md` row 14).
+/// `rlmdb-capi/tests/c/capi_write.c` runs the same against C.
+///
+/// The test runs in both formats, 1.0 at 256 B and 1 KiB pages too, with
+/// `MDB_DUPSORT` and `MDB_DUPFIXED`.
 #[test]
 fn count_after_another_cursors_put() {
     let shapes = [
@@ -1021,10 +1053,12 @@ fn count_after_put(format: Format, ps: Option<usize>, flags: DatabaseFlags) {
     let item = |v: u32| v.to_be_bytes();
     let mut txn = env.begin_rw_txn().unwrap();
     let mut seq = 0;
-    // A new DB with "a" and "z" around "k", which gets items 10, 20, ...:
-    // `n` of them, or (n == 0) until a put adds a leaf page for the
-    // `from`-th time (1: "k" moves to a sub-DB; 2: its leaf splits); the
-    // DB and the number of items.
+    // Makes a new DB with "a" and "z" around "k", and gives "k" the items
+    // 10, 20, ... Returns the DB and the number of items.
+    //
+    // With `n > 0`, "k" gets `n` items. With `n == 0` it gets items until
+    // a put adds a leaf page for the `from`-th time. The first time "k"
+    // moves to a sub-DB, the second time its leaf splits.
     let mut fill = |txn: &mut rlmdb::RwTxn<'_>, n: u32, from: u32| {
         seq += 1;
         let name = format!("count{seq}");
@@ -1128,27 +1162,45 @@ fn count_after_put(format: Format, ps: Option<usize>, flags: DatabaseFlags) {
     txn.commit().unwrap();
 }
 
-/// Moves after a failed exact search (`KNOWN_C_BUGS.md` row 59). `MDB_SET`
-/// of "b" leaves the cursor on the node of "c", whose duplicates the test
-/// varies, with the sub-cursor reset. The next `MDB_NEXT`, `MDB_PREV`,
-/// `MDB_NEXT_DUP`, `MDB_PREV_DUP` or `MDB_NEXT_MULTIPLE` enters those
-/// duplicates; C enters them with the record its sub-cursor last read,
-/// which here is stale. Either another cursor added duplicates since then
-/// (C counts too few; after a sub-DB's root split it walks the old root,
-/// and a sub-page the put moved crashes it), or it is another key's
-/// record ("e": C walks its duplicates), or there is none (the cursor
-/// never was on duplicates, row 6: C asserts); a sub-cursor that a delete
-/// marked (`C_DEL`, row 29: "b" was deleted under the cursor, moving it
-/// onto "c") keeps the mark, and C returns the first duplicate twice. rlmdb
-/// sets the sub-cursor up from the node, so the walk sees every duplicate
-/// of "c" once, in order, the
-/// count is right, and the walk ends on the key next to "c" ("a" or "e")
-/// as C's walk does with a right record (the cases "the record is right"
-/// have one: there rlmdb and C agree). The
-/// count and `MDB_GET_CURRENT` right after the failed search stay C's
-/// `EINVAL`. Write transactions in both formats, 1.0 at 256 B and 1 KiB
-/// pages too, `MDB_DUPSORT` and `MDB_DUPFIXED`; read transactions for the
-/// stale records that need no other cursor.
+/// Moves after a failed exact search (`KNOWN_C_BUGS.md` row 59).
+///
+/// `MDB_SET` of "b" leaves the cursor on the node of "c", with the
+/// sub-cursor reset. The test varies the duplicates of "c". The next
+/// `MDB_NEXT`, `MDB_PREV`, `MDB_NEXT_DUP`, `MDB_PREV_DUP` or
+/// `MDB_NEXT_MULTIPLE` enters those duplicates.
+///
+/// # What C does
+///
+/// C enters them with the record that its sub-cursor last read, which is
+/// stale here:
+///
+/// * Another cursor added duplicates since then. C counts too few. After
+///   the root of a sub-DB split it walks the old root, and a sub-page that
+///   the put moved crashes it.
+/// * It is the record of another key, "e". C walks the duplicates of "e".
+/// * There is none, because the cursor never was on duplicates (row 6). C
+///   asserts.
+///
+/// A sub-cursor that a delete marked `C_DEL` keeps the mark, and C returns
+/// the first duplicate twice (row 29). Here "b" was deleted under the
+/// cursor, which moved it onto "c".
+///
+/// # What rlmdb does
+///
+/// rlmdb sets the sub-cursor up from the node. So the walk sees every
+/// duplicate of "c" once, in order, and the count is right. The walk ends
+/// on the key next to "c", which is "a" or "e", as the walk of C does with
+/// a right record. The cases "the record is right" have one, and there
+/// rlmdb and C agree.
+///
+/// The count and `MDB_GET_CURRENT` right after the failed search stay C's
+/// `EINVAL`.
+///
+/// # Where the test runs
+///
+/// Write transactions in both formats, 1.0 at 256 B and 1 KiB pages too,
+/// with `MDB_DUPSORT` and `MDB_DUPFIXED`. Read transactions for the stale
+/// records that need no other cursor.
 #[test]
 fn moves_after_a_failed_search() {
     let shapes = [
@@ -1182,7 +1234,7 @@ enum Before {
 }
 
 /// A cursor of [`moves_after_a_failed_search`], in a write or a read
-/// transaction; results are copied out.
+/// transaction. Results are copied out.
 trait Moves {
     fn get(
         &mut self,
@@ -1223,9 +1275,12 @@ impl Moves for rlmdb::RoCursor<'_> {
     }
 }
 
-/// Puts "a" and "c" (items `10, 20, ..., 10 n`, 4 bytes) and "e" (`m`
-/// items `0, 1, ...` of 8 bytes if `m > 0`, else one of 4 bytes) into a new
-/// database "t".
+/// Puts "a", "c" and "e" into a new database "t".
+///
+/// * "a" gets one item of 4 bytes.
+/// * "c" gets the items `10, 20, ..., 10 n`, of 4 bytes.
+/// * "e" gets `m` items `0, 1, ...` of 8 bytes if `m > 0`, else one item
+///   of 4 bytes.
 fn put_ace(txn: &mut rlmdb::RwTxn<'_>, flags: DatabaseFlags, n: u32, m: u32) -> Dbi {
     let db = txn
         .create_db(Some("t"), flags | DatabaseFlags::CREATE)
@@ -1244,8 +1299,8 @@ fn put_ace(txn: &mut rlmdb::RwTxn<'_>, flags: DatabaseFlags, n: u32, m: u32) -> 
     db
 }
 
-/// Positions `c` as `before` says (for [`Before::Deleted`] the caller
-/// deletes "b").
+/// Positions `c` as `before` says. For [`Before::Deleted`] the caller
+/// deletes "b".
 fn position(c: &mut impl Moves, before: Before) {
     let key: &[u8] = match before {
         Before::Same => b"c",
@@ -1256,9 +1311,9 @@ fn position(c: &mut impl Moves, before: Before) {
     assert!(c.get(Some(key), CursorOp::Set).unwrap().is_some());
 }
 
-/// Searches "b" and checks what C's argument checks say about the cursor
-/// now; `MDB_GET_CURRENT` only if `current` (C's clears the sub-cursor's
-/// `C_DEL` mark, also when it fails).
+/// Searches "b" and checks what the argument checks of C say about the
+/// cursor now. `MDB_GET_CURRENT` is checked only if `current`: that of C
+/// clears the `C_DEL` mark of the sub-cursor, also when it fails.
 fn miss_b(c: &mut impl Moves, current: bool, what: &str) {
     assert_eq!(c.get(Some(b"b"), CursorOp::Set).unwrap(), None, "{what}");
     // The sub-cursor is not on an item: C's EINVAL, kept.
@@ -1269,9 +1324,11 @@ fn miss_b(c: &mut impl Moves, current: bool, what: &str) {
     }
 }
 
-/// `op` and then the same move while on "c" (`MDB_NEXT_MULTIPLE`: pages of
-/// items): every item of `all` once, in order; the count after the first
-/// move; the key the walk ends on.
+/// Does `op` and then repeats the same move while the cursor is on "c".
+/// With `MDB_NEXT_MULTIPLE` the moves return pages of items.
+///
+/// It checks every item of `all` once, in order, the count after the first
+/// move, and the key that the walk ends on.
 fn walk_c(c: &mut impl Moves, op: CursorOp, all: &[u32], what: &str) {
     let back = matches!(op, CursorOp::Prev | CursorOp::PrevDup);
     let mut seen = Vec::new();
@@ -1460,8 +1517,8 @@ fn moves_after_failed_search(format: Format, ps: Option<usize>, flags: DatabaseF
             .chain(add.iter().copied())
             .collect();
         all.sort_unstable();
-        // Each move in a nested transaction (aborted) of one that holds the
-        // data, so that the data is put once.
+        // Each move runs in a nested transaction, which is aborted, of one
+        // that holds the data. So the data is put once.
         let mut txn = env.begin_rw_txn().unwrap();
         let db = put_ace(&mut txn, flags, *n, m);
         let deleted = matches!(before, Before::Deleted);

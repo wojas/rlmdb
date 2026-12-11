@@ -1,6 +1,6 @@
 //! The Rust side of every workload: line-by-line twins of the groups in
-//! `c/cbench.c`, on `rlmdb`'s byte-level API. Each group runs one
-//! warm-up iteration and `reps` timed ones per workload and prints
+//! `c/cbench.c`, on the byte-level API of `rlmdb`. Each group runs one
+//! warm-up iteration and `reps` timed ones per workload, and prints
 //! `RESULT <name> <ns>/<ops> ...` lines (see `main.rs`).
 
 use std::hint::black_box;
@@ -38,7 +38,8 @@ pub struct Params<'a> {
 struct Samples(Vec<(u64, u64)>);
 
 impl Samples {
-    /// Records iteration `it` (0 is the warm-up, not recorded).
+    /// Records iteration `it`. Iteration 0 is the warm-up and is not
+    /// recorded.
     fn record(&mut self, it: usize, elapsed: Duration, ops: usize) {
         if it > 0 {
             self.0.push((elapsed.as_nanos() as u64, ops as u64));
@@ -115,9 +116,9 @@ fn open_dbi(env: &Environment, name: Option<&str>, flags: DatabaseFlags) -> Resu
     Ok(db)
 }
 
-/// `put_keys` of cbench.c: puts `keys[order[j]]` (or `keys[j]`) for
-/// `j < n`, `vlen`-byte values at `val_off(i + vsalt)`, committing every
-/// `batch` puts.
+/// `put_keys` of cbench.c: puts `keys[order[j]]`, or `keys[j]`, for
+/// `j < n`. The values have `vlen` bytes at `val_off(i + vsalt)`. It
+/// commits every `batch` puts.
 #[allow(clippy::too_many_arguments)]
 fn put_keys(
     env: &Environment,
@@ -381,8 +382,8 @@ fn dupsort_group(p: &Params<'_>, pool: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The puts of `dup_put`: `DUPS` duplicates per key, key-major, committing
-/// every `BATCH` puts.
+/// The puts of `dup_put`: `DUPS` duplicates per key, key-major, with a
+/// commit every `BATCH` puts.
 fn put_dups(
     env: &Environment,
     db: Dbi,
@@ -587,8 +588,8 @@ fn build_ls(dir: &Path, pool: &[u8], nrec: usize) -> Result<(Environment, Dbi)> 
     Ok((env, db))
 }
 
-/// The puts of `build_ls`: records `0..nrec` in record order (random key
-/// order), committing every `BATCH` puts.
+/// The puts of `build_ls`: records `0..nrec` in record order, which is
+/// random key order, with a commit every `BATCH` puts.
 fn put_ls(env: &Environment, db: Dbi, pool: &[u8], nrec: usize) -> Result<()> {
     let (mut k, mut v) = ([0u8; LS_KEYMAX], [0u8; LS_VALMAX]);
     let mut txn: Option<RwTxn<'_>> = None;
@@ -612,14 +613,15 @@ fn put_ls(env: &Environment, db: Dbi, pool: &[u8], nrec: usize) -> Result<()> {
     Ok(())
 }
 
-/// The Lightning Stream sync scan: a full `MDB_NEXT` cursor scan reading
-/// the header transaction id of every value. Returns the number of records
-/// and of those changed since the last sync (`txnid > LS_SYNC_TXNID`).
+/// The Lightning Stream sync scan: a full `MDB_NEXT` cursor scan that
+/// reads the header transaction id of every value. Returns the number of
+/// records, and the number of those changed since the last sync
+/// (`txnid > LS_SYNC_TXNID`).
 ///
-/// Not inlined, like C's `ls_changed` (which clang keeps out of line):
-/// inlined into the large `run`, the loop kept its counter on the stack
-/// and reloaded it every iteration, so the two sides compiled the same
-/// loop differently.
+/// It is not inlined, like C's `ls_changed`, which clang keeps out of
+/// line. Inlined into the large `run`, the loop kept its counter on the
+/// stack and reloaded it every iteration. The two sides then compiled the
+/// same loop differently.
 #[inline(never)]
 fn ls_changed(txn: &RoTxn<'_>, db: Dbi) -> Result<(usize, usize)> {
     let (mut cnt, mut changed) = (0usize, 0usize);

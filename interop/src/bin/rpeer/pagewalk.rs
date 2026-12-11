@@ -1,36 +1,51 @@
-//! `check-freelist`: audit the page usage of a snapshot (a port of
-//! `c/cpeer_pagewalk.c`).
+//! `check-freelist`: audits the page usage of a snapshot. It is a port of
+//! `c/cpeer_pagewalk.c`.
+//!
+//! # The rule
 //!
 //! Every page `0..=last_pgno` of a committed snapshot is used exactly once
-//! (see the comment above `MDB_page` in mdb.c, and `mdb_audit()`):
+//! (see the comment above `MDB_page` in mdb.c, and `mdb_audit()`). A page
+//! is one of:
 //!
-//! * pages 0 and 1 are the meta pages;
-//! * a page of a B-tree: branch, leaf or overflow page of the free DB, the
-//!   main DB, a named DB, or a DUPSORT sub-DB;
-//! * or it is listed in a free DB record (`txnid -> [count, pgno...]`).
+//! * a meta page, which pages 0 and 1 are,
+//! * a page of a B-tree: a branch, leaf or overflow page of the free DB,
+//!   the main DB, a named DB, or a DUPSORT sub-DB,
+//! * a page listed in a free DB record (`txnid -> [count, pgno...]`).
 //!
-//! Anything else is a leak (used by nothing) or a double use, and a C writer
-//! meeting such a file would sooner or later corrupt data.
+//! Anything else is a leak (used by nothing) or a double use. A C writer
+//! that meets such a file would sooner or later corrupt data.
+//!
+//! # The walk
 //!
 //! The walk reads the data file with `pread` (`FileExt::read_at`) and
-//! decodes pages with `rlmdb::format` only, independently of the library's
-//! cursor and transaction code. The snapshot is pinned with a read
-//! transaction, which keeps writers from reusing its pages while we read
-//! them. Every B-tree descriptor (`MDB_db`) is checked against what the walk
-//! finds: depth, page counts, entries. A DUPSORT DB's branch/leaf counts
-//! include its sub-DBs' pages (ITS#9388).
+//! decodes pages with `rlmdb::format` only. It is independent of the
+//! cursor and transaction code of the library. The snapshot is pinned with
+//! a read transaction, which keeps writers from reusing its pages while
+//! the walk reads them.
+//!
+//! Every B-tree descriptor (`MDB_db`) is checked against what the walk
+//! finds: depth, page counts, entries. The branch and leaf counts of a
+//! DUPSORT DB include the pages of its sub-DBs (ITS#9388).
+//!
+//! # Formats
 //!
 //! The data-file format (LMDB 0.9 or 1.0) is taken from the meta pages
-//! ([`sniff_layout`]) and every page is decoded with its [`Layout`]. A 1.0
-//! snapshot is also checked for what only 1.0 records: every page reachable
-//! from it carries the txnid of the transaction that wrote it (`mp_txnid` in
-//! `1..=snapshot`; not meta pages, which carry 0, nor sub-pages, which C's
-//! compacting copy leaves as they were while it stamps every page 1), and
-//! the `MDB_ovpage` of an `F_BIGDATA` node agrees with its overflow run
-//! (`op_pages == mp_pages`, `op_txnid` in `1..=mp_txnid`: an in-place
-//! overwrite restamps the page but not the reference). The C peer decodes
-//! the format of the library it is compiled against (`cpeer`: 0.9,
-//! `cpeer10`: 1.0).
+//! ([`sniff_layout`]), and every page is decoded with its [`Layout`]. The
+//! C peer decodes the format of the library that it is compiled against:
+//! 0.9 in `cpeer`, 1.0 in `cpeer10`.
+//!
+//! A 1.0 snapshot is also checked for what only 1.0 records:
+//!
+//! * Every page reachable from it carries the txnid of the transaction
+//!   that wrote it, so `mp_txnid` is in `1..=snapshot`. Meta pages are
+//!   excepted, because they carry 0. Sub-pages are excepted too: the
+//!   compacting copy of C leaves them as they were while it stamps every
+//!   page 1.
+//! * The `MDB_ovpage` of an `F_BIGDATA` node agrees with its overflow run:
+//!   `op_pages == mp_pages`, and `op_txnid` is in `1..=mp_txnid`. An
+//!   in-place overwrite restamps the page but not the reference.
+//!
+//! # Output
 //!
 //! Output, error messages and their order are those of the C peer, so the
 //! harness can compare the two reports line by line.
@@ -55,11 +70,11 @@ use crate::args::{Check, CmdResult, Fail, Opts, EXIT_LMDB, EXIT_MISMATCH};
 const MAX_ERRORS: u64 = 20;
 /// At most this many named DBs are walked (`MAX_DBS` in C).
 const MAX_DBS: usize = 1024;
-/// A `last_pgno` beyond this is treated as corrupt instead of allocating a
-/// page table for it (C would just fail to `calloc`).
+/// A `last_pgno` beyond this is treated as corrupt, instead of allocating
+/// a page table for it. C would just fail to `calloc`.
 const MAX_PAGES: u64 = 1 << 36;
-/// The longer page header of the two formats (`MAX_PAGEHDRSZ` in C): how
-/// much of a meta page to read before its `MDB_meta`.
+/// The longer page header of the two formats (`MAX_PAGEHDRSZ` in C). This
+/// is how much of a meta page to read before its `MDB_meta`.
 const MAX_PAGE_HDR: usize = 24;
 
 /// What a page is used by.
@@ -73,8 +88,8 @@ enum Use {
     FreeListed,
     /// A page of the free DB's own tree.
     FreeDb,
-    /// A page of the tree of DB `k` (`k` indexes [`Walker::names`]; 0 is the
-    /// main DB). DUPSORT sub-DB pages count for their DB.
+    /// A page of the tree of DB `k`. `k` indexes [`Walker::names`], and 0
+    /// is the main DB. Pages of DUPSORT sub-DBs count for their DB.
     Db(usize),
 }
 
@@ -119,12 +134,13 @@ struct Walker<'o> {
     file: File,
     layout: &'static Layout,
     psize: usize,
-    /// The snapshot (1.0: the largest valid `mp_txnid`).
+    /// The snapshot. In 1.0 this is the largest valid `mp_txnid`.
     txnid: u64,
     last_pg: u64,
     /// Per page: what uses it.
     used: Vec<Use>,
-    /// DB `k`'s name, for messages and output (raw bytes, as C prints them).
+    /// The name of DB `k`, for messages and output. These are raw bytes,
+    /// as C prints them.
     names: Vec<Vec<u8>>,
     errors: u64,
     free_listed: u64,
@@ -175,8 +191,8 @@ fn rd64(bytes: &[u8]) -> Option<u64> {
     Some(u64::from_ne_bytes(bytes.get(..8)?.try_into().ok()?))
 }
 
-/// The C name of a DB: its bytes up to the first NUL (C 1.0 stores the
-/// name with its terminating NUL as the key in the main DB, 0.9 without).
+/// The C name of a DB: its bytes up to the first NUL. C 1.0 stores the
+/// name with its terminating NUL as the key in the main DB, 0.9 without.
 fn c_name(bytes: &[u8]) -> &[u8] {
     bytes.split(|&b| b == 0).next().unwrap_or_default()
 }
@@ -195,35 +211,45 @@ fn meta_of(page: &[u8], l: &Layout) -> Option<Meta> {
     Meta::read(page.get(l.meta_offset()..)?)
 }
 
-/// Does meta page `page` hold an `MDB_meta` of format `l` (magic and
-/// `mm_version` after `l`'s page header)?
+/// Does meta page `page` hold an `MDB_meta` of format `l`? That is the
+/// magic and `mm_version` after the page header of `l`.
 fn is_meta_of(page: &[u8], l: &Layout) -> bool {
     meta_of(page, l).is_some_and(|m| m.magic == MDB_MAGIC && m.version == l.data_version)
 }
 
-/// The format of a data file, from the first bytes of a meta page: LMDB 0.9
-/// keeps the `MDB_meta` after a 16-byte page header with `mm_version` 1,
-/// LMDB 1.0 after a 24-byte one with `mm_version` 3. `None` if neither.
-/// (The two cannot be confused: where 1.0 has the magic, 0.9 has
-/// `mm_address`; where 0.9 has it, 1.0 has `mp_pad` and `mp_flags`.)
+/// The format of a data file, from the first bytes of a meta page. `None`
+/// if it is neither.
+///
+/// * LMDB 0.9 keeps the `MDB_meta` after a 16-byte page header, with
+///   `mm_version` 1.
+/// * LMDB 1.0 keeps it after a 24-byte one, with `mm_version` 3.
+///
+/// The two cannot be confused. Where 1.0 has the magic, 0.9 has
+/// `mm_address`. Where 0.9 has it, 1.0 has `mp_pad` and `mp_flags`.
 fn sniff_layout(page: &[u8]) -> Option<&'static Layout> {
     [&V09, &V10].into_iter().find(|l| is_meta_of(page, l))
 }
 
-/// The check of `mp_lower`/`mp_upper` (as stored, `PAGEBASE`-relative) of a
-/// branch or leaf page of `psize` bytes: pointers start after the header,
-/// end before the nodes, which end within the page.
+/// The check of `mp_lower` and `mp_upper` of a branch or leaf page of
+/// `psize` bytes. The values are as stored, relative to `PAGEBASE`.
+///
+/// The pointers start after the header and end before the nodes, and the
+/// nodes end within the page.
 fn lower_upper_ok(l: &Layout, lower: usize, upper: usize, psize: usize) -> bool {
     lower >= l.empty_lower() && lower <= upper && upper + l.ptr_base <= psize
 }
 
 /// The check of the header of a `P_LEAF2` page or sub-page of `size`
-/// bytes: packed items of `mp_pad` bytes, no pointers, no nodes.
-/// `mp_lower` and `mp_upper` only count (`mdb_node_add`: `mp_lower +=
-/// sizeof(indx_t)`, `mp_upper -= ksize - sizeof(indx_t)`, unsigned and
-/// stored modulo 2^16), so `mp_upper` lies past the end of a page of 1-byte
-/// items. What holds: the items fit, and `SIZELEFT` is exactly the space
-/// after them.
+/// bytes. Such a page has packed items of `mp_pad` bytes, no pointers and
+/// no nodes.
+///
+/// `mp_lower` and `mp_upper` only count. `mdb_node_add` does
+/// `mp_lower += sizeof(indx_t)` and `mp_upper -= ksize - sizeof(indx_t)`,
+/// unsigned and stored modulo 2^16. So `mp_upper` lies past the end of a
+/// page of 1-byte items.
+///
+/// What holds: the items fit, and `SIZELEFT` is exactly the space after
+/// them.
 fn leaf2_ok(l: &Layout, p: &PageRef<'_>, size: usize) -> bool {
     if usize::from(p.lower()) < l.empty_lower() {
         return false;
@@ -233,9 +259,13 @@ fn leaf2_ok(l: &Layout, p: &PageRef<'_>, size: usize) -> bool {
 }
 
 /// The check of a `P_SUBP` sub-page header in a node with `dsize` data
-/// bytes: flags `P_LEAF|P_SUBP` (`|P_LEAF2` in a `MDB_DUPFIXED` DB), which
-/// 0.9 may combine with `P_DIRTY` (C 0.9 writes 0x52, 1.0 0x42), and its
-/// node pointers within the node (its items, [`leaf2_ok`]).
+/// bytes.
+///
+/// * The flags are `P_LEAF|P_SUBP`, with `P_LEAF2` in a `MDB_DUPFIXED`
+///   DB. 0.9 may combine them with `P_DIRTY`: C 0.9 writes 0x52, 1.0
+///   writes 0x42.
+/// * Its node pointers lie within the node. For the items of a `P_LEAF2`
+///   sub-page, [`leaf2_ok`] checks instead.
 fn subpage_ok(l: &Layout, sp: &PageRef<'_>, dsize: usize, dupfixed: bool) -> bool {
     let want = P_LEAF | P_SUBP | if dupfixed { P_LEAF2 } else { 0 };
     let lower = usize::from(sp.lower());
@@ -248,7 +278,7 @@ fn subpage_ok(l: &Layout, sp: &PageRef<'_>, dsize: usize, dupfixed: bool) -> boo
 }
 
 impl Walker<'_> {
-    /// `fail`: report a problem (the first [`MAX_ERRORS`] are printed).
+    /// `fail`: reports a problem. The first [`MAX_ERRORS`] are printed.
     fn fail(&mut self, msg: impl Display) {
         let n = self.errors;
         self.errors += 1;
@@ -304,8 +334,8 @@ impl Walker<'_> {
         }
     }
 
-    /// `load`: read `n` pages starting at `pgno`; `None` (after reporting)
-    /// on error.
+    /// `load`: reads `n` pages starting at `pgno`. Returns `None` on
+    /// error, after reporting it.
     fn load(&mut self, pgno: u64, n: u64) -> Option<Vec<u8>> {
         let end = pgno.checked_add(n).and_then(|e| e.checked_sub(1));
         if pgno < 2 || end.is_none_or(|e| e > self.last_pg) {
@@ -335,11 +365,14 @@ impl Walker<'_> {
         Some(buf)
     }
 
-    /// `check_txnid` (1.0): a page reachable from the snapshot was written
-    /// by a transaction of it, so `1 <= mp_txnid <= snapshot txnid`
-    /// (`mdb_page_flush` stamps the writer's txnid, the compacting copy 1).
-    /// C 1.0 writers rely on it: a page with a too large `mp_txnid` looks
-    /// like their own and is changed in place. 0.9 pages have no txnid.
+    /// `check_txnid`, for 1.0: a page reachable from the snapshot was
+    /// written by a transaction of it, so
+    /// `1 <= mp_txnid <= snapshot txnid`.
+    ///
+    /// `mdb_page_flush` stamps the txnid of the writer, and the compacting
+    /// copy stamps 1. C 1.0 writers rely on this: a page with a too large
+    /// `mp_txnid` looks like their own and is changed in place. 0.9 pages
+    /// have no txnid.
     fn check_txnid(&mut self, pgno: u64, page: &PageRef<'_>) {
         let Some(txnid) = page.txnid() else {
             return;
@@ -352,10 +385,12 @@ impl Walker<'_> {
         }
     }
 
-    /// `check_ovpage` (1.0): the `MDB_ovpage` of an `F_BIGDATA` node
-    /// against the first page `ov` of its run: the same length, and written
-    /// by a transaction no later than the page (an in-place overwrite
-    /// restamps the page, not the reference). 0.9 stores only the pgno.
+    /// `check_ovpage`, for 1.0: checks the `MDB_ovpage` of an `F_BIGDATA`
+    /// node against the first page `ov` of its run.
+    ///
+    /// The length must be the same, and the reference must be written by a
+    /// transaction no later than the page. An in-place overwrite restamps
+    /// the page, not the reference. 0.9 stores only the pgno.
     fn check_ovpage(&mut self, r: &OverflowRef, ov: &PageRef<'_>) {
         let Some(mp_txnid) = ov.txnid() else {
             return;
@@ -375,8 +410,8 @@ impl Walker<'_> {
         }
     }
 
-    /// `node_data`: the data of a leaf node, following `F_BIGDATA` to its
-    /// overflow pages (which are marked as used by the tree). Returns the
+    /// `node_data`: the data of a leaf node. It follows `F_BIGDATA` to its
+    /// overflow pages, which are marked as used by the tree. Returns the
     /// data, or `None` on error, and the number of overflow pages.
     fn node_data(&mut self, t: &Tree, n: &Node<'_>) -> (Option<Vec<u8>>, u64) {
         if n.flags & F_BIGDATA == 0 {
@@ -416,8 +451,9 @@ impl Walker<'_> {
         (Some(run[l.page_hdr..l.page_hdr + n.dsize].to_vec()), npages)
     }
 
-    /// `free_record`: a free DB record, key = txnid, data = `[count,
-    /// pgno...]` sorted descending; the pages are marked as free.
+    /// `free_record`: a free DB record. Its key is a txnid and its data is
+    /// `[count, pgno...]`, sorted descending. The pages are marked as
+    /// free.
     fn free_record(&mut self, n: &Node<'_>, data: &[u8]) {
         if n.key.len() != 8 {
             self.fail(format!("free DB key of {} bytes", n.key.len()));
@@ -528,8 +564,8 @@ impl Walker<'_> {
         }
     }
 
-    /// `walk_page`: page `pgno` at `level` (the root is level 1) and,
-    /// recursively, its children.
+    /// `walk_page`: walks page `pgno` at `level` and, recursively, its
+    /// children. The root is level 1.
     fn walk_page(&mut self, t: &mut Tree, pgno: u64, level: u32) {
         let Some(buf) = self.load(pgno, 1) else {
             return;
@@ -587,8 +623,8 @@ impl Walker<'_> {
                 return;
             }
             for i in 0..nkeys {
-                // The data part must fit too: the overflow reference of an
-                // F_BIGDATA node, else the inline data.
+                // The data part must fit too. That is the overflow
+                // reference of an F_BIGDATA node, else the inline data.
                 let n = read_node(l, &buf, i).filter(|n| {
                     if n.flags & F_BIGDATA != 0 {
                         n.raw.overflow_ref().is_some()
@@ -616,9 +652,10 @@ impl Walker<'_> {
         }
     }
 
-    /// `walk_db`: walk a whole tree, compare the totals with its `MDB_db`,
-    /// print its line (except for sub-DBs), then walk the named DBs it
-    /// records. `label` is the DB name for messages and output.
+    /// `walk_db`: walks a whole tree, compares the totals with its
+    /// `MDB_db` and prints its line, except for sub-DBs. Then it walks the
+    /// named DBs that the tree records. `label` is the DB name for
+    /// messages and output.
     fn walk_db(&mut self, label: &[u8], db: &Db, kind: TreeKind, used: Use) -> Counts {
         let shown = String::from_utf8_lossy(label).into_owned();
         let mut t = Tree {
@@ -645,8 +682,9 @@ impl Walker<'_> {
             self.walk_page(&mut t, db.root, 1);
         }
 
-        // Since ITS#9388 a DUPSORT DB's branch/leaf counts include the pages
-        // of its sub-DBs; overflow pages never occur in sub-DBs.
+        // Since ITS#9388 the branch and leaf counts of a DUPSORT DB
+        // include the pages of its sub-DBs. Overflow pages never occur in
+        // sub-DBs.
         let want_branch = t.c.branch + t.c.sub_branch;
         let want_leaf = t.c.leaf + t.c.sub_leaf;
         if db.branch_pages != want_branch
@@ -721,11 +759,12 @@ fn wrong_format(k: u64, page: &[u8], l: &Layout) -> Fail {
     ))
 }
 
-/// `pick_meta`: read both meta pages and return the one of snapshot
-/// `txnid`, and the format of the file, which meta page 0 tells
-/// ([`sniff_layout`]); meta page 1 must be in the same format. `psize` is
-/// updated to the page size recorded in meta page 0, which also locates
-/// meta page 1.
+/// `pick_meta`: reads both meta pages and returns the one of snapshot
+/// `txnid`, and the format of the file.
+///
+/// Meta page 0 tells the format ([`sniff_layout`]). Meta page 1 must be in
+/// the same format. `psize` is updated to the page size recorded in meta
+/// page 0, which also locates meta page 1.
 fn pick_meta(
     file: &File,
     txnid: u64,
@@ -780,10 +819,12 @@ fn pick_meta(
     Ok(None)
 }
 
-/// The audit of snapshot `snap` of the data file `file`, given what
-/// `mdb_env_stat` says the page size is (`env_psize`): the walk of every
-/// tree, then the page accounting. Writes the report to `out` and the
-/// problems to `err`; `Err` if there were any (after `errors=<n>`).
+/// The audit of snapshot `snap` of the data file `file`: the walk of every
+/// tree, then the page accounting.
+///
+/// `env_psize` is what `mdb_env_stat` says the page size is. The report
+/// goes to `out` and the problems to `err`. Returns `Err` if there were
+/// any, after `errors=<n>`.
 fn audit(
     file: File,
     snap: &Snapshot,
@@ -872,7 +913,7 @@ pub fn cmd_check_freelist(o: &mut Opts) -> CmdResult {
     let mut psize = env_psize;
 
     // Pin a snapshot, then find its meta page. A concurrent writer may
-    // already have overwritten it (two commits later); then try again.
+    // already have overwritten it, two commits later. Then try again.
     let mut tries = 0;
     let (txn, meta, layout) = loop {
         let txn = env.begin_ro_txn().check("mdb_txn_begin")?;
@@ -931,9 +972,10 @@ fn read_exact_at(file: &File, mut buf: &mut [u8], mut off: u64) -> io::Result<()
 mod tests {
     //! The format-dependent parts on hand-built pages of both formats, and
     //! the whole audit of LMDB 1.0 files written by the C 1.0 tools against
-    //! `cpeer10 check-freelist`. (`rlmdb` cannot open a 1.0 environment
-    //! yet, so these tests run the walk on the file without pinning a
-    //! snapshot; nothing else uses the files meanwhile.)
+    //! `cpeer10 check-freelist`. These tests run the walk on the file
+    //! without pinning a snapshot. Nothing else uses the files meanwhile.
+    //! (comment review: the reason given was that rlmdb could not open a
+    //! 1.0 environment. It can now, so the tests could pin a snapshot.)
 
     use std::ffi::OsString;
     use std::path::Path;
@@ -990,8 +1032,8 @@ mod tests {
 
     #[test]
     fn lower_and_upper() {
-        // Empty pages as mdb_page_new leaves them: 0.9 lower 16, upper
-        // psize; 1.0 lower 0, upper psize - 24.
+        // Empty pages as mdb_page_new leaves them. 0.9 has lower 16 and
+        // upper psize. 1.0 has lower 0 and upper psize - 24.
         for l in [&V09, &V10] {
             for psize in [256, 4096, 32768, 65536] {
                 if psize > l.max_pagesize {
@@ -1012,8 +1054,9 @@ mod tests {
         assert!(!lower_upper_ok(&V10, 0, 4073, 4096));
     }
 
-    /// A sub-page of format `l` with flags `flags` holding two values, as
-    /// the data of a leaf node: `P_LEAF2` keys if `dupfixed`, else nodes.
+    /// A sub-page of format `l` with flags `flags` that holds two values,
+    /// as the data of a leaf node. It has `P_LEAF2` keys if `dupfixed`,
+    /// else nodes.
     fn subpage(l: &'static Layout, flags: u16, dupfixed: bool) -> Vec<u8> {
         let mut sp = vec![0u8; l.page_hdr + 32];
         let mut p = PageMut::with_layout(&mut sp, l);
@@ -1037,8 +1080,8 @@ mod tests {
             assert_eq!(p.num_keys(), 2);
             subpage_ok(l, &p, sp.len(), dupfixed)
         };
-        // 1.0 writes P_LEAF|P_SUBP (0x42), with P_LEAF2 in DUPFIXED DBs; it
-        // has no P_DIRTY.
+        // 1.0 writes P_LEAF|P_SUBP (0x42), with P_LEAF2 in DUPFIXED DBs.
+        // It has no P_DIRTY.
         assert!(ok(&V10, 0x42, false));
         assert!(ok(&V10, 0x62, true));
         assert!(!ok(&V10, 0x52, false));
@@ -1058,9 +1101,9 @@ mod tests {
         assert!(!subpage_ok(&V10, &p, 27, false));
     }
 
-    /// `P_LEAF2` headers: with 1-byte items `mp_upper` grows past the end
-    /// of the (sub-)page, as C writes it; `SIZELEFT` must be the space
-    /// after the items.
+    /// `P_LEAF2` headers. With 1-byte items `mp_upper` grows past the end
+    /// of the page or sub-page, as C writes it. `SIZELEFT` must be the
+    /// space after the items.
     #[test]
     fn leaf2_headers() {
         for l in [&V09, &V10] {
@@ -1089,8 +1132,8 @@ mod tests {
         }
     }
 
-    /// Nodes of a 1.0 leaf: the data of a node with an odd key size starts
-    /// after a pad byte, an `F_BIGDATA` node holds a 24-byte `MDB_ovpage`.
+    /// Nodes of a 1.0 leaf. The data of a node with an odd key size starts
+    /// after a pad byte. An `F_BIGDATA` node holds a 24-byte `MDB_ovpage`.
     #[test]
     fn nodes_of_1_0_pages() {
         let mut buf = vec![0u8; 1024];
@@ -1191,7 +1234,7 @@ mod tests {
 
     // ---- LMDB 1.0 files written by C, audited by both ---------------------
 
-    /// Run C program `bin`; it must succeed.
+    /// Runs C program `bin`. It must succeed.
     fn run_c(bin: &Path, args: &[&str], stdin: Option<&[u8]>) -> Output {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         run_tool_any_status(bin, &args, None, stdin)
@@ -1200,9 +1243,11 @@ mod tests {
     }
 
     /// An LMDB 1.0 environment of `psize`-byte pages written by the C 1.0
-    /// tools alone: `mdb_load10` creates it, `cpeer10` fills named DBs
-    /// (overflow values; DUPSORT and DUPFIXED values in sub-pages and
-    /// sub-DBs) and deletes some, leaving free pages.
+    /// tools alone.
+    ///
+    /// `mdb_load10` creates it. `cpeer10` fills named DBs and deletes
+    /// some, which leaves free pages. The DBs have overflow values, and
+    /// DUPSORT and DUPFIXED values in sub-pages and sub-DBs.
     fn c10_env(psize: usize) -> TestEnv {
         let env = TestEnv::new().unwrap();
         let path = env.path().to_str().unwrap();
@@ -1352,8 +1397,8 @@ mod tests {
         panic!("no node with flags {flags:#x} under page {root}");
     }
 
-    /// The `MDB_db` of named DB `name`. (C 1.0 stores the name with its
-    /// terminating NUL as the key, 0.9 without.)
+    /// The `MDB_db` of named DB `name`. C 1.0 stores the name with its
+    /// terminating NUL as the key, 0.9 without.
     fn named_db(data: &[u8], psize: usize, name: &[u8]) -> Db {
         let (_, meta) = newest_meta(data);
         for pgno in tree_pages(data, psize, meta.dbs[1].root) {

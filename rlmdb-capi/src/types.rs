@@ -1,39 +1,50 @@
-//! The plain C types of `lmdb.h`: value, statistics and info structs, and
-//! the callback function types, with the exact C layout; also the types
-//! LMDB 1.0's `lmdb.h` adds for its crypto functions (`MDB_enc_func`,
-//! `MDB_sum_func`, `MDB_str2key_func`, `MDB_crypto_funcs`; declared in
-//! `include/lmdb.h`, LMDB 1.0's).
+//! The plain C types of `lmdb.h`, with the exact C layout:
+//!
+//! * the value, statistics and info structs,
+//! * the callback function types,
+//! * the types that LMDB 1.0's `lmdb.h` adds for its crypto functions.
+//!   These are `MDB_enc_func`, `MDB_sum_func`, `MDB_str2key_func` and
+//!   `MDB_crypto_funcs`. They are declared in `include/lmdb.h`, which is
+//!   LMDB 1.0's header.
+//!
+//! # Callbacks that may be NULL
 //!
 //! Callback parameters that C allows to be NULL are `Option<fn>` in the
-//! exported signatures (Rust guarantees the same representation as a
-//! nullable C function pointer).
+//! exported signatures. Rust guarantees that this type has the same
+//! representation as a nullable C function pointer.
 //!
-//! The callback types use the `"C-unwind"` ABI: the calling convention is
-//! C's, but a callback may unwind (a C++ exception, a Rust panic) into the
-//! library (with a plain `"C"` callback type that would be undefined
-//! behaviour). The library calls every callback through `callback::call`,
-//! which aborts the process where the callback returned by unwinding,
-//! before any frame of the library or the program is unwound. A callback
-//! that `longjmp`s out of the library skips Rust frames and is undefined
-//! behaviour. A callback that
-//! frees the transaction or a cursor it was called for aborts the process
-//! (see "Re-entrancy" in `crate::handles`).
+//! # Callbacks that unwind
+//!
+//! The callback types use the `"C-unwind"` ABI. The calling convention is
+//! C's, but a callback may unwind into the library, with a C++ exception
+//! or a Rust panic. With a plain `"C"` callback type that would be
+//! undefined behaviour.
+//!
+//! The library calls every callback through `callback::call`. Where the
+//! callback returned by unwinding, `call` aborts the process. No frame of
+//! the library or the program has been unwound by then.
+//!
+//! A callback that `longjmp`s out of the library skips Rust frames. That
+//! is undefined behaviour.
+//!
+//! A callback that frees the transaction or a cursor it was called for
+//! aborts the process. See "Re-entrancy" in `crate::handles`.
 
 use std::os::raw::{c_char, c_int, c_uint, c_void};
 
 use crate::handles::MDB_env;
 
-/// `mdb_mode_t`: Unix permissions for creating files (`mode_t`).
+/// `mdb_mode_t`: the Unix permissions for creating files. It is `mode_t`.
 #[cfg(unix)]
 pub type mdb_mode_t = libc::mode_t;
 
-/// `mdb_mode_t` with MSVC: `int` (`lmdb.h`, `#ifdef _MSC_VER`). Ignored on
-/// Windows, as in C.
+/// `mdb_mode_t` with MSVC. It is `int`, as `lmdb.h` defines it under
+/// `#ifdef _MSC_VER`. The value is ignored on Windows, as in C.
 #[cfg(all(windows, target_env = "msvc"))]
 pub type mdb_mode_t = c_int;
 
-/// `mdb_mode_t` with MinGW: its `mode_t`, an `unsigned short`. Ignored on
-/// Windows, as in C.
+/// `mdb_mode_t` with MinGW. It is MinGW's `mode_t`, an `unsigned short`.
+/// The value is ignored on Windows, as in C.
 #[cfg(all(windows, not(target_env = "msvc")))]
 pub type mdb_mode_t = u16;
 
@@ -48,12 +59,15 @@ pub type mdb_filehandle_t = *mut c_void;
 /// `MDB_dbi`: a handle for an individual database in the environment.
 pub type MDB_dbi = c_uint;
 
-/// `MDB_cursor_op`: cursor get operations (a C enum, passed as an `int`).
+/// `MDB_cursor_op`: the cursor get operations. In C it is an enum, and it
+/// is passed as an `int`.
 pub type MDB_cursor_op = c_uint;
 
 /// `MDB_val`: a generic structure used for passing keys and data in and
-/// out of the database. Values returned by the library point into the
-/// memory map (zero copy) and are valid until the transaction ends.
+/// out of the database.
+///
+/// Values returned by the library point into the memory map, without a
+/// copy. They are valid until the transaction ends.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MDB_val {
@@ -64,7 +78,8 @@ pub struct MDB_val {
 }
 
 impl MDB_val {
-    /// A value describing `bytes` (the library never writes through it).
+    /// Makes a value that describes `bytes`. The library never writes
+    /// through it.
     pub(crate) fn from_slice(bytes: &[u8]) -> MDB_val {
         MDB_val {
             mv_size: bytes.len(),
@@ -108,7 +123,8 @@ impl From<rlmdb::Stat> for MDB_stat {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MDB_envinfo {
-    /// Address of map, if fixed (`mm_address` recorded in the meta page).
+    /// Address of the map, if fixed. It is the `mm_address` recorded in
+    /// the meta page.
     pub me_mapaddr: *mut c_void,
     /// Size of the data memory map.
     pub me_mapsize: usize,
@@ -126,8 +142,9 @@ pub struct MDB_envinfo {
 /// database.
 pub type MDB_cmp_func = unsafe extern "C-unwind" fn(a: *const MDB_val, b: *const MDB_val) -> c_int;
 
-/// `MDB_rel_func`: a callback function used to relocate a position-dependent
-/// data item in a fixed-address database. Never called (as in C 0.9).
+/// `MDB_rel_func`: a callback function used to relocate a
+/// position-dependent data item in a fixed-address database. It is never
+/// called, as in C 0.9.
 pub type MDB_rel_func = unsafe extern "C-unwind" fn(
     item: *mut MDB_val,
     oldptr: *mut c_void,
@@ -139,12 +156,12 @@ pub type MDB_rel_func = unsafe extern "C-unwind" fn(
 pub type MDB_assert_func = unsafe extern "C-unwind" fn(env: *mut MDB_env, msg: *const c_char);
 
 /// `MDB_msg_func`: a callback function used to print a message from the
-/// library (`mdb_reader_list`).
+/// library. `mdb_reader_list` takes one.
 pub type MDB_msg_func = unsafe extern "C-unwind" fn(msg: *const c_char, ctx: *mut c_void) -> c_int;
 
-/// `MDB_enc_func` (LMDB 1.0): a callback function used to encrypt or
-/// decrypt pages. Never called: encryption is not implemented
-/// (`mdb_env_set_encrypt` returns `ENOTSUP`).
+/// `MDB_enc_func` of LMDB 1.0: a callback function used to encrypt or
+/// decrypt pages. It is never called. Encryption is not implemented, and
+/// `mdb_env_set_encrypt` returns `ENOTSUP`.
 pub type MDB_enc_func = unsafe extern "C-unwind" fn(
     src: *const MDB_val,
     dst: *mut MDB_val,
@@ -152,19 +169,19 @@ pub type MDB_enc_func = unsafe extern "C-unwind" fn(
     encdec: c_int,
 ) -> c_int;
 
-/// `MDB_sum_func` (LMDB 1.0): a callback function used to checksum pages.
-/// Never called: checksums are not implemented (`mdb_env_set_checksum`
-/// returns `ENOTSUP`).
+/// `MDB_sum_func` of LMDB 1.0: a callback function used to checksum
+/// pages. It is never called. Checksums are not implemented, and
+/// `mdb_env_set_checksum` returns `ENOTSUP`.
 pub type MDB_sum_func =
     unsafe extern "C-unwind" fn(src: *const MDB_val, dst: *mut MDB_val, key: *const MDB_val);
 
-/// `MDB_str2key_func` (LMDB 1.0): a function that turns a password into
-/// an encryption key. Never called.
+/// `MDB_str2key_func` of LMDB 1.0: a function that turns a password into
+/// an encryption key. It is never called.
 pub type MDB_str2key_func =
     unsafe extern "C-unwind" fn(passwd: *const c_char, key: *mut MDB_val) -> c_int;
 
-/// `MDB_crypto_funcs` (LMDB 1.0): what a crypto module returns, read by
-/// `mdb_modsetup`.
+/// `MDB_crypto_funcs` of LMDB 1.0: what a crypto module returns.
+/// `mdb_modsetup` reads it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MDB_crypto_funcs {

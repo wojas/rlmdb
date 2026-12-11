@@ -1,17 +1,23 @@
-//! `EnvironmentFlags::WRITE_MAP` (`MDB_WRITEMAP`) through the Rust API:
-//! a write transaction's dirty pages are pages of a writable map, the
-//! data file is extended to the map size (never shortened), and what the
-//! flag changes through the API is C's (`mdb.c` `mdb_txn_begin`,
-//! `mdb_env_open`, `mdb_env_set_flags`): nested transactions are refused
-//! with `MDB_BAD_TXN` (C 0.9's code), the flag cannot be changed on an
-//! open environment, and a read-only open drops it.
+//! `EnvironmentFlags::WRITE_MAP` (`MDB_WRITEMAP`) through the Rust API.
 //!
-//! The pages themselves are checked against C elsewhere: in lock step
-//! with C 0.9 and C 1.0 writing with the flag (`write_differential.rs`
-//! `diff_write_map`, `interop/tests/write_differential10.rs`
-//! `diff10_write_map`), and with C and Rust processes writing one
-//! environment through their maps (the interop scenario
-//! `write_map_writers`).
+//! The dirty pages of a write transaction are pages of a writable map.
+//! The data file is extended to the map size and never shortened.
+//!
+//! What the flag changes through the API is as in C (`mdb.c`
+//! `mdb_txn_begin`, `mdb_env_open`, `mdb_env_set_flags`):
+//!
+//! * Nested transactions are refused with `MDB_BAD_TXN`, the code of C
+//!   0.9.
+//! * The flag cannot be changed on an open environment.
+//! * A read-only open drops it.
+//!
+//! The pages themselves are checked against C elsewhere:
+//!
+//! * In lock step with C 0.9 and C 1.0 writing with the flag:
+//!   `diff_write_map` in `write_differential.rs` and `diff10_write_map` in
+//!   `interop/tests/write_differential10.rs`.
+//! * With C and Rust processes that write one environment through their
+//!   maps: the interop scenario `write_map_writers`.
 
 mod common;
 
@@ -62,27 +68,36 @@ fn file_len(dir: &Path) -> u64 {
     std::fs::metadata(dir.join("data.mdb")).unwrap().len()
 }
 
-/// Whether opening with `WRITE_MAP` sets the data file to the map size, as
-/// C does: on Unix (`ftruncate`) and for 0.9 files on Windows, which C 0.9
-/// sets to the map size also without the flag (`SetEndOfFile`). A 1.0 file
-/// on Windows grows with the pages written, as with C 1.0's reserved
-/// section.
+/// Whether opening with `WRITE_MAP` sets the data file to the map size,
+/// as C does.
+///
+/// It does on Unix, with `ftruncate`. It also does for 0.9 files on
+/// Windows, which C 0.9 sets to the map size also without the flag, with
+/// `SetEndOfFile`. A 1.0 file on Windows grows with the pages written, as
+/// with the reserved section of C 1.0.
 fn extended_to_map(format: Format) -> bool {
     !cfg!(windows) || format == Format::V09
 }
 
 /// Whether opening without `WRITE_MAP` leaves the data file shorter than
-/// the map: everywhere but for 0.9 files on Windows.
+/// the map. That is so everywhere except for 0.9 files on Windows.
 fn plain_shorter_than_map(format: Format) -> bool {
     !cfg!(windows) || format == Format::V10
 }
 
-/// The same work for both environments: puts (overflow values and an
-/// `MDB_RESERVE` put among them), deletes, a database dropped, a map
-/// resize, a transaction that spills (a low dirty limit; with the flag
-/// only 0.9 spills, taking the pages that became dirty last, as C 0.9
-/// does), an aborted one. With `write_map`, every write transaction also
-/// tries a nested one, which must be refused without changing anything.
+/// The same work for both environments:
+///
+/// * puts, with overflow values and an `MDB_RESERVE` put among them,
+/// * deletes,
+/// * a dropped database,
+/// * a map resize,
+/// * a transaction that spills because of a low dirty limit. With the
+///   flag only 0.9 spills. It takes the pages that became dirty last, as
+///   C 0.9 does.
+/// * an aborted transaction.
+///
+/// With `write_map`, every write transaction also tries a nested one,
+/// which must be refused without changing anything.
 fn workload(env: &Environment, write_map: bool) {
     let try_child = |txn: &mut rlmdb::RwTxn<'_>| {
         if write_map {
@@ -145,7 +160,7 @@ fn workload(env: &Environment, write_map: bool) {
 
     env.set_map_size(32 << 20).unwrap();
 
-    // (Deep trees of small pages need more room per operation.)
+    // Deep trees of small pages need more room per operation.
     env.set_dirty_limit(if env.page_size() < 4096 { 256 } else { 16 });
     let mut txn = env.begin_rw_txn().unwrap();
     for i in 1500..4000 {
@@ -171,12 +186,15 @@ fn workload(env: &Environment, write_map: bool) {
     txn.abort();
 }
 
-/// Runs [`workload`] with and without `WRITE_MAP` (`extra` flags on both)
-/// and checks that both hold the same data, that the one with the flag
-/// has a data file as long as its map (32 MiB after the resize) where C
-/// sets it to the map size ([`extended_to_map`]) and that
-/// a later open of it without the flag reads the same. Returns the two
-/// environments' directories.
+/// Runs [`workload`] with and without `WRITE_MAP` and returns the
+/// directories of the two environments. `extra` flags are set on both.
+///
+/// It checks these:
+///
+/// * Both hold the same data.
+/// * The data file with the flag is as long as its map, 32 MiB after the
+///   resize, where C sets it to the map size ([`extended_to_map`]).
+/// * A later open of it without the flag reads the same.
 fn both(
     format: Format,
     page_size: Option<usize>,
@@ -479,8 +497,8 @@ fn write_map_flag_as_c_reports_it() {
         assert_eq!(e.to_err_code(), libc::EINVAL, "{e:?}");
     }
     assert_eq!(env.flags(), flags);
-    // MAP_ASYNC can be changed (commits then flush the map asynchronously);
-    // mdb_env_sync works with it either way.
+    // MAP_ASYNC can be changed. Commits then flush the map
+    // asynchronously. mdb_env_sync works with it either way.
     env.set_flags(EnvironmentFlags::MAP_ASYNC, true).unwrap();
     assert!(env.flags().contains(EnvironmentFlags::MAP_ASYNC));
     env.sync(false).unwrap();

@@ -1,13 +1,20 @@
-//! LMDB 1.0's two-phase commit across processes: `mdb_txn_prepare` in one
-//! peer while the other reads, and `mdb_env_rollback`, in both formats.
+//! LMDB 1.0's two-phase commit across processes, in both formats:
+//! `mdb_txn_prepare` in one peer while the other reads, and
+//! `mdb_env_rollback`.
 //!
-//! The peer that prepares and rolls back is the pair's writer if it can
-//! (`prepare`, `rollback`): C 0.9 cannot (LMDB 0.9 has no two-phase
-//! commit), so in a 0.9 pair whose writer is the C peer the reader does it
-//! (with a SKIPPED note), and a pair of two C 0.9 peers skips the
-//! scenario. In 1.0 pairs the C 1.0 peer prepares and rolls back for rlmdb
-//! to read, and the other way round. Every step is checked by the other
-//! peer of the pair and the reference C peer, and audited.
+//! # Which peer prepares
+//!
+//! The peer that prepares and rolls back is the writer of the pair, if it
+//! has the commands `prepare` and `rollback`. C 0.9 does not, because
+//! LMDB 0.9 has no two-phase commit:
+//!
+//! * In a 0.9 pair whose writer is the C peer, the reader does it, with a
+//!   SKIPPED note.
+//! * A pair of two C 0.9 peers skips the scenario.
+//!
+//! In 1.0 pairs the C 1.0 peer prepares and rolls back for rlmdb to read,
+//! and the other way round. Every step is checked by the other peer of the
+//! pair and the reference C peer, and audited.
 
 use super::{audit, check_freelist, new_env, skipped, stat, DataSet, Pair, MIB};
 use crate::report::HoldReady;
@@ -18,9 +25,10 @@ fn has_db(peer: Peer, env: &TestEnv, db: &str) -> Result<bool> {
     Ok(stat(peer, env)?.dbs.iter().any(|d| d.name == db))
 }
 
-/// `peer`, and the reference C peer if it is another, see `env` with the
-/// last committed transaction `txnid`, the data sets `present` and none
-/// of the databases `absent`.
+/// Checks that `peer` sees `env` with the last committed transaction
+/// `txnid`, with the data sets `present` and with none of the databases
+/// `absent`. The reference C peer must see the same, if it is another
+/// peer.
 fn sees(
     pair: &Pair,
     peer: Peer,
@@ -50,8 +58,8 @@ fn sees(
     Ok(())
 }
 
-/// The peer of `pair` that prepares and rolls back: the writer if it can,
-/// else the reader; `None` if neither can.
+/// The peer of `pair` that prepares and rolls back. That is the writer if
+/// it can, else the reader. `None` if neither can.
 fn two_phase_peer(pair: &Pair) -> Option<Peer> {
     for peer in pair.peers() {
         if peer.supports("prepare") && peer.supports("rollback") {
@@ -67,20 +75,21 @@ fn two_phase_peer(pair: &Pair) -> Option<Peer> {
     None
 }
 
-/// Two-phase commit and rollback across processes:
+/// Two-phase commit and rollback across processes.
 ///
-/// 1. one peer prepares a transaction and waits between the phases: the
-///    other peer and the reference C peer read the snapshot before it
-///    (and the page audit passes: the prepared pages are not in it), then
-///    it commits and they read the new one;
-/// 2. a prepared transaction is aborted: nothing changes, the other peer
-///    writes on;
-/// 3. a process dies between the phases (killed, holding the writer
-///    lock): the environment holds the snapshot before (the audit finds
-///    no page lost), and the other peer writes on;
-/// 4. a commit is rolled back: the other peer and the reference see the
-///    snapshot before, the audit passes, and the other peer writes on it;
-///    the same peer's next commit gets the rolled-back txnid again.
+/// 1. One peer prepares a transaction and waits between the phases. The
+///    other peer and the reference C peer read the snapshot before it.
+///    The page audit passes, because the prepared pages are not in that
+///    snapshot. Then the peer commits, and the others read the new
+///    snapshot.
+/// 2. A prepared transaction is aborted. Nothing changes, and the other
+///    peer writes on.
+/// 3. A process dies between the phases: it is killed while it holds the
+///    writer lock. The environment holds the snapshot before, and the
+///    audit finds no page lost. The other peer writes on.
+/// 4. A commit is rolled back. The other peer and the reference see the
+///    snapshot before, the audit passes, and the other peer writes on it.
+///    The next commit of the same peer gets the rolled-back txnid again.
 pub fn two_phase_commit(pair: Pair) -> Result<()> {
     let Some(tp) = two_phase_peer(&pair) else {
         skipped(format_args!(
@@ -142,8 +151,9 @@ pub fn two_phase_commit(pair: Pair) -> Result<()> {
     )?;
 
     // 3. A process dies between the phases. Nobody else has the
-    // environment open, so the next opener re-initialises the lock file
-    // (and with it a writer lock that is not robust, see killed_writer).
+    // environment open, so the next opener re-initialises the lock file.
+    // That also re-initialises a writer lock that is not robust, see
+    // killed_writer.
     let five = DataSet::new("five", pair.scaled(300), 5);
     let mut dying = tp
         .on("prepare", &env)
@@ -188,8 +198,9 @@ pub fn two_phase_commit(pair: Pair) -> Result<()> {
         &["seven"],
     )?;
     audit(&pair, &env)?;
-    // A second rollback in a row is refused by rlmdb (C 1.0 refuses it
-    // after an even txnid only, KNOWN_C_BUGS.md row 62: not asked of it).
+    // rlmdb refuses a second rollback in a row. C 1.0 refuses it after an
+    // even txnid only (KNOWN_C_BUGS.md row 62), so it is not asked of
+    // C 1.0.
     if matches!(tp, Peer::Rust | Peer::COnRust) {
         let again = tp.on("rollback", &env).arg("last").output()?;
         ensure!(

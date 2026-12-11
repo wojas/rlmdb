@@ -1,45 +1,57 @@
 //! I/O errors during commit, spill and copy leave the environment as C
 //! leaves it.
 //!
-//! * A failed data page write (`mdb_page_flush`) or sync fails the commit:
-//!   the transaction is aborted, no meta page is written, `mti_txnid` is
-//!   unchanged and the environment stays usable (C does not set
-//!   `MDB_FATAL_ERROR` there).
-//! * A failed meta page write (`mdb_env_write_meta`) sets
-//!   `MDB_FATAL_ERROR`: every later transaction fails with `MDB_PANIC`;
-//!   after a re-open the environment shows the last good snapshot.
-//! * So does a sync that fails after the meta page reached the file (on
-//!   macOS the `F_FULLFSYNC` after the write; C returns the error and
-//!   keeps the page, `KNOWN_C_BUGS.md` row 41): the old txnid is written back
-//!   over the page, so a plain copy that another handle or process takes
-//!   before the re-open shows the last good snapshot too.
-//! * A read-only handle of another process that begins a read transaction
-//!   while the first commit of an environment is in flight (its meta page
-//!   in the file, `mti_txnid` still 0), or after that commit failed and
-//!   left its meta page, reads the published snapshot, txnid 0. C's
-//!   read-only handles take the newest meta page while `mti_txnid` is 0,
-//!   that commit's (`KNOWN_C_BUGS.md` row 45).
-//! * A failed spill write fails the operation; the transaction can only be
-//!   aborted (`MDB_BAD_TXN`).
-//! * `copy_to_fd` into a broken pipe (or `/dev/full` on Linux) reports the
-//!   error and changes nothing.
+//! # What is checked
 //!
-//! The write errors are made by replacing the environment's descriptors
-//! with read-only ones (`dup2`), which makes `pwrite` fail with `EBADF`,
-//! and putting the originals back afterwards. A failed sync after a meta
-//! page write that worked is injected with
-//! `Environment::fail_next_meta_sync`, and on macOS also made real: a
+//! * A failed data page write (`mdb_page_flush`) or sync fails the commit.
+//!   The transaction is aborted, no meta page is written, `mti_txnid` is
+//!   unchanged and the environment stays usable. C does not set
+//!   `MDB_FATAL_ERROR` there.
+//! * A failed meta page write (`mdb_env_write_meta`) sets
+//!   `MDB_FATAL_ERROR`. Every later transaction fails with `MDB_PANIC`.
+//!   After a re-open the environment shows the last good snapshot.
+//! * A sync that fails after the meta page reached the file does the same.
+//!   On macOS that is the `F_FULLFSYNC` after the write. C returns the
+//!   error and keeps the page (`KNOWN_C_BUGS.md` row 41). Here the old
+//!   txnid is written back over the page. So a plain copy that another
+//!   handle or process takes before the re-open shows the last good
+//!   snapshot too.
+//! * A read-only handle of another process reads the published snapshot,
+//!   txnid 0, when it begins a read transaction in one of these states:
+//!
+//!   * The first commit of an environment is in flight. Its meta page is
+//!     in the file and `mti_txnid` is still 0.
+//!   * That commit failed and left its meta page.
+//!
+//!   C's read-only handles take the newest meta page while `mti_txnid` is
+//!   0, which is the page of that commit (`KNOWN_C_BUGS.md` row 45).
+//! * A failed spill write fails the operation. The transaction can only be
+//!   aborted (`MDB_BAD_TXN`).
+//! * `copy_to_fd` into a broken pipe, or into `/dev/full` on Linux,
+//!   reports the error and changes nothing.
+//!
+//! # How the errors are made
+//!
+//! The write errors are made by replacing the descriptors of the
+//! environment with read-only ones (`dup2`). That makes `pwrite` fail with
+//! `EBADF`. The originals are put back afterwards.
+//!
+//! A failed sync after a meta page write that worked is injected with
+//! `Environment::fail_next_meta_sync`. On macOS it is also made real: a
 //! write-only `/dev/null` takes the write and refuses the `F_FULLFSYNC`.
 //! `Environment::after_next_meta_write` stops a commit at that point.
 //!
-//! Unix only: Windows has no `dup2` over a handle another part of the
-//! process holds, so the environment's writes cannot be made to fail from
-//! outside (and the injected failed sync checks that the commit grew the
-//! data file, which a 0.9 environment there is preallocated to its map
-//! size); `not_on_windows` says so in the test output there.
+//! # Unix only
+//!
+//! Windows has no `dup2` over a handle that another part of the process
+//! holds. So the writes of the environment cannot be made to fail from
+//! outside. The test of the injected failed sync checks that the commit
+//! grew the data file, and the file of a 0.9 environment there is
+//! preallocated to its map size. `not_on_windows` says so in the test
+//! output there.
 
-/// Prints why this file has no tests on Windows (on stderr directly, which
-/// libtest does not capture).
+/// Prints why this file has no tests on Windows. It writes to stderr
+/// directly, which libtest does not capture.
 #[cfg(windows)]
 #[test]
 fn not_on_windows() {
@@ -117,8 +129,9 @@ fn mdb(e: rlmdb::Error) -> Option<MdbError> {
     }
 }
 
-/// Replaces descriptor `fd` with a read-only descriptor of `/dev/null` (or
-/// another file) until dropped, then puts the original back.
+/// Replaces descriptor `fd` until dropped, then puts the original back.
+/// The replacement is a read-only descriptor of `/dev/null`, or another
+/// file.
 #[cfg(unix)]
 struct BrokenFd {
     fd: i32,
@@ -133,9 +146,10 @@ impl BrokenFd {
 
     /// Replaces `fd` with a duplicate of `file`.
     fn with(fd: i32, file: &File) -> BrokenFd {
-        // SAFETY: plain descriptor calls on descriptors we own or that the
-        // environment owns; `fd` stays open throughout (dup2 replaces it
-        // atomically), so the environment's `File` stays valid.
+        // SAFETY: These are plain descriptor calls. The descriptors are
+        // ours or the environment's. `fd` stays open throughout, because
+        // dup2 replaces it atomically. So the `File` of the environment
+        // stays valid.
         unsafe {
             let saved = libc::dup(fd);
             assert!(saved >= 0);
@@ -148,7 +162,8 @@ impl BrokenFd {
 #[cfg(unix)]
 impl Drop for BrokenFd {
     fn drop(&mut self) {
-        // SAFETY: as in `new`; `saved` is ours and closed exactly once.
+        // SAFETY: These are plain descriptor calls, as in `with`. `fd` is
+        // still open, and `saved` is ours and is closed exactly once.
         unsafe {
             assert_eq!(libc::dup2(self.saved, self.fd), self.fd);
             libc::close(self.saved);
@@ -156,15 +171,16 @@ impl Drop for BrokenFd {
     }
 }
 
-/// The descriptor the environment writes meta pages through (`me_mfd`): the
-/// one of this process that is open write-only on the data file.
+/// The descriptor that the environment writes meta pages through
+/// (`me_mfd`). It is the one descriptor of this process that is open
+/// write-only on the data file.
 #[cfg(unix)]
 fn meta_fd(data: &Path) -> i32 {
     let md = std::fs::metadata(data).unwrap();
     let mut found = Vec::new();
     for fd in 0..4096 {
-        // SAFETY: fstat/fcntl on any number are harmless; failures mean
-        // "not an open descriptor".
+        // SAFETY: fstat and fcntl are harmless on any number. A failure
+        // means that the number is not an open descriptor.
         unsafe {
             let mut st: libc::stat = std::mem::zeroed();
             if libc::fstat(fd, &mut st) != 0 {
@@ -192,8 +208,8 @@ fn meta_bytes(dir: &Path, ps: usize) -> Vec<u8> {
     std::fs::read(dir.join("data.mdb")).unwrap()[..2 * ps].to_vec()
 }
 
-/// `mm_txnid` of meta pages 0 and 1 in the data file (as the file holds
-/// them, not as this process's map shows them).
+/// `mm_txnid` of meta pages 0 and 1 in the data file. These are the values
+/// that the file holds, not those that the map of this process shows.
 #[cfg(unix)]
 fn file_txnids(dir: &Path, format: Format, ps: usize) -> [u64; 2] {
     let metas = meta_bytes(dir, ps);
@@ -218,8 +234,8 @@ fn assert_keys(env: &Environment, keys: impl IntoIterator<Item = u32>) {
     assert!(c.next().unwrap().is_none(), "unexpected keys");
 }
 
-/// The C page audit; only for 0.9 environments here (the 1.0 one is
-/// `cpeer10` in `interop`).
+/// The C page audit. It runs only for 0.9 environments here. The audit of
+/// 1.0 ones is `cpeer10` in `interop`.
 #[cfg(unix)]
 fn audit(dir: &Path, format: Format) {
     if format != Format::V09 {
@@ -289,8 +305,8 @@ fn robust_failed_meta_write_is_fatal() {
         // MDB_FATAL_ERROR: every transaction fails with MDB_PANIC from now on.
         assert_eq!(mdb(env.begin_ro_txn().unwrap_err()), Some(MdbError::Panic));
         assert_eq!(mdb(env.begin_rw_txn().unwrap_err()), Some(MdbError::Panic));
-        // The writer lock was released: another environment handle (after
-        // this one is closed) can write.
+        // The writer lock was released. Another environment handle can
+        // write, after this one is closed.
         drop(env);
         audit(dir.path(), format);
         let env = open(dir.path(), EnvironmentFlags::empty(), format);
@@ -336,9 +352,9 @@ const COPY_FORMAT: &str = "RLMDB_TEST_COPY_FORMAT";
 #[cfg(unix)]
 const COPY_DST: &str = "RLMDB_TEST_COPY_DST";
 
-/// Run by [`copy_in_another_process`] as a second process: a plain copy of
-/// an environment that the test keeps open (with a lock file, a process
-/// may open an environment only once).
+/// Run by [`copy_in_another_process`] as a second process. It makes a
+/// plain copy of an environment that the test keeps open. With a lock
+/// file, a process may open an environment only once.
 #[cfg(unix)]
 #[test]
 #[ignore = "helper process of the other tests in this file"]
@@ -375,15 +391,20 @@ fn copy_in_another_process(src: &Path, format: Format, dst: &Path) {
     );
 }
 
-/// A sync that fails after the meta page reached the file (on macOS the
-/// `F_FULLFSYNC` after the write; injected here, after the write, on every
-/// platform) is a failed meta page write: `MDB_FATAL_ERROR`, and the old
-/// txnid goes back into the page, so the file holds no commit newer than
-/// the published one. (It used to keep the page: a plain copy by another
-/// process pinned the published snapshot, cut the data at its last page
-/// and kept the newer meta page, which named pages the copy lacks.)
-/// Without a lock file, the txnid the file's handles share stays where it
-/// was, and another handle goes on reading, copying and writing.
+/// A sync that fails after the meta page reached the file is a failed meta
+/// page write. On macOS that sync is the `F_FULLFSYNC` after the write.
+/// Here the failure is injected after the write, on every platform.
+///
+/// The result is `MDB_FATAL_ERROR`, and the old txnid goes back into the
+/// page. So the file holds no commit newer than the published one.
+///
+/// rlmdb once kept the page. A plain copy by another process then went
+/// wrong. It pinned the published snapshot, cut the data at the last page
+/// of that snapshot and kept the newer meta page, which named pages that
+/// the copy lacked.
+///
+/// Without a lock file, the txnid that the handles of the file share stays
+/// where it was. Another handle goes on reading, copying and writing.
 #[cfg(unix)]
 #[test]
 fn robust_failed_meta_sync_is_fatal() {
@@ -445,9 +466,9 @@ fn failed_meta_sync(format: Format, flags: EnvironmentFlags) {
     assert_eq!(ids[slot ^ 1], txnid, "{what}");
 
     // A plain copy taken now, by another handle (without a lock file) or
-    // another process: its newest meta page is the published snapshot,
-    // whose pages it holds. (A copy target: on the disk, `O_DIRECT`, see
-    // `common::disk_tempdir`.)
+    // another process. Its newest meta page is the published snapshot,
+    // whose pages it holds. The copy target is on the disk because of
+    // `O_DIRECT`, see `common::disk_tempdir`.
     let copy = common::disk_tempdir();
     match &other {
         Some(other) => {
@@ -461,11 +482,13 @@ fn failed_meta_sync(format: Format, flags: EnvironmentFlags) {
         assert_eq!(copied.info().unwrap().last_txnid as u64, txnid, "{what}");
         assert_keys(&copied, 0..300);
     }
-    // So is C's, byte for byte (C 0.9's; the C 1.0 tools are `interop`'s).
-    // Not on OpenBSD: the failed write and the write that put the old
-    // data back were not invalidated (C does not either), so what a map
-    // shows of that meta page there is stale, and C's copy, taken from
-    // its map, differs from ours in that page.
+    // So is C's, byte for byte. That is C 0.9's. The C 1.0 tools are in
+    // `interop`.
+    //
+    // Not on OpenBSD. The failed write and the write that put the old
+    // data back were not invalidated there, and C does not do that
+    // either. So what a map shows of that meta page there is stale. The
+    // copy of C is taken from its map, and differs from ours in that page.
     if format == Format::V09 && flags.is_empty() && !cfg!(target_os = "openbsd") {
         if let Some(c) = common::c_tools() {
             let src = dir.path().to_str().unwrap();
@@ -516,9 +539,9 @@ const READ_SRC: &str = "RLMDB_TEST_READ_SRC";
 #[cfg(unix)]
 const READ_FORMAT: &str = "RLMDB_TEST_READ_FORMAT";
 
-/// Run by [`read_in_another_process`] as a second process: a read
-/// transaction of a read-only handle; prints its txnid and the value of
-/// `key`.
+/// Run by [`read_in_another_process`] as a second process. It begins a
+/// read transaction of a read-only handle, and prints its txnid and the
+/// value of `key`.
 #[cfg(unix)]
 #[test]
 #[ignore = "helper process of the other tests in this file"]
@@ -561,8 +584,8 @@ fn read_in_another_process(src: &Path, format: Format) -> String {
         .unwrap_or_else(|| panic!("no result from the read process:\n{stdout}"))
 }
 
-/// Whether C 0.9's `mdb_dump` (a read transaction of a read-only handle)
-/// of `src` shows `value`.
+/// Whether `mdb_dump` of C 0.9 shows `value` in `src`. `mdb_dump` makes a
+/// read transaction of a read-only handle.
 #[cfg(unix)]
 fn c_dump_shows(c: &common::CTools, src: &Path, value: &[u8]) -> bool {
     let out = c.run("mdb_dump", &[src.to_str().unwrap()], None);
@@ -573,13 +596,19 @@ fn c_dump_shows(c: &common::CTools, src: &Path, value: &[u8]) -> bool {
 }
 
 /// The first commit of an environment, stopped after its meta page reached
-/// the file: `mti_txnid` is still 0. A read-only handle of another process
-/// reads the published snapshot (txnid 0, no data), not the newest meta
-/// page, which is the in-flight commit's; C 0.9's reads that one
-/// (`KNOWN_C_BUGS.md` row 45). The commit then fails (its sync), and the old
-/// txnid goes back into the page. With the commit's meta page put back, as
-/// C leaves it after a failed `F_FULLFSYNC` (row 41), the writer lock is free
-/// and still no reader of ours takes the page.
+/// the file. `mti_txnid` is still 0.
+///
+/// A read-only handle of another process reads the published snapshot,
+/// which has txnid 0 and no data. It does not read the newest meta page,
+/// which is that of the commit in flight. C 0.9 reads that one
+/// (`KNOWN_C_BUGS.md` row 45).
+///
+/// The commit then fails at its sync, and the old txnid goes back into the
+/// page.
+///
+/// Then the meta page of the commit is put back, as C leaves it after a
+/// failed `F_FULLFSYNC` (row 41). The writer lock is free, and still no
+/// reader of ours takes the page.
 #[cfg(unix)]
 #[test]
 fn robust_read_only_reader_skips_unpublished_first_commit() {
@@ -615,10 +644,10 @@ fn robust_read_only_reader_skips_unpublished_first_commit() {
         let in_flight_meta = rlmdb::format::Meta::read_page_with_layout(&in_flight, layout);
         assert_eq!(in_flight_meta.unwrap().txnid, 1, "{what}: not in flight");
         assert_eq!(rust, published, "{what}: commit in flight");
-        // Not on OpenBSD: there C's map still holds the meta page as it
-        // was before the write (the writer invalidates it only after the
-        // sync, `MDB_Invalidate`), so C's fallback reads the published
-        // snapshot too.
+        // Not on OpenBSD. There the map of C still holds the meta page as
+        // it was before the write. The writer invalidates it only after
+        // the sync (`MDB_Invalidate`). So the fallback of C reads the
+        // published snapshot too.
         if let Some(c_saw_it) = c_saw_it {
             if !cfg!(target_os = "openbsd") {
                 assert!(c_saw_it, "C's read-only fallback no longer reads it");
@@ -642,11 +671,12 @@ fn robust_read_only_reader_skips_unpublished_first_commit() {
     }
 }
 
-/// The real `F_FULLFSYNC` after the meta page write fails: the meta
+/// The real `F_FULLFSYNC` after the meta page write fails. The meta
 /// descriptor is replaced by a write-only `/dev/null`, which takes the
-/// write and refuses the sync (`ENODEV`). (So the new page goes nowhere
-/// and the file holds the old txnid either way; the injected failure
-/// above covers the state.)
+/// write and refuses the sync (`ENODEV`).
+///
+/// So the new page goes nowhere, and the file holds the old txnid either
+/// way. The injected failure above covers that state.
 #[cfg(unix)]
 #[cfg(target_vendor = "apple")]
 #[test]
@@ -732,8 +762,8 @@ fn robust_failed_copy_changes_nothing() {
         let env = open(dir.path(), EnvironmentFlags::NO_SYNC, format);
         fill(&env, 0, 400);
         for compact in [false, true] {
-            // A pipe whose reader is gone: EPIPE (SIGPIPE is ignored in Rust
-            // programs).
+            // A pipe whose reader is gone: EPIPE. SIGPIPE is ignored in
+            // Rust programs.
             let mut fds = [0; 2];
             // SAFETY: pipe() fills two descriptors that we then own.
             assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
@@ -764,7 +794,8 @@ fn robust_failed_copy_changes_nothing() {
                 .copy_to_fd(std::os::fd::AsFd::as_fd(&ro), compact)
                 .is_err());
         }
-        // The environment is untouched: no reader slot left behind, writes work.
+        // The environment is untouched: no reader slot is left behind, and
+        // writes work.
         assert!(env.reader_list().unwrap().iter().all(|r| r.txnid.is_none()));
         fill(&env, 400, 10);
         assert_eq!(count(&env), 410);

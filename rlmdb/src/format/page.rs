@@ -1,7 +1,9 @@
 //! `MDB_page`: page header accessors, the node index and `P_LEAF2` keys.
 //!
-//! A page is `psize` bytes (a power of two up to 32 KiB, recorded in the meta).
-//! It starts with a 16-byte header (mdb.c line 858):
+//! # The LMDB 0.9 layout
+//!
+//! A page is `psize` bytes, a power of two up to 32 KiB that is recorded
+//! in the meta. It starts with a 16-byte header (mdb.c line 858):
 //!
 //! | offset | size | field |
 //! |---|---|---|
@@ -11,30 +13,41 @@
 //! | 12 | 2 | `mp_lower` (overflow pages: low half of `mp_pages`) |
 //! | 14 | 2 | `mp_upper` (overflow pages: high half of `mp_pages`) |
 //!
-//! Branch and leaf pages continue with `mp_ptrs[]`, one `u16` offset per node,
-//! sorted by key; the nodes themselves are packed at the end of the page.
-//! `NUMKEYS = (mp_lower - 16) / 2`. `P_LEAF2` pages (`MDB_DUPFIXED`
-//! duplicates) have no pointers or node headers: `NUMKEYS` keys of `mp_pad`
-//! bytes each are packed from offset 16, while `mp_lower` still counts as if
-//! there were pointers. Overflow pages hold one big data item; only the first
-//! page of a run has a header and `mp_pages` gives the run length.
+//! What follows the header depends on the kind of page:
 //!
-//! `P_SUBP` sub-pages (sorted duplicates stored inline in a leaf node) use the
-//! same layout inside the node's data, with offsets relative to the start of
-//! the sub-page, so [`PageRef`] works on them unchanged.
+//! * **Branch and leaf pages** continue with `mp_ptrs[]`, one `u16`
+//!   offset per node, sorted by key. The nodes themselves are packed at
+//!   the end of the page. `NUMKEYS = (mp_lower - 16) / 2`.
+//! * **`P_LEAF2` pages** hold `MDB_DUPFIXED` duplicates. They have no
+//!   pointers and no node headers: `NUMKEYS` keys of `mp_pad` bytes each
+//!   are packed from offset 16. `mp_lower` still counts as if there were
+//!   pointers.
+//! * **Overflow pages** hold one big data item. Only the first page of a
+//!   run has a header, and `mp_pages` gives the length of the run.
+//! * **`P_SUBP` sub-pages** hold sorted duplicates inline in a leaf node.
+//!   They use the same layout inside the data of the node, with offsets
+//!   relative to the start of the sub-page. So [`PageRef`] works on them
+//!   unchanged.
 //!
-//! That is the LMDB 0.9 layout. LMDB 1.0 inserts `mp_txnid` (u64) after
-//! `mp_pgno`, so its header is 24 bytes and `mp_pad` .. `mp_upper` move up
-//! by 8, and it stores `mp_lower`, `mp_upper` and `mp_ptrs[]` relative to the
-//! end of the header (`PAGEBASE`, ITS#7713) so that a 64 KiB page fits
-//! `u16` offsets: `NUMKEYS = mp_lower >> 1`, node `i` is at `mp_ptrs[i] + 24`.
+//! # The LMDB 1.0 layout
+//!
+//! LMDB 1.0 inserts `mp_txnid` (u64) after `mp_pgno`. Its header is
+//! therefore 24 bytes, and `mp_pad` .. `mp_upper` move up by 8.
+//!
+//! It also stores `mp_lower`, `mp_upper` and `mp_ptrs[]` relative to the
+//! end of the header (`PAGEBASE`, ITS#7713), so that a 64 KiB page fits
+//! `u16` offsets. Then `NUMKEYS = mp_lower >> 1`, and node `i` is at
+//! `mp_ptrs[i] + 24`.
+//!
 //! A page view carries the [`Layout`] of its environment and reads every
 //! such offset from it. [`PageRef::lower`] and [`PageRef::upper`] return
-//! the fields as stored; [`PageRef::node_offset`] resolves a pointer to an
+//! the fields as stored. [`PageRef::node_offset`] resolves a pointer to an
 //! offset from the page start.
 //!
-//! All accessors on [`PageRef`] are bounds-checked and return `None` on
-//! malformed input instead of panicking; callers turn that into
+//! # Malformed pages
+//!
+//! All accessors on [`PageRef`] are bounds-checked. On malformed input
+//! they return `None` and do not panic. Callers turn that into
 //! `MDB_CORRUPTED`.
 
 use super::layout::{
@@ -97,10 +110,10 @@ impl<'a> PageRef<'a> {
         Some(PageRef { buf, layout })
     }
 
-    /// A page view without the length check of [`PageRef::with_layout`],
-    /// for bytes that were one already (the cursor stacks keep only the
-    /// bytes). The accessors stay bounds-checked: on a short buffer they
-    /// read zeros or `None`, never out of bounds.
+    /// A page view without the length check of [`PageRef::with_layout`].
+    /// It is for bytes that were a page view before: the cursor stacks
+    /// keep only the bytes. The accessors stay bounds-checked. On a short
+    /// buffer they read zeros or `None`, never out of bounds.
     #[inline(always)]
     pub(crate) const fn from_parts(buf: &'a [u8], layout: &'static Layout) -> PageRef<'a> {
         PageRef { buf, layout }
@@ -118,22 +131,26 @@ impl<'a> PageRef<'a> {
         self.layout
     }
 
-    /// The layout as the accessors read it: re-derived from its format, so
-    /// that it is known to be one of the two statics. After inlining, the
-    /// compiler then folds each number an accessor needs (header size,
-    /// `PAGEBASE`, …) into a constant per format instead of loading it
-    /// through the pointer on every call.
+    /// The layout as the accessors read it. It is derived again from its
+    /// format, so that it is known to be one of the two statics. After
+    /// inlining, the compiler then folds each number that an accessor
+    /// needs (header size, `PAGEBASE`, …) into a constant per format. It
+    /// does not load the number through the pointer on every call.
     #[inline(always)]
     fn l(&self) -> &'static Layout {
         self.layout.format.layout()
     }
 
     /// The last 8 header bytes: `mp_pad`, `mp_flags`, `mp_lower`,
-    /// `mp_upper`. `with_layout` checked that they exist (and `from_parts`
-    /// is only given such bytes), so the fallback is never used; it keeps
-    /// the accessors free of panics. Reading the fields from a fixed-size
-    /// array leaves one length check per read, which compiles to a
-    /// conditional select instead of a branch per field offset.
+    /// `mp_upper`.
+    ///
+    /// `with_layout` checked that these bytes exist, and `from_parts` is
+    /// only given such bytes. So the fallback is never used. It is there
+    /// to keep the accessors free of panics.
+    ///
+    /// Reading the fields from a fixed-size array leaves one length check
+    /// per read. It compiles to a conditional select, where a check per
+    /// field offset would compile to a branch.
     #[inline(always)]
     fn fields(&self) -> &'a [u8; 8] {
         self.buf
@@ -142,8 +159,8 @@ impl<'a> PageRef<'a> {
             .unwrap_or(&[0; 8])
     }
 
-    /// The `u16` at `off` of [`PageRef::fields`] (one of the `FIELD_*`
-    /// offsets), so the indexing compiles to a plain load.
+    /// The `u16` at `off` of [`PageRef::fields`]. `off` is one of the
+    /// `FIELD_*` offsets, so the indexing compiles to a plain load.
     #[inline(always)]
     fn hdr16(&self, off: usize) -> u16 {
         let h = self.fields();
@@ -212,12 +229,14 @@ impl<'a> PageRef<'a> {
     /// `SIZELEFT`: free bytes between pointers and nodes.
     ///
     /// C computes `(indx_t)(mp_upper - mp_lower)`, modulo 2^16. That
-    /// matters for `P_LEAF2` pages, which only count with the two fields
-    /// (`mp_upper` grows past the page end and wraps on 64 KiB pages of
-    /// 1-byte items, while the difference stays exact; see
-    /// `core::page_ops::leaf2_count`): their free space is the wrapping
-    /// difference, as in C. On other pages `mp_upper` is an offset, and a
-    /// corrupt one below `mp_lower` yields 0.
+    /// matters for `P_LEAF2` pages, which use the two fields only as
+    /// counters. On 64 KiB pages of 1-byte items `mp_upper` grows past the
+    /// page end and wraps, while the difference stays exact (see
+    /// `core::page_ops::leaf2_count`). The free space of such a page is
+    /// therefore the wrapping difference, as in C.
+    ///
+    /// On other pages `mp_upper` is an offset, and a corrupt one below
+    /// `mp_lower` yields 0.
     #[inline(always)]
     pub fn size_left(&self) -> usize {
         if self.is_leaf2() {
@@ -281,9 +300,9 @@ impl<'a> PageRef<'a> {
         NodeRef::with_layout(self.buf.get(off..)?, self.layout)
     }
 
-    /// `NODEKEY(NODEPTR(p, i))`: the key of node `i`; the same as
-    /// `self.node(i)?.key()` (`None` in the same cases), without building
-    /// the [`NodeRef`]. Used by binary searches.
+    /// `NODEKEY(NODEPTR(p, i))`: the key of node `i`. This is the same as
+    /// `self.node(i)?.key()`, and `None` in the same cases, but it does
+    /// not build the [`NodeRef`]. Used by binary searches.
     #[inline(always)]
     pub fn node_key(&self, i: usize) -> Option<&'a [u8]> {
         let off = self.node_offset(i)?;
@@ -349,10 +368,10 @@ pub enum NodeData<'d> {
     Child(u64),
     /// A leaf node with inline data (plain bytes, a sub-page or an `MDB_db`).
     Inline(&'d [u8]),
-    /// A leaf node whose `data_len` bytes live on the overflow run starting
-    /// at the given page (`F_BIGDATA` is set automatically). In the 1.0
-    /// layout the `MDB_ovpage` gets `op_txnid` 0 and the run length the
-    /// data needs on pages of the buffer's size.
+    /// A leaf node whose `data_len` bytes live on the overflow run that
+    /// starts at the given page. `F_BIGDATA` is set automatically. In the
+    /// 1.0 layout the `MDB_ovpage` gets `op_txnid` 0, and the run length
+    /// that the data needs on pages of the size of the buffer.
     Overflow {
         /// First page of the overflow run.
         pgno: u64,
@@ -387,9 +406,10 @@ impl<'a> PageMut<'a> {
         }
     }
 
-    /// Initialises an empty branch/leaf page: header with `pgno` and
-    /// `flags`, no nodes, all of the page free (as `mdb_page_new`: 0.9
-    /// stores `mp_lower = 16`, `mp_upper = len`; 1.0 0 and `len - 24`).
+    /// Initialises an empty branch or leaf page, as `mdb_page_new` does:
+    /// a header with `pgno` and `flags`, no nodes, and all of the page
+    /// free. 0.9 stores `mp_lower = 16` and `mp_upper = len`. 1.0 stores
+    /// 0 and `len - 24`.
     pub fn init(&mut self, pgno: u64, flags: u16) {
         let l = self.layout;
         let len = self.buf.len();
@@ -440,13 +460,18 @@ impl<'a> PageMut<'a> {
     }
 
     /// Inserts a node at index `indx`, laid out exactly as `mdb_node_add`
-    /// does: pointers above `indx` move up one slot, the node goes at
-    /// `mp_upper - EVEN(size)`, `mp_lower` grows by 2. `flags` are the node
-    /// flags (`F_SUBDATA`, `F_DUPDATA`); `F_BIGDATA` is added for
-    /// [`NodeData::Overflow`].
+    /// does:
     ///
-    /// Unlike `mdb_node_add` this never allocates overflow pages; the caller
-    /// decides. Returns `Err(())` (`MDB_PAGE_FULL`) if the node does not fit.
+    /// * pointers above `indx` move up one slot;
+    /// * the node goes at `mp_upper - EVEN(size)`;
+    /// * `mp_lower` grows by 2.
+    ///
+    /// `flags` are the node flags (`F_SUBDATA`, `F_DUPDATA`). `F_BIGDATA`
+    /// is added for [`NodeData::Overflow`].
+    ///
+    /// Unlike `mdb_node_add` this never allocates overflow pages. The
+    /// caller decides. Returns `Err(())` (`MDB_PAGE_FULL`) if the node
+    /// does not fit.
     #[allow(clippy::result_unit_err)]
     pub fn add_node(
         &mut self,
@@ -519,10 +544,11 @@ impl<'a> PageMut<'a> {
         Ok(())
     }
 
-    /// Inserts a key into a `P_LEAF2` page at index `indx`, as the `IS_LEAF2`
-    /// branch of `mdb_node_add` does (keys shift up, `mp_lower += 2`,
-    /// `mp_upper -= ksize - 2`, modulo 2^16 as in C: `mp_upper` grows for
-    /// 1-byte keys). The key size is `key.len()`.
+    /// Inserts a key into a `P_LEAF2` page at index `indx`, as the
+    /// `IS_LEAF2` branch of `mdb_node_add` does. Keys shift up,
+    /// `mp_lower += 2` and `mp_upper -= ksize - 2`. The arithmetic is
+    /// modulo 2^16 as in C, so `mp_upper` grows for 1-byte keys. The key
+    /// size is `key.len()`.
     #[allow(clippy::result_unit_err)]
     pub fn add_leaf2_key(&mut self, indx: usize, key: &[u8]) -> Result<(), ()> {
         let (nkeys, lower, upper, size_left) = {

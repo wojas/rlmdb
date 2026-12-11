@@ -1,11 +1,13 @@
 //! Databases written by the C library, read by Rust.
 //!
 //! Each test generates an environment with a C program (`mtest*` or
-//! `mdb_load`), then checks the Rust view against the C view: every pair in
-//! `mdb_dump` order via cursor walks in both directions, `get`, the `SET*`,
-//! dup and `NODUP` operations, statistics against `mdb_stat`, and random
-//! cursor-operation sequences against C's `mdb_cursor_get` (positions after
-//! failures included).
+//! `mdb_load`). Then it checks the Rust view against the C view:
+//!
+//! * every pair in `mdb_dump` order, via cursor walks in both directions,
+//! * `get`, the `SET*`, dup and `NODUP` operations,
+//! * statistics against `mdb_stat`,
+//! * random sequences of cursor operations against C's `mdb_cursor_get`,
+//!   positions after failures included.
 
 mod common;
 
@@ -92,8 +94,8 @@ fn mtest_main_db() {
     let (_dir, path) = mtest_env(c, "mtest");
     let env = open_ro(&path, 0);
     eprintln!("mtest: page size {}", env.page_size());
-    // (mtest deletes a random share of its random keys; the result may be
-    // empty, which is fine.)
+    // mtest deletes a random share of its random keys. The result may be
+    // empty, which is fine.
     let pairs = check_db(c, &path, &env, None, 1);
     check_stats(c, &path, &env, &[]);
     // mtest's keys are 4-byte prefixes of "%03x %d foo bar".
@@ -108,8 +110,8 @@ fn mtest2_named_db() {
     check_db(c, &path, &env, Some("id1"), 2);
     check_stats(c, &path, &env, &["id1"]);
     let txn = env.begin_ro_txn().unwrap();
-    // The main DB holds the F_SUBDATA node of "id1": get must not hand out
-    // the record as data... it is the named DB's MDB_db, 48 bytes.
+    // The main DB holds the F_SUBDATA node of "id1". get must not hand out
+    // the record as data: it is the MDB_db of the named DB, 48 bytes.
     assert_eq!(
         txn.get(Dbi::MAIN, b"id1").unwrap().map(<[u8]>::len),
         Some(48)
@@ -434,7 +436,7 @@ fn many_named_dbs_and_handles() {
     assert_eq!(txn.open_db(Some("db1")).unwrap(), h[1]);
     assert_eq!(txn.stat(h[2]).unwrap().entries, 30);
     drop(txn);
-    // Closing frees a slot; the old handle becomes invalid.
+    // Closing frees a slot. The old handle becomes invalid.
     env.close_db(h[0]);
     let txn = env.begin_ro_txn().unwrap();
     let err = txn.get(h[0], b"k000").unwrap_err();

@@ -1,22 +1,33 @@
 //! The C API of rlmdb (`rlmdb-capi`) with LMDB 1.0 environments, against C
-//! LMDB 1.0. The C program on rlmdb's side is `cpeer_capi`: the C peer
-//! (`c/cpeer*.c`, an `lmdb.h` client) linked against the Rust `librlmdb.a`.
-//! On C 1.0's side are `cpeer10` (the same peer built against C 1.0),
-//! `mdb_load10`, `mdb_dump10`, `mdb_stat10` and the page audit (`cpeer10
-//! check-freelist`).
+//! LMDB 1.0.
 //!
-//! * rlmdb writes, C 1.0 reads: environments created through the C API
-//!   with `RLMDB_DEFAULT_FORMAT=1.0` (the program asks for no format), and
-//!   1.0 environments of 1 KiB and 64 KiB pages that `mdb_load10` created
-//!   empty and the C API opens without a format request (it sniffs the
-//!   file), filled and partly deleted through `mdb_put`, `mdb_del` and
-//!   cursors, with inline values larger than 16 KiB on 64 KiB pages. C 1.0
-//!   verifies every data set, its page audit passes, `mdb_dump10` and
-//!   `mdb_stat10` agree with what the C API reads.
-//! * C 1.0 writes, rlmdb reads: `cpeer10` fills, the C API verifies every
-//!   data set (`mdb_get`, every cursor operation of the peer's `verify`);
-//!   `mdb_load10` loads keys longer than LMDB 0.9's 511 bytes and the C API
-//!   dumps them as `mdb_dump10` does.
+//! The C program on the side of rlmdb is `cpeer_capi`: the C peer
+//! (`c/cpeer*.c`, an `lmdb.h` client) linked against the Rust
+//! `librlmdb.a`. On the side of C 1.0 are `cpeer10` (the same peer built
+//! against C 1.0), `mdb_load10`, `mdb_dump10`, `mdb_stat10` and the page
+//! audit (`cpeer10 check-freelist`).
+//!
+//! # rlmdb writes, C 1.0 reads
+//!
+//! The environments are of two kinds:
+//!
+//! * Environments created through the C API with
+//!   `RLMDB_DEFAULT_FORMAT=1.0`. The program asks for no format.
+//! * 1.0 environments of 1 KiB and 64 KiB pages that `mdb_load10` created
+//!   empty. The C API opens them without a format request, because it
+//!   sniffs the file.
+//!
+//! They are filled and partly deleted through `mdb_put`, `mdb_del` and
+//! cursors, with inline values larger than 16 KiB on 64 KiB pages. C 1.0
+//! verifies every data set, and its page audit passes. `mdb_dump10` and
+//! `mdb_stat10` agree with what the C API reads.
+//!
+//! # C 1.0 writes, rlmdb reads
+//!
+//! * `cpeer10` fills. The C API verifies every data set, with `mdb_get`
+//!   and every cursor operation of the `verify` of the peer.
+//! * `mdb_load10` loads keys longer than the 511 bytes of LMDB 0.9. The
+//!   C API dumps them as `mdb_dump10` does.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -25,8 +36,8 @@ use interop::tools::{audit10, parse_dump, run_tool_with_env, MdbStat};
 use interop::{bins, Output, TestEnv};
 use rlmdb::{Environment, EnvironmentFlags, Format, Transaction};
 
-/// Runs `bin` with `args` (and `stdin`), with `RLMDB_DEFAULT_FORMAT` set to
-/// `default_format` or removed; returns its output, whatever its status.
+/// Runs `bin` with `args` and `stdin`, with `RLMDB_DEFAULT_FORMAT` set to
+/// `default_format` or removed. Returns its output, whatever its status.
 fn run_any(
     bin: &Path,
     args: &[&str],
@@ -38,7 +49,7 @@ fn run_any(
     run_tool_with_env(bin, &args, &envs, stdin).expect("run a program")
 }
 
-/// As [`run_any`]; the program must succeed.
+/// As [`run_any`], but the program must succeed.
 fn run(bin: &Path, args: &[&str], default_format: Option<&str>, stdin: Option<&[u8]>) -> Output {
     let out = run_any(bin, args, default_format, stdin);
     assert!(out.success(), "{out}");
@@ -55,10 +66,14 @@ fn cpeer_capi() -> &'static Path {
 
 /// The data sets of a 1.0 environment with `psize`-byte pages, as peer
 /// arguments `<db> <count> <seed> [options]`, and the `delete --every`
-/// applied to some: plain values with overflow values of two pages and
-/// more, DUPSORT and DUPFIXED keys with duplicates in sub-pages and in
-/// sub-DBs, integer keys, and on 64 KiB pages inline values of 20000
-/// bytes (above LMDB 0.9's 16 KiB half page).
+/// applied to some. They are:
+///
+/// * plain values with overflow values of two pages and more,
+/// * DUPSORT and DUPFIXED keys with duplicates in sub-pages and in
+///   sub-DBs,
+/// * integer keys,
+/// * on 64 KiB pages, inline values of 20000 bytes. That is above the
+///   16 KiB half page of LMDB 0.9.
 fn data_sets(psize: usize) -> Vec<(Vec<String>, Option<u32>)> {
     let dups = (psize / 16).max(40).to_string();
     let big = (2 * psize + 100).to_string();
@@ -176,10 +191,14 @@ fn c10_records(env: &TestEnv, db: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
     dbs.remove(0).records
 }
 
-/// What C 1.0 sees of `env` after rlmdb's C API wrote it: the data sets,
-/// the page audit, and per database the records the C API reads
-/// (`cpeer_capi dump`) and `mdb_stat10`'s statistics, which also hold for
-/// what rlmdb reads (`mdb_stat10` prints 1.0's per-database page size).
+/// What C 1.0 sees of `env` after the C API of rlmdb wrote it:
+///
+/// * the data sets,
+/// * the page audit,
+/// * per database, the records that the C API reads (`cpeer_capi dump`),
+/// * per database, the statistics of `mdb_stat10`, which also hold for
+///   what rlmdb reads. `mdb_stat10` prints the per-database page size of
+///   1.0.
 fn c10_checks(env: &TestEnv, psize: usize) {
     verify(bins::cpeer10(), env, psize);
     if let Err(e) = audit10(env.path()) {
@@ -187,7 +206,8 @@ fn c10_checks(env: &TestEnv, psize: usize) {
     }
     let stat10 = run(bins::mdb_stat10(), &["-a", path(env)], None, None);
     let stat10 = MdbStat::parse(&stat10.stdout).expect("mdb_stat10 output");
-    // Read-only and without the lock file: no other process writes now.
+    // Read-only and without the lock file, because no other process writes
+    // now.
     let renv = Environment::builder()
         .max_dbs(8)
         .flags(EnvironmentFlags::READ_ONLY | EnvironmentFlags::NO_LOCK)
@@ -228,8 +248,8 @@ fn c10_checks(env: &TestEnv, psize: usize) {
 
 /// A new environment created through the C API by a program that asks
 /// for no format, with the experimental `RLMDB_DEFAULT_FORMAT=1.0`, at the
-/// OS page size; then filled through the C API (variable unset: the file
-/// decides) and read by C 1.0.
+/// OS page size. It is then filled through the C API and read by C 1.0.
+/// For the fill the variable is unset, so the file decides.
 #[test]
 fn capi_creates_1_0_with_the_default_format_variable() {
     let env = TestEnv::new().expect("temp env");
@@ -273,9 +293,10 @@ fn capi_creates_0_9_by_default() {
     assert!(!out.success(), "{out}");
 }
 
-/// 1.0 files of 1 KiB and 64 KiB pages (made by C 1.0) opened through the
-/// C API without a format request, even with `RLMDB_DEFAULT_FORMAT=0.9`
-/// (the file decides), filled through it and read by C 1.0.
+/// 1.0 files of 1 KiB and 64 KiB pages, made by C 1.0, are opened through
+/// the C API without a format request. The file decides, even with
+/// `RLMDB_DEFAULT_FORMAT=0.9`. They are filled through the C API and read
+/// by C 1.0.
 #[test]
 fn capi_writes_c10_files_at_1k_and_64k_pages() {
     for psize in [1024, 65536] {
@@ -291,9 +312,10 @@ fn capi_writes_c10_files_at_1k_and_64k_pages() {
     }
 }
 
-/// C 1.0 writes (`cpeer10` creates at the OS page size, fills, deletes);
-/// the C API reads every data set as the peer's `verify` checks it, and
-/// the pages C 1.0 left pass its own audit after rlmdb's read-only use.
+/// C 1.0 writes: `cpeer10` creates at the OS page size, fills and deletes.
+/// The C API reads every data set as the `verify` of the peer checks it.
+/// The pages that C 1.0 left pass its own audit after the read-only use by
+/// rlmdb.
 #[test]
 fn c10_writes_capi_reads() {
     let env = TestEnv::new().expect("temp env");
@@ -310,8 +332,8 @@ fn c10_writes_capi_reads() {
         let db = set[0].as_str();
         assert_eq!(capi_records(&env, db), c10_records(&env, db), "{db}");
     }
-    // The C API attached to C 1.0's version 2 lock file and left it and
-    // the data file as C 1.0 expects them.
+    // The C API attached to the version 2 lock file of C 1.0. It left that
+    // file and the data file as C 1.0 expects them.
     verify(bins::cpeer10(), &env, psize);
     if let Err(e) = audit10(env.path()) {
         panic!("{e}");

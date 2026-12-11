@@ -1,43 +1,60 @@
 //! Model-based randomized test of the write path.
 //!
 //! Random write transactions drive the library and an in-memory model of
-//! every database (`BTreeMap` of keys to sets of data items, ordered with
-//! the comparators C uses, `rlmdb::Comparator`), with deterministic
-//! seeds:
+//! every database, with deterministic seeds. The model is a `BTreeMap` of
+//! keys to sets of data items, ordered with the comparators that C uses
+//! (`rlmdb::Comparator`).
 //!
-//! * puts with every flag (`NO_OVERWRITE`, `NO_DUP_DATA`, `APPEND`,
-//!   `APPEND_DUP`), `MDB_RESERVE`, `MDB_MULTIPLE`, values from empty to
-//!   several overflow pages, deletes with and without data;
-//! * several live cursors per database, positioned and moved with every
-//!   cursor operation and written (`MDB_CURRENT` included) and deleted
-//!   through; after every change, made through any of them or the
-//!   transaction, each is checked against the model: a cursor stays on its
-//!   item, and a cursor whose item was deleted sits before the item's
-//!   successor (`MDB_NEXT` returns the successor, `MDB_PREV` the
-//!   predecessor); a cursor left by a failed exact search sits before the
-//!   next key, also after other cursors added items to that key's
-//!   duplicates, and every move from there is checked
-//!   (`KNOWN_C_BUGS.md` row 59);
-//! * nested transactions up to three deep, committed or aborted, aborted
-//!   top-level transactions, `clear_db`/`drop_db` and re-creation;
-//! * small maps that fill up (`MDB_MAP_FULL`: the transaction must then
-//!   refuse to work and to commit) and grow with `set_map_size`, small
-//!   dirty-page limits so that transactions spill, environment reopens.
+//! # What the transactions do
+//!
+//! * Puts with every flag (`NO_OVERWRITE`, `NO_DUP_DATA`, `APPEND`,
+//!   `APPEND_DUP`), `MDB_RESERVE` and `MDB_MULTIPLE`. Values go from empty
+//!   to several overflow pages. Deletes come with and without data.
+//! * Several live cursors per database. They are positioned and moved
+//!   with every cursor operation, and written and deleted through,
+//!   `MDB_CURRENT` included. See "Cursor checks" below.
+//! * Nested transactions up to three deep, committed or aborted. Aborted
+//!   top-level transactions. `clear_db`/`drop_db` and re-creation.
+//! * Small maps that fill up and grow with `set_map_size`. After
+//!   `MDB_MAP_FULL` the transaction must refuse to work and to commit.
+//! * Small dirty-page limits, so that transactions spill.
+//! * Environment reopens.
+//!
+//! # Cursor checks
+//!
+//! After every change, made through any cursor or the transaction, each
+//! cursor is checked against the model:
+//!
+//! * A cursor stays on its item.
+//! * A cursor whose item was deleted sits before the successor of the
+//!   item. `MDB_NEXT` returns the successor, `MDB_PREV` the predecessor.
+//! * A cursor left by a failed exact search sits before the next key,
+//!   also after other cursors added items to the duplicates of that key.
+//!   Every move from there is checked (`KNOWN_C_BUGS.md` row 59).
+//!
+//! # The databases
 //!
 //! The databases cover `DUP_SORT`, `DUP_FIXED`, `INTEGER_KEY`,
 //! `INTEGER_DUP` (4- and 8-byte, with and without `DUP_FIXED`),
 //! `REVERSE_KEY` and `REVERSE_DUP`. Long keys make trees three or four
 //! levels deep, so branch pages split and merge too.
 //!
-//! After every commit (and abort) the content and entry count of the
-//! databases are compared with the model by cursor walks in both
-//! directions; now and then the C page audit (`cpeer check-freelist`) runs
+//! # Checks after a transaction
+//!
+//! After every commit and abort the content and entry count of the
+//! databases are compared with the model, by cursor walks in both
+//! directions. Now and then the C page audit (`cpeer check-freelist`) runs
 //! and C's `mdb_dump` must agree with the model.
 //!
-//! Runs seed after seed for about `MODEL_SECS` seconds (default 30).
-//! `MODEL_SEED=<n>` runs only seed `n`, `MODEL_TXNS=<n>` sets the number of
-//! transactions per seed (default 150), `MODEL_LOG=1` prints every
-//! operation.
+//! # Knobs
+//!
+//! The test runs seed after seed for about `MODEL_SECS` seconds (default
+//! 30).
+//!
+//! * `MODEL_SEED=<n>` runs only seed `n`.
+//! * `MODEL_TXNS=<n>` sets the number of transactions per seed (default
+//!   150).
+//! * `MODEL_LOG=1` prints every operation.
 
 mod common;
 
@@ -295,7 +312,7 @@ impl Cfg {
         Comparator::default_key(self.flags.bits())
     }
 
-    /// The order of duplicates in the sub-DBs: C's `mdb_cmp_int` becomes
+    /// The order of duplicates in the sub-DBs. C's `mdb_cmp_int` becomes
     /// `mdb_cmp_clong` for 8-byte items (`mdb_xcursor_init1`).
     fn dup_cmp(&self) -> Comparator {
         match Comparator::default_dup(self.flags.bits()) {
@@ -413,8 +430,8 @@ impl DbModel {
         }
     }
 
-    /// The item a cursor positioned at `(k, d)` is on, if it still exists
-    /// (without duplicates: the key's current value).
+    /// The item that a cursor positioned at `(k, d)` is on, if it still
+    /// exists. Without duplicates that is the current value of the key.
     fn at(&self, k: &[u8], d: &[u8]) -> Option<Pair> {
         let s = self.dups(k)?;
         if self.dupsort {
@@ -470,7 +487,7 @@ impl DbModel {
             .map(|v| (k.to_vec(), v.b.clone()))
     }
 
-    /// The first item after `(k, d)` (which need not exist).
+    /// The first item after `(k, d)`, which need not exist.
     fn succ(&self, k: &[u8], d: &[u8]) -> Option<Pair> {
         self.next_dup(k, d).or_else(|| self.next_key_first(k))
     }
@@ -502,7 +519,7 @@ impl DbModel {
             .map(|v| (k.to_vec(), v.b.clone()))
     }
 
-    /// Stores `(k, d)`; returns `true` if the key is new.
+    /// Stores `(k, d)`. Returns `true` if the key is new.
     fn insert(&mut self, k: &[u8], d: &[u8]) -> bool {
         let (key, val) = (self.ok(k), self.od(d));
         if self.dupsort {
@@ -522,19 +539,24 @@ enum Pos {
     Unset,
     /// Not tracked (after a failed search, an ambiguous change, ...).
     Unknown,
-    /// On this item (without duplicates the data is the key's value).
+    /// On this item. Without duplicates the data is the value of the key.
     On(Vec<u8>, Vec<u8>),
-    /// Its item was deleted by the change numbered `epoch`; it now sits
-    /// before the item's successor.
+    /// Its item was deleted by the change numbered `epoch`. It now sits
+    /// before the successor of the item.
     Parked(Vec<u8>, Vec<u8>, u64),
-    /// Left by an exact search for a missing key (or a `MDB_SET_RANGE`
-    /// past the last one) right before `next`, the first key after the
-    /// one searched (`None`: there is none): on the node of `next`
-    /// (`on_node`; `dups`: a node with duplicates, the sub-cursor reset by
-    /// the search) or past the end of the leaf before it. Kept while items
-    /// are only added to keys outside the gap before `next`, which leaves
-    /// the cursor there (`KNOWN_C_BUGS.md` row 59: also when they are
-    /// duplicates of `next`).
+    /// Left right before `next` by an exact search for a missing key, or
+    /// by a `MDB_SET_RANGE` past the last one. `next` is the first key
+    /// after the one searched, or `None` if there is none.
+    ///
+    /// The cursor is in one of two places:
+    ///
+    /// * on the node of `next` (`on_node`). With `dups` that is a node
+    ///   with duplicates, whose sub-cursor the search reset.
+    /// * past the end of the leaf before it.
+    ///
+    /// The position is kept while items are only added to keys outside the
+    /// gap before `next`, which leaves the cursor there. That includes
+    /// duplicates of `next` (`KNOWN_C_BUGS.md` row 59).
     Missed {
         next: Option<Vec<u8>>,
         on_node: bool,
@@ -581,8 +603,8 @@ struct Stats {
     c_checks: u64,
 }
 
-/// The transaction hit `MDB_MAP_FULL` or `MDB_TXN_FULL` (expected with
-/// small maps and dirty limits): it can only be aborted now.
+/// The transaction hit `MDB_MAP_FULL` or `MDB_TXN_FULL`, which is expected
+/// with small maps and dirty limits. It can only be aborted now.
 struct Full;
 
 struct Cx<'a> {
@@ -625,8 +647,9 @@ impl Cx<'_> {
         );
     }
 
-    /// A key of database `cfg`: from the transaction's window half the
-    /// time (so that changes cluster and pages fill and empty), else any.
+    /// A key of database `cfg`. Half the time it comes from the window of
+    /// the transaction, so that changes cluster and pages fill and empty.
+    /// Else it is any key.
     fn key(&mut self, cfg: &Cfg) -> Vec<u8> {
         let n = cfg.key_count();
         let i = if self.rng.below(2) == 0 {
@@ -708,8 +731,8 @@ fn cget(
         .map(|o| o.map(|(k, d)| (k.to_vec(), d.to_vec())))
 }
 
-/// After `MDB_MAP_FULL`/`MDB_TXN_FULL`: the transaction must refuse to go
-/// on (C sets `MDB_TXN_ERROR`).
+/// After `MDB_MAP_FULL`/`MDB_TXN_FULL` the transaction must refuse to go
+/// on. C sets `MDB_TXN_ERROR`.
 fn full<T>(t: &RwTxn<'_>, cx: &mut Cx, what: &str, e: Error) -> Result<T, Full> {
     match e {
         Error::Mdb(MdbError::MapFull) => cx.stats.map_full += 1,
@@ -762,7 +785,7 @@ fn model_put(st: &mut St, i: usize, k: &[u8], d: &[u8]) {
             // A new key in the gap before `next`: it may land where the
             // cursor is.
             None if m.next_key_first(k).map(|(x, _)| x) == *next => c.pos = Pos::Unknown,
-            // The single item of `next` becomes a duplicate: the fixup
+            // The single item of `next` becomes a duplicate. The fixup
             // (mdb_xcursor_init2 with new_dupdata) puts the sub-cursor on
             // it, as on a cursor on the item.
             Some((_, item)) if is_next && grew && *on_node && !*dups => {
@@ -774,8 +797,8 @@ fn model_put(st: &mut St, i: usize, k: &[u8], d: &[u8]) {
     st.epoch += 1;
 }
 
-/// After deleting `(k, d)` (`d = None`: all of `k`'s items) from database
-/// `i`: cursors on deleted items are parked.
+/// After deleting `(k, d)` from database `i`, or all items of `k` with
+/// `d = None`. Cursors on deleted items are parked.
 fn model_del(st: &mut St, i: usize, k: &[u8], d: Option<&[u8]>) {
     st.epoch += 1;
     let epoch = st.epoch;
@@ -821,9 +844,9 @@ fn model_del(st: &mut St, i: usize, k: &[u8], d: Option<&[u8]>) {
 // Checks
 // ---------------------------------------------------------------------------
 
-/// After a change to database `i`: every cursor on it is where the model
-/// says (checked with `MDB_GET_CURRENT` most of the time; parked cursors
-/// with a move now and then).
+/// After a change to database `i`: checks that every cursor on it is where
+/// the model says. Most of the time that is checked with
+/// `MDB_GET_CURRENT`, and parked cursors now and then with a move.
 fn after_write(t: &mut RwTxn<'_>, st: &mut St, i: usize, cx: &mut Cx) {
     for j in 0..st.curs.len() {
         if st.curs[j].db != i || st.curs[j].dead {
@@ -855,8 +878,8 @@ fn after_write(t: &mut RwTxn<'_>, st: &mut St, i: usize, cx: &mut Cx) {
     }
 }
 
-/// Moves parked cursor `j` (its item `(k, d)` was the last thing deleted)
-/// and checks where it lands.
+/// Moves parked cursor `j` and checks where it lands. Its item `(k, d)`
+/// was the last thing deleted.
 fn check_parked(t: &mut RwTxn<'_>, st: &mut St, j: usize, cx: &mut Cx) {
     let Pos::Parked(k, d, _) = st.curs[j].pos.clone() else {
         return;
@@ -887,7 +910,7 @@ fn check_parked(t: &mut RwTxn<'_>, st: &mut St, j: usize, cx: &mut Cx) {
         _ => vec![None],
     };
     if op == CursorOp::PrevDup && m.succ(&k, &d).is_none() {
-        // Past the last item there is no current key: C's
+        // Past the last item there is no current key. C's
         // mdb_cursor_prev skips its duplicates branch for `ki == NUMKEYS`
         // and moves to the previous item (ported).
         want.push(m.pred(&k, &d));
@@ -961,8 +984,8 @@ fn check_db<T: Transaction>(txn: &T, db: Dbi, m: &DbModel, what: &str, cx: &Cx) 
     }
 }
 
-/// Compares the committed state with the model: databases `which` (all if
-/// `None`) and the list of named databases in the main DB.
+/// Compares the committed state with the model: databases `which`, or all
+/// if `None`, and the list of named databases in the main DB.
 fn check_committed(env: &Environment, dbs: &[DbModel], which: Option<&[usize]>, cx: &Cx) {
     let txn = env
         .begin_ro_txn()
@@ -1037,7 +1060,7 @@ fn check_with_c(c: &CTools, path: &Path, dbs: &[DbModel], cx: &mut Cx) {
 // Operations
 // ---------------------------------------------------------------------------
 
-/// The handle of database `i` (created if it does not exist).
+/// The handle of database `i`, which is created if it does not exist.
 fn handle(t: &mut RwTxn<'_>, st: &mut St, i: usize, cx: &mut Cx) -> Result<Dbi, Full> {
     let cfg = &cx.cfgs[i];
     match t.create_db(Some(cfg.name), cfg.flags | DatabaseFlags::CREATE) {
@@ -1053,9 +1076,9 @@ fn handle(t: &mut RwTxn<'_>, st: &mut St, i: usize, cx: &mut Cx) -> Result<Dbi, 
     }
 }
 
-/// Write flags for a put of `(k, d)` and whether the model expects it to
-/// succeed (else `MDB_KEYEXIST`); may replace the key or data by one that
-/// suits `APPEND`/`APPEND_DUP`.
+/// Write flags for a put of `(k, d)`, and whether the model expects it to
+/// succeed. Otherwise it expects `MDB_KEYEXIST`. May replace the key or
+/// data by one that suits `APPEND`/`APPEND_DUP`.
 fn put_flags(
     cx: &mut Cx,
     cfg: &Cfg,
@@ -1171,9 +1194,9 @@ fn op_del(t: &mut RwTxn<'_>, st: &mut St, i: usize, db: Dbi, cx: &mut Cx) -> Res
     Ok(())
 }
 
-/// Now and then, in a `DUP_SORT` database, the key a cursor of `st` was
-/// left before by a failed search (`Pos::Missed`): duplicates added there
-/// must not lose it (`KNOWN_C_BUGS.md` row 59).
+/// Now and then, in a `DUP_SORT` database, returns the key that a cursor
+/// of `st` was left before by a failed search (`Pos::Missed`). Duplicates
+/// added there must not lose it (`KNOWN_C_BUGS.md` row 59).
 fn missed_key(st: &St, i: usize, cx: &mut Cx) -> Option<Vec<u8>> {
     if !cx.cfgs[i].dupsort() {
         return None;
@@ -1227,8 +1250,8 @@ enum Want {
     Code(i32),
 }
 
-/// Moves a cursor (`force`, or a random one) with a random operation and
-/// checks the result.
+/// Moves a cursor with a random operation and checks the result. The
+/// cursor is `force`, or a random one.
 fn op_cursor_move(
     t: &mut RwTxn<'_>,
     st: &mut St,
@@ -1316,8 +1339,8 @@ fn op_cursor_move(
         let want = match &cur.pos {
             _ if !dupsort => Err(incompatible),
             Pos::On(k, _) => Ok(m.dups(k).map_or(0, BTreeSet::len) as u64),
-            // C's EINVAL for the reset sub-cursor; past the end of a leaf
-            // MDB_NOTFOUND (KNOWN_C_BUGS.md row 5).
+            // C's EINVAL for the reset sub-cursor. Past the end of a leaf
+            // it is MDB_NOTFOUND (KNOWN_C_BUGS.md row 5).
             Pos::Missed { on_node: false, .. } => Err(MdbError::NotFound.to_err_code()),
             Pos::Missed { dups: true, .. } => Err(EINVAL),
             _ => Ok(1),
@@ -1481,12 +1504,16 @@ fn op_cursor_move(
     Ok(())
 }
 
-/// Where a cursor is after an exact search for the missing key `probe`
-/// (or a `MDB_SET_RANGE` past the last key) in the non-empty database of
-/// `m` ([`Pos::Missed`]), told apart with `MDB_GET_CURRENT`: on the node of
-/// the next key it returns its item, or `EINVAL` for a node with
-/// duplicates (the search reset its sub-cursor); past the end of a leaf
-/// `MDB_NOTFOUND`.
+/// Where a cursor is after an exact search for the missing key `probe`,
+/// or a `MDB_SET_RANGE` past the last key, in the non-empty database of
+/// `m` ([`Pos::Missed`]).
+///
+/// `MDB_GET_CURRENT` tells the places apart:
+///
+/// * On the node of the next key it returns the item of that key.
+/// * On a node with duplicates it returns `EINVAL`, because the search
+///   reset its sub-cursor.
+/// * Past the end of a leaf it returns `MDB_NOTFOUND`.
 fn missed_pos(
     t: &mut RwTxn<'_>,
     m: &DbModel,
@@ -1526,7 +1553,7 @@ fn missed_pos(
 }
 
 /// `MDB_GET_MULTIPLE` / `MDB_NEXT_MULTIPLE` (`DUP_FIXED`): a page's worth
-/// of consecutive duplicates around the expected one; the cursor ends on
+/// of consecutive duplicates around the expected one. The cursor ends on
 /// the last of them.
 fn multiple(
     t: &mut RwTxn<'_>,
@@ -1676,8 +1703,9 @@ fn op_cursor_write(
             Ok(()) => {
                 if cfg.dupsort() {
                     if nd != *d {
-                        // Deleted and inserted, or rewritten in place: other
-                        // cursors on the item are on one or the other.
+                        // Deleted and inserted, or rewritten in place.
+                        // Other cursors on the item are on one or the
+                        // other.
                         model_del(st, i, k, Some(d));
                         for c in st.curs.iter_mut().filter(|c| c.db == i) {
                             if matches!(c.pos, Pos::Parked(..)) {
@@ -1829,7 +1857,8 @@ fn op_clear_or_drop(
         st.dbs[i].exists = false;
     }
     for c in st.curs.iter_mut().filter(|c| c.db == i) {
-        // A dropped DB's handle is closed: its cursors are of no use.
+        // The handle of a dropped DB is closed, so its cursors are of no
+        // use.
         if drop {
             c.dead = true;
         }
@@ -1919,8 +1948,8 @@ fn run_txn(t: &mut RwTxn<'_>, st: &mut St, depth: usize, cx: &mut Cx) -> Result<
             let name = format!("in-txn {} at depth {depth}", cx.cfgs[i].name);
             check_db(&*t, db, &st.dbs[i], &name, cx);
         } else if r < 995 {
-            // Close one of this transaction's cursors; closing an
-            // ancestor's does nothing.
+            // Close one of the cursors of this transaction. Closing one
+            // of an ancestor does nothing.
             if let Some(j) = (0..st.curs.len()).find(|&j| st.curs[j].db == i) {
                 let id = st.curs[j].id;
                 t.close_cursor(id);
@@ -2113,8 +2142,8 @@ fn run_seed(
 
 #[test]
 fn model() {
-    // The full scope only (Linux x86-64 CI, nightly, scripts/check-all.sh):
-    // it tests the write path's logic, not the platform.
+    // The full scope only (Linux x86-64 CI, nightly, scripts/check-all.sh).
+    // It tests the logic of the write path, not the platform.
     if common::full_scope_only("model") {
         return;
     }

@@ -4,18 +4,22 @@
  *   cursorops [-n] <env> <dbname|-> < script
  *
  * Without ops on the command line, the ops are read from stdin, one per
- * line: a long script exceeds the command line's limit (ARG_MAX, 256 KiB
- * on FreeBSD; 32767 characters on Windows).
- * Opens the environment read-only, a read txn and a cursor on the database
- * ("-" = main DB), then performs each op with mdb_cursor_get and prints one
- * line per op:
+ * line. A long script exceeds the limit of the command line: ARG_MAX,
+ * which is 256 KiB on FreeBSD, or 32767 characters on Windows.
+ *
+ * The program opens the environment read-only, begins a read txn and
+ * opens a cursor on the database. "-" is the main DB. Then it performs
+ * each op with mdb_cursor_get and prints one line per op:
  *
  *   <op> rc=<rc> d=<hex|-> | cur rc=<rc> k=<hex> d=<hex>
  *
- * where the first part is the op's result (data printed only on success; "-"
- * if the op left data untouched) and the second part is an MDB_GET_CURRENT
- * done right after it, showing where the cursor ended up. An op is
- * "<name>[:<hexkey>[:<hexdata>]]"; "count" calls mdb_cursor_count instead.
+ * The first part is the result of the op. Data is printed only on
+ * success, and is "-" if the op left data untouched. The second part is
+ * an MDB_GET_CURRENT done right after it, which shows where the cursor
+ * ended up.
+ *
+ * An op is "<name>[:<hexkey>[:<hexdata>]]". The op "count" calls
+ * mdb_cursor_count instead.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,8 +57,8 @@ static int hexval(char c)
 }
 
 /* Decodes hex digit pairs up to the first non-hex character, at most <cap>
- * bytes. (Not with sscanf, which scans the rest of the string on every
- * call: quadratic in the length of a value.) */
+ * bytes. It does not use sscanf, which scans the rest of the string on
+ * every call. That is quadratic in the length of a value. */
 static size_t unhex(const char *s, unsigned char *out, size_t cap)
 {
 	size_t n = 0;
@@ -66,8 +70,8 @@ static size_t unhex(const char *s, unsigned char *out, size_t cap)
 	return n;
 }
 
-/* Performs one op ("<name>[:<hexkey>[:<hexdata>]]") and prints its line;
- * 2 for an unknown op. */
+/* Performs one op ("<name>[:<hexkey>[:<hexdata>]]") and prints its line.
+ * Returns 2 for an unknown op. */
 static int do_op(MDB_cursor *cur, const char *arg)
 {
 	static unsigned char kbuf[4096], dbuf[65536];
@@ -96,14 +100,14 @@ static int do_op(MDB_cursor *cur, const char *arg)
 	} else {
 		for (op = 0; names[op] && strcmp(names[op], opname); op++) ;
 		if (!names[op]) { fprintf(stderr, "bad op %s\n", opname); return 2; }
-		/* Inputs are only read; outputs replace the vals. Detect
-		 * "untouched" data by passing a NULL mv_data where the op
-		 * has no data input. */
+		/* Inputs are only read, and outputs replace the vals. To
+		 * detect "untouched" data, a NULL mv_data is passed where
+		 * the op has no data input. */
 		rc = mdb_cursor_get(cur, &key, &data, (MDB_cursor_op)op);
 		printf("%s rc=%d d=", opname, rc);
 		if (rc == 0) {
-			/* For ops with a data input, an untouched value is
-			 * indistinguishable; they always return data anyway. */
+			/* For ops with a data input, an untouched value cannot be
+			 * told apart. They always return data anyway. */
 			hexout(&data);
 		} else {
 			putchar('-');
@@ -148,7 +152,7 @@ int main(int argc, char **argv)
 			if (do_op(cur, argv[i]))
 				return 2;
 	} else {
-		/* Binary stdin on Windows too (posix_compat.h); "\r" is cut
+		/* Binary stdin on Windows too (posix_compat.h). "\r" is cut
 		 * anyway. */
 		while (fgets(line, sizeof(line), stdin)) {
 			size_t len = strcspn(line, "\r\n");

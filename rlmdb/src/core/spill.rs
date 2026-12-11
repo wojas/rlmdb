@@ -1,26 +1,41 @@
 //! Spilling dirty pages to disk before commit: `mdb_page_spill` (mdb.c line
 //! 2080), `mdb_pages_xkeep` (line 1987) and `mdb_page_unspill` (line 2435).
 //!
-//! A write transaction keeps at most `MDB_IDL_UM_MAX` (131071) pages dirty.
-//! Before each put or delete, `mdb_cursor_put`/`mdb_cursor_del` estimate how
-//! many pages the operation may dirty; if the room left is not larger,
-//! about an eighth of the dirty list is written to the data file now, at
-//! the pages' final positions, and remembered in the transaction's spill
-//! list (`mt_spill_pgs`, here `TxnCore::spilled`). A spilled page is read
-//! back from the map; if the transaction writes it again it is copied into
-//! the dirty list under the same page number (`mdb_page_unspill`), so
-//! nothing that points at it has to change. Pages written early but not
-//! referenced at commit are simply garbage on disk, as in C: no snapshot
-//! refers to them.
+//! # When pages are spilled
 //!
-//! Which pages are spilled follows C exactly (the choice decides what a
-//! later free goes to: a spilled page is no longer dirty, so freeing it puts
-//! it on the free list instead of making it loose): walking the dirty list
-//! from its end, skip loose pages, pages under a cursor of the transaction
-//! or the root of a dirty database (C marks them `P_KEEP`), and pages an
-//! ancestor already spilled (spilling them again would overwrite the
-//! ancestor's version on disk, which a child cannot undo); take the others
-//! until enough are found.
+//! A write transaction keeps at most `MDB_IDL_UM_MAX` (131071) pages dirty.
+//! Before each put or delete, `mdb_cursor_put` and `mdb_cursor_del`
+//! estimate how many pages the operation may dirty. If the room left is
+//! not larger than that, about an eighth of the dirty list is written to
+//! the data file at once. The pages are written at their final positions.
+//! They are remembered in the spill list of the transaction
+//! (`mt_spill_pgs`, here `TxnCore::spilled`).
+//!
+//! A spilled page is read back from the map. If the transaction writes it
+//! again, the page is copied into the dirty list under the same page
+//! number (`mdb_page_unspill`). So nothing that points at the page has to
+//! change.
+//!
+//! Pages that were written early but are not referenced at commit are
+//! garbage on disk, as in C. No snapshot refers to them.
+//!
+//! # Which pages are spilled
+//!
+//! The choice follows C exactly, because it decides what a later free
+//! does. A spilled page is no longer dirty, so freeing it puts it on the
+//! free list instead of making it loose.
+//!
+//! The dirty list is walked from its end. These pages are skipped:
+//!
+//! * loose pages,
+//! * pages under a cursor of the transaction,
+//! * the root page of a dirty database,
+//! * pages that an ancestor already spilled. Spilling them again would
+//!   overwrite the version of the ancestor on disk, which a child cannot
+//!   undo.
+//!
+//! C marks the pages under a cursor and the root pages with `P_KEEP`. The
+//! other pages are taken until enough are found.
 
 use crate::consts::*;
 use crate::core::dbi::DB_DIRTY;
@@ -34,8 +49,9 @@ use crate::format::page::{P_DIRTY, P_KEEP, P_LOOSE, P_OVERFLOW, P_SUBP};
 
 impl<'env> RwTxn<'env> {
     /// `mdb_page_spill`: make room in the dirty list for an operation of
-    /// cursor `m0` estimated to dirty up to `need` pages, by writing at
-    /// least an eighth of the dirty list's capacity to disk.
+    /// cursor `m0`. The operation is estimated to dirty up to `need`
+    /// pages. Room is made by writing at least an eighth of the capacity
+    /// of the dirty list to disk.
     pub(crate) fn page_spill(&mut self, m0: CRef, need: usize) -> Result<()> {
         let rc = self.page_spill0(m0, need);
         self.w.flags |= if rc.is_ok() { TXN_SPILLS } else { TXN_ERROR };
@@ -94,12 +110,15 @@ impl<'env> RwTxn<'env> {
         Ok(())
     }
 
-    /// The pages `mdb_pages_xkeep(m0, P_DIRTY, 1)` marks `P_KEEP`, sorted:
-    /// this transaction's dirty pages (not loose, not sub-pages) on the
-    /// stack of an initialised cursor — `m0` and every tracked cursor,
-    /// including an ancestor's shadowed ones — or of its sub-cursor when that
-    /// is in a sub-DB, and the root pages of the databases written in this
-    /// transaction.
+    /// Returns, sorted, the pages that `mdb_pages_xkeep(m0, P_DIRTY, 1)`
+    /// marks `P_KEEP`. They are dirty pages of this transaction that are
+    /// not loose and not sub-pages, from two sources:
+    ///
+    /// * The stack of an initialised cursor. The cursors are `m0` and
+    ///   every tracked cursor, including the shadowed cursors of an
+    ///   ancestor. If the sub-cursor of such a cursor is in a sub-DB, its
+    ///   stack counts too.
+    /// * The root pages of the databases written in this transaction.
     fn pages_to_keep(&self, m0: CRef) -> Result<Vec<u64>> {
         const MASK: u16 = P_SUBP | P_DIRTY | P_LOOSE | P_KEEP;
         let mut keep = Vec::new();
@@ -147,8 +166,8 @@ impl<'env> RwTxn<'env> {
                 }
             }
         }
-        // Mark dirty root pages (only this transaction's own dirty pages
-        // qualify, `level <= 1` in C).
+        // Mark dirty root pages. Only the dirty pages of this transaction
+        // itself qualify, which is `level <= 1` in C.
         for e in self.core.dbs.borrow().iter() {
             if e.state & DB_DIRTY != 0 && e.db.root != P_INVALID {
                 mark(e.db.root);
@@ -159,10 +178,13 @@ impl<'env> RwTxn<'env> {
         Ok(keep)
     }
 
-    /// `mdb_page_unspill`: if `pgno` (not dirty) was spilled by this
-    /// transaction or an ancestor, copy it back into this transaction's
-    /// dirty list under the same number and return `true`. It stays in an
-    /// ancestor's spill list until this transaction commits.
+    /// `mdb_page_unspill`: copy a spilled page back into the dirty list of
+    /// this transaction, under the same number.
+    ///
+    /// `pgno` is not dirty. If this transaction or an ancestor spilled
+    /// it, the page is copied back and the function returns `true`. The
+    /// page stays in the spill list of an ancestor until this transaction
+    /// commits.
     pub(crate) fn page_unspill(&mut self, pgno: u64) -> Result<bool> {
         let PageSource::Spilled(level) = self.core.locate(pgno) else {
             return Ok(false);
@@ -216,8 +238,8 @@ mod tests {
     use crate::core::{CursorOp, Dbi, Environment, RwTxn, Transaction};
     use crate::flags::{DatabaseFlags, EnvironmentFlags, WriteFlags};
 
-    /// An environment whose write transactions may hold only `limit` dirty
-    /// pages (C: 131071), so that small transactions spill.
+    /// Makes an environment whose write transactions may hold only `limit`
+    /// dirty pages, so that small transactions spill. C's limit is 131071.
     fn env(dir: &std::path::Path, limit: usize) -> Environment {
         let env = Environment::builder()
             .map_size(256 << 20)
@@ -306,8 +328,9 @@ mod tests {
         }
         assert!(txn.core.spilled.len() > 1000);
         assert!(txn.core.dirty.len() <= 100);
-        // Overwrite spilled overflow pages in place (unspill), and free
-        // some (spilled runs go back to the reclaimed pages if any).
+        // Overwrite spilled overflow pages in place, which unspills them,
+        // and free some. Spilled runs go back to the reclaimed pages, if
+        // there are any.
         for i in (0..3000u32).step_by(3) {
             txn.put(db, &key(i), &value(i, 1, ps / 2 + 1), WriteFlags::empty())
                 .unwrap();
@@ -338,11 +361,11 @@ mod tests {
     #[test]
     fn cursors_survive_spills() {
         let dir = tempfile::tempdir().unwrap();
-        // (With a much smaller limit, C's estimate of what one operation
-        // dirties can be too small for deletes that rebalance a sub-DB and
-        // the main tree: MDB_TXN_FULL, which C's comment on
-        // mdb_page_spill mentions; at the real limit a spill frees 16383
-        // pages.)
+        // With a much smaller limit, C's estimate of what one operation
+        // dirties can be too small for deletes that rebalance a sub-DB
+        // and the main tree. The delete then fails with MDB_TXN_FULL,
+        // which C's comment on mdb_page_spill mentions. At the real
+        // limit a spill frees 16383 pages.
         let env = env(dir.path(), 256);
         let mut txn = env.begin_rw_txn().unwrap();
         let db = txn
@@ -383,9 +406,9 @@ mod tests {
         audit(&env);
     }
 
-    /// Puts `key(i)` for `i` from `start` on until a put spills, plus `n`
-    /// more; returns the next `i`. Right after a spill the transaction has
-    /// room in its dirty list for a child.
+    /// Puts `key(i)` for `i` from `start` on until a put spills, and then
+    /// `n` more. Returns the next `i`. Right after a spill the transaction
+    /// has room in its dirty list for a child.
     fn fill_until_spill(t: &mut RwTxn<'_>, db: Dbi, start: u32, len: usize) -> u32 {
         let mut i = start;
         loop {
@@ -416,9 +439,10 @@ mod tests {
             let n = {
                 let mut c = t.begin_nested_txn().unwrap();
                 // Touch pages the parent spilled or still has dirty, and
-                // spill in the child too. (Not too many of the parent's
-                // spilled pages: a child cannot spill them again, see
-                // `child_of_a_full_parent_may_run_out_of_room`.)
+                // spill in the child too. Do not touch too many of the
+                // parent's spilled pages, because a child cannot spill
+                // them again. See
+                // `child_of_a_full_parent_may_run_out_of_room`.
                 for i in (0..top).step_by(30) {
                     c.put(db, &key(i), &value(i, 1, ps / 3), WriteFlags::empty())
                         .unwrap();
@@ -507,7 +531,7 @@ mod tests {
         }
     }
 
-    /// Puts new keys from `start` on until a put spills; returns the next
+    /// Puts new keys from `start` on until a put spills. Returns the next
     /// key.
     fn fill(t: &mut RwTxn<'_>, db: Dbi, start: u32, model: &mut Model) -> u32 {
         let next = fill_until_spill(t, db, start, 200);
@@ -517,15 +541,20 @@ mod tests {
         next
     }
 
-    /// Write cursors remember where their pages are in the dirty list
-    /// (slot hints, see the `dirty` module), and a hint must never lead
-    /// to a wrong page. Here the parent's cursors write through children
-    /// that copy the parent's pages, spill (their own pages, and pages the
-    /// cursors held before), unspill what the parent spilled, and commit or
-    /// abort; the parent spills pages its cursors touched before and writes
-    /// through them again after each child. Every write is checked against
-    /// a model, the cursors' positions after an abort against where they
-    /// were, and the result by a page audit.
+    /// Write cursors remember where their pages are in the dirty list.
+    /// These are the slot hints, see the `dirty` module. A hint must
+    /// never lead to a wrong page.
+    ///
+    /// Here the cursors of the parent write through children. The
+    /// children copy the pages of the parent, spill, unspill what the
+    /// parent spilled, and commit or abort. They spill their own pages
+    /// and pages that the cursors held before. The parent spills pages
+    /// that its cursors touched before, and writes through the cursors
+    /// again after each child.
+    ///
+    /// Every write is checked against a model. After an abort, the
+    /// positions of the cursors are checked against where they were. The
+    /// result is checked by a page audit.
     #[test]
     fn cursor_slots_survive_spills_and_children() {
         let dir = tempfile::tempdir().unwrap();
@@ -605,11 +634,16 @@ mod tests {
         assert!(contents(&env, db) == want);
     }
 
-    /// The case slot hints are checked for: a cursor leaves a dirty page
-    /// by moving (its slot stays in the cursor), the page is spilled (its
-    /// slot emptied), written again (unspilled into another slot) and the
-    /// cursor comes back. Reading and writing through it must see the new
-    /// version, not whatever its old slot holds.
+    /// The case that slot hints are checked for:
+    ///
+    /// 1. A cursor leaves a dirty page by moving. The slot of the page
+    ///    stays in the cursor.
+    /// 2. The page is spilled, which empties its slot.
+    /// 3. The page is written again, which unspills it into another slot.
+    /// 4. The cursor comes back.
+    ///
+    /// Reading and writing through the cursor must see the new version,
+    /// not whatever its old slot holds.
     #[test]
     fn cursor_returns_to_a_spilled_page() {
         let dir = tempfile::tempdir().unwrap();
@@ -666,10 +700,11 @@ mod tests {
         assert!(contents(&env, db) == want);
     }
 
-    /// C's limitation, kept (`KNOWN_C_BUGS.md`): a child starts with its
-    /// parent's remaining dirty room and can only spill its own pages, so
-    /// right after a parent filled its dirty list a child may fail with
-    /// `MDB_TXN_FULL`. The parent is not affected once the child is gone.
+    /// A limitation of C that is kept (`KNOWN_C_BUGS.md`). A child starts
+    /// with the remaining dirty room of its parent, and can only spill
+    /// its own pages. So right after a parent filled its dirty list, a
+    /// child may fail with `MDB_TXN_FULL`. The parent is not affected
+    /// once the child is gone.
     #[test]
     fn child_of_a_full_parent_may_run_out_of_room() {
         let dir = tempfile::tempdir().unwrap();
@@ -708,17 +743,20 @@ mod tests {
         audit(&env);
     }
 
-    /// Soak of spilling (ignored by default; `SOAK_SECS`, default 20):
+    /// Soak of spilling. It is ignored by default. `SOAK_SECS` sets how
+    /// long it runs, 20 seconds by default:
     ///
     /// ```sh
     /// SOAK_SECS=120 cargo test -p rlmdb --release --lib core::spill::tests::soak -- --ignored --nocapture
     /// ```
     ///
-    /// Random transactions under a dirty-list limit of 256 pages, so that
-    /// most transactions spill: puts of small values and of
-    /// overflow runs, deletes, nested transactions (committed and aborted,
-    /// up to three deep) and dropped or emptied databases, checked against
-    /// a model and with the page audit after every commit.
+    /// The test runs random transactions under a dirty-list limit of 256
+    /// pages, so that most transactions spill. They hold puts of small
+    /// values and of overflow runs, deletes, nested transactions and
+    /// dropped or emptied databases. The nested transactions are
+    /// committed or aborted, and are up to three deep. Everything is
+    /// checked against a model, and with the page audit after every
+    /// commit.
     #[test]
     #[ignore]
     fn soak() {
@@ -733,9 +771,9 @@ mod tests {
                 (self.0 % n as u64) as usize
             }
         }
-        /// Returns `false` if a nested transaction ran out of dirty room
-        /// (it must then be aborted: committing a failed child fails the
-        /// parent too).
+        /// Returns `false` if a nested transaction ran out of dirty room.
+        /// It must then be aborted, because committing a failed child
+        /// fails the parent too.
         fn run(
             txn: &mut RwTxn<'_>,
             rng: &mut Rng,
@@ -743,8 +781,8 @@ mod tests {
             depth: usize,
             ps: usize,
         ) -> bool {
-            // A child may run out of dirty room (C's limitation, see
-            // `child_of_a_full_parent_may_run_out_of_room`).
+            // A child may run out of dirty room. This is C's limitation,
+            // see `child_of_a_full_parent_may_run_out_of_room`.
             macro_rules! ok {
                 ($e:expr) => {
                     match $e {
@@ -848,8 +886,9 @@ mod tests {
             }
         }
         eprintln!("spill soak: {commits} commits, {spilled} transactions spilled");
-        // (About half of them; fewer as the databases grow, so a faster
-        // build that gets further in the time spills a smaller share.)
+        // About half of the transactions spill. The share gets smaller as
+        // the databases grow, so a faster build that gets further in the
+        // time spills a smaller share.
         assert!(spilled > commits / 4);
     }
 }
