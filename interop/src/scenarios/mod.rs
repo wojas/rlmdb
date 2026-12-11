@@ -208,8 +208,8 @@ impl Pair {
     /// At 256-byte pages that is a sixteenth. It gives as many leaves as
     /// at 4 KiB. The trees are at least as deep, because branch pages hold
     /// fewer keys too. Sub-DBs have as many pages, and overflow values
-    /// take as many overflow pages. Unscaled, 16 times the items would
-    /// make 16 times the pages.
+    /// take as many overflow pages. Before the scaling, 16 times the
+    /// items made 16 times the pages.
     ///
     /// The result is never below `MIN_SCALED`, which is 6, or below `n` if
     /// `n` is smaller. That keeps at least two overflow values in a
@@ -1364,7 +1364,7 @@ pub fn concurrent_writers_readers(pair: Pair) -> Result<()> {
     // 2-vCPU machine a reader loop is preempted inside a read transaction
     // for up to half a second. The `--nosync` writer commits some 15 000
     // transactions per second meanwhile. The pages that those snapshots
-    // pin fill a 512 MiB map (`MDB_MAP_FULL`) once in a dozen runs.
+    // pin filled a 512 MiB map (`MDB_MAP_FULL`) once in a dozen runs.
     let env = new_env(&pair, 1024 * MIB)?;
     let secs = loop_secs();
     pair.writer
