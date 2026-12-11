@@ -83,7 +83,7 @@ pub(crate) const PS_LAST: u8 = 8;
 /// Pages that the body builds with `$l` then have every layout number
 /// folded into a constant, as in a build that knows only one layout.
 /// Otherwise each access selects between the numbers of the formats,
-/// which costs a scan about 1 ns per item.
+/// which made scans about 1 ns per item slower.
 ///
 /// The macro is for the few functions that read pages once per item of a
 /// scan. It is not for `node_search`: two copies of the binary search made
@@ -165,7 +165,7 @@ pub(crate) struct Walk {
 ///
 /// Safe Rust initialises the whole stack when a cursor is created, where
 /// C leaves `mc_pg` uninitialised. For the temporary cursor of every
-/// `mdb_get` that is a measurable part of a lookup in a small tree. So
+/// `mdb_get` that was a measurable part of a lookup in a small tree. So
 /// `TxnCore::get` uses a shorter stack, and only falls back to a full one
 /// for a deeper tree.
 ///

@@ -92,9 +92,9 @@
 //! * A write transaction holds it while it runs.
 //! * A nested transaction borrows it from its parent.
 //!
-//! When a big transaction commits, its thousands of pages are not freed
-//! for the next one to allocate again. Unlike C's, the pool shrinks to
-//! what the last transaction used, and it has a cap. So a huge
+//! When a big transaction commits, its thousands of pages are no longer
+//! freed for the next one to allocate again. Unlike C's, the pool shrinks
+//! to what the last transaction used, and it has a cap. So a huge
 //! transaction does not pin its memory for ever.
 //!
 //! Recycling never shows in the data file. A reused buffer is zero-filled

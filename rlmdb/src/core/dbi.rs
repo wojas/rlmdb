@@ -430,8 +430,8 @@ impl TxnCore<'_> {
     ///
     /// This is for the write operations, which read what they need of the
     /// entry afterwards ([`Self::fresh_order`]). A copy of the whole
-    /// entry, returned through memory, would be a measurable part of
-    /// every put.
+    /// entry, returned through memory, was a measurable part of every
+    /// put.
     #[inline]
     pub(crate) fn check_dbi(&self, dbi: Dbi, validity: u8) -> Result<()> {
         let i = dbi.0 as usize;

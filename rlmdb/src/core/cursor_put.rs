@@ -1784,7 +1784,8 @@ mod tests {
         assert_eq!(branch_size(l, 5), 15);
         // A key that alone fills the node, with data shorter than the
         // overflow reference. This takes the `nodemax` of 256-byte pages.
-        // Such pages are not opened in 0.9, but the size must not wrap.
+        // Such pages are not opened in 0.9 any more, but the size must not
+        // wrap.
         let nodemax = l.node_max(256);
         assert_eq!(leaf_size(l, nodemax, 200, 5), even(8 + 200 + 8 + 2));
     }

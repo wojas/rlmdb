@@ -212,8 +212,8 @@ impl<'env> RwTxn<'env> {
     /// `src`, a whole page. It is for `mdb_page_touch`.
     ///
     /// A new buffer is made by copying `src`. It is not zero-filled first
-    /// and copied after. The bytes are the same, and a zero fill would be
-    /// a sizeable part of every write.
+    /// and copied after. The bytes are the same, and the zero fill was a
+    /// sizeable part of every write.
     ///
     /// Also returns the slot of the page in the dirty list.
     pub(crate) fn page_alloc_copy(&mut self, src: &[u8]) -> Result<(u64, PageSlot)> {
