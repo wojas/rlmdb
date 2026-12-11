@@ -652,12 +652,18 @@ impl<'e> Exclusive<'e> {
     /// commit does. It publishes only if both meta pages are valid.
     /// Otherwise the next transaction fails on them.
     ///
-    /// After a load that wrote pages, forgets the oldest reader that the
-    /// writer of this handle saw.
+    /// After a load that wrote pages, it also forgets the oldest reader that
+    /// the writers saw. Without a lock file that value is shared, so this
+    /// covers the writers of every handle of the file in this process.
     fn publish(&mut self, env: &Environment, loaded: Loaded) -> Result<()> {
         if loaded.pages || loaded.metas {
             // It only grows otherwise, and the loaded txnids may be lower.
+            // `NO_LOCK` handles share the value, so this resets it for all
+            // of them.
             self.state.pg_oldest = 0;
+            if let Some(local) = env.local_shared() {
+                local.set_pg_oldest(0);
+            }
         }
         if !loaded.metas {
             return Ok(());

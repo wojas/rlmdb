@@ -484,6 +484,9 @@ pub(crate) struct WriterState {
     /// `me_pgoldest`: the snapshot of the oldest reader the last time a
     /// writer looked (`mdb_page_alloc`). It only grows. It is refreshed
     /// when it is in the way.
+    ///
+    /// Only handles with a lock file use it. `NO_LOCK` handles keep the
+    /// value in the state they share (`LocalShared::pg_oldest`).
     pub(crate) pg_oldest: u64,
     /// The emptied containers of the last write transaction, kept for the
     /// next one, see `SpareTxn`. They come with the spare page buffers
