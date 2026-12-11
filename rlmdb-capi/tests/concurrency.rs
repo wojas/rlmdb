@@ -13,11 +13,12 @@
 //! writes the same data. Every run works in its own directory (see
 //! `common`).
 //!
-//! Both matter. With the time-seeded `mtest` and fixed directories under
-//! the shared target directory, two test runs at once delete and rewrite
-//! the environments of each other, and all four tests fail together. Two
-//! runs at once are another `cargo test`, or `scripts/linux-test.sh` from
-//! another worktree, which mounts the same `target` volume.
+//! Both matter. The test once used the time-seeded `mtest` and fixed
+//! directories under the shared target directory. Two test runs at once
+//! then deleted and rewrote the environments of each other, and all four
+//! tests failed together. Two runs at once are another `cargo test`, or
+//! `scripts/linux-test.sh` from another worktree, which mounts the same
+//! `target` volume.
 //!
 //! # The second writer
 //!

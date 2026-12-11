@@ -37,7 +37,7 @@ use rlmdb::{
 /// default (`rlmdb::features`) is disabled. The byte-for-byte comparisons
 /// with C need that.
 ///
-/// Programs never need this. No feature is on by default.
+/// Programs never need this. No feature is on by default so far.
 fn plain(builder: &mut rlmdb::EnvironmentBuilder) -> &mut rlmdb::EnvironmentBuilder {
     for f in rlmdb::features() {
         if f.default == rlmdb::FeatureDefault::On {

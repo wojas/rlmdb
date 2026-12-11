@@ -297,8 +297,8 @@ fn diff_intdup() {
 ///
 /// A `P_LEAF2` page counts its items in `mp_lower`/`mp_upper`. `mp_upper`
 /// drops by `ksize - sizeof(indx_t)` per item. That is unsigned in C, so
-/// for 1-byte items `mp_upper` grows past the page end. The first such
-/// insert must not be refused with `MDB_PAGE_FULL`.
+/// for 1-byte items `mp_upper` grows past the page end. rlmdb once
+/// refused the first such insert with `MDB_PAGE_FULL`.
 ///
 /// With pages of 4 KiB and more the 256 possible 1-byte values stay on
 /// sub-pages. The test covers their growing and shrinking and the C audit

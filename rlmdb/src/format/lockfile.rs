@@ -94,7 +94,7 @@
 //! | `mti_readers` | 128 | 64 | 192 | 192 | 128 | 128 |
 //!
 //! The numbers of the BSDs (64-bit) are computed from the C declarations.
-//! They are not measured: no `layout_dump` has run there.
+//! They are not measured: no `layout_dump` has run there yet.
 //!
 //! | | FreeBSD v1 | FreeBSD v2 | Open/Net/DragonFly v1 | v2 (SysV) |
 //! |---|---|---|---|---|

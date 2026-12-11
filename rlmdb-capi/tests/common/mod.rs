@@ -46,10 +46,10 @@
 //!   mount the same Docker volume as `target/`. With PID namespaces, even
 //!   the pids of two containers can be equal.
 //!
-//! With a fixed directory, a starting run would delete and rewrite the
-//! programs and environments that another run is using. That would make
-//! all of `tests/concurrency.rs` fail now and then on Linux. Directories
-//! of runs that ended more than a day ago are removed.
+//! With a fixed directory, a starting run once deleted and rewrote the
+//! programs and environments that another run was using. That made all of
+//! `tests/concurrency.rs` fail now and then on Linux. Directories of runs
+//! that ended more than a day ago are removed.
 //!
 //! # Deterministic `mtest` data
 //!

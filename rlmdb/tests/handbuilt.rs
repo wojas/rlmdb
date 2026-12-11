@@ -487,10 +487,10 @@ fn deep_trees_and_short_get_stacks() {
 /// level, up to the root, and the new root would be a 33rd level under the
 /// cursors on the old one.
 ///
-/// C writes past the end of its cursor stacks. An index out of bounds in
-/// `mdb_page_split` would be a panic here, which aborts a C caller. The
-/// put must fail with `MDB_CURSOR_FULL`, which fails the transaction, and
-/// leave the file as it was.
+/// C writes past the end of its cursor stacks. rlmdb once panicked there
+/// with an index out of bounds in `mdb_page_split`, which aborts a C
+/// caller. The put must fail with `MDB_CURSOR_FULL`, which fails the
+/// transaction, and leave the file as it was.
 ///
 /// The test uses the smallest pages of each format with keys that fill
 /// them: 256 bytes and 58-byte keys in 1.0, 2 KiB and 500-byte keys in 0.9
@@ -676,9 +676,9 @@ fn empty_file(layout: &Layout, ps: usize) -> Vec<u8> {
 /// C 0.9 creates none, because it uses the OS page size, but opens them.
 /// Its largest key and `MDB_DUPSORT` item (511 bytes) no longer fit their
 /// nodes, and a `P_LEAF2` page cannot hold two such items. C writes past
-/// its pages (`KNOWN_C_BUGS.md` row 48). Splitting a `MDB_DUPFIXED` page
-/// of 512 bytes, at the first put of a 511-byte item, would be a panic
-/// here.
+/// its pages (`KNOWN_C_BUGS.md` row 48). rlmdb once opened such files, and
+/// panicked when it split a `MDB_DUPFIXED` page of 512 bytes, at the first
+/// put of a 511-byte item.
 ///
 /// At 2 KiB, pages of items of the largest size split as at any other
 /// size.
@@ -755,8 +755,8 @@ fn branch_of(layout: &'static Layout, ps: usize, pgno: u64, nodes: &[(&[u8], u64
 /// Nothing checks `md_depth`, and C does not either. A delete that merges
 /// the leaves collapses the root and makes the depth 0x7fff.
 /// `mdb_page_merge` then adds the change to the height of the cursor in 16
-/// bits. Computing it as `0x7fff_i16 - 0x8000 as i16` overflows, which is
-/// a panic in debug builds.
+/// bits. rlmdb once computed it as `0x7fff_i16 - 0x8000 as i16`, which
+/// overflowed. That is a panic in debug builds.
 #[test]
 fn merge_with_a_lying_depth_commits() {
     for layout in [&V09, &V10] {
@@ -806,10 +806,11 @@ fn merge_with_a_lying_depth_commits() {
 
 /// Meta pages whose last page is below the meta pages, or `u64::MAX`.
 ///
-/// A writer takes `mm_last_pg + 1` as its next new page. With 0 the first
-/// put of a transaction would build its root leaf on page 1, and the
-/// commit would write it over meta page 1. After that the environment no
-/// longer opens. C does that (`KNOWN_C_BUGS.md` row 49).
+/// A writer takes `mm_last_pg + 1` as its next new page. With 0, the
+/// first put of a transaction once built its root leaf on page 1 in
+/// rlmdb, and the commit wrote it over meta page 1. After that the
+/// environment no longer opened. C does the same (`KNOWN_C_BUGS.md`
+/// row 49).
 ///
 /// Every transaction on such a snapshot fails to begin with
 /// `MDB_CORRUPTED`, and the file stays as it was. The test covers two

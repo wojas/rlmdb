@@ -6,7 +6,8 @@
  * and against the Rust library with -DLMDB_RUST. The C library is the
  * oracle: every expectation below must hold for C LMDB 0.9.37.
  *
- * - GAP() marks C behaviour that the Rust implementation does not have.
+ * - GAP() marks C behaviour that the Rust implementation does not have
+ *   yet.
  * - DEVIATION() marks a documented, deliberate difference
  *   (KNOWN_C_BUGS.md). The Rust build checks the Rust behaviour. The C
  *   build skips the call, because C would corrupt something.
@@ -802,9 +803,9 @@ static void test_cursors(void)
 /* MDB_DUPFIXED items of 1, 2 and 3 bytes. A P_LEAF2 (sub-)page counts its
  * items in mp_lower/mp_upper. mp_upper drops by ksize - sizeof(indx_t)
  * per item. That is unsigned in mdb_node_add, so for 1-byte items
- * mp_upper grows past the end of the page. Such an insert must not be
- * refused with MDB_PAGE_FULL. The 2- and 3-byte databases guard the
- * neighbours. */
+ * mp_upper grows past the end of the page. The Rust library once
+ * refused such an insert with MDB_PAGE_FULL. The 2- and 3-byte databases
+ * guard the neighbours. */
 static void test_dupfixed_small(void)
 {
 	MDB_env *env = new_env("small", 1UL << 22, 8, 0);

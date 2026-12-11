@@ -834,11 +834,12 @@ fn unsorted_main_run(format: Format, child: bool, reuse: bool) {
 /// handles of databases that the child created (`mdb_dbis_update`). So the
 /// parent commits, with its changes to them.
 ///
-/// An abort that looked each one up in the main DB of the parent, to close
-/// the handles of databases that do not exist there (`KNOWN_C_BUGS.md`
-/// row 19), would miss "dups" in the main DB out of order and close its
-/// handle. The commit would then fail with `MDB_BAD_DBI`. Or, once "xa"
-/// had taken the slot, it would lose the put and leak its page.
+/// The abort once looked each one up in the main DB of the parent, to
+/// close the handles of databases that do not exist there
+/// (`KNOWN_C_BUGS.md` row 19). It missed "dups" in the main DB out of
+/// order and closed its handle. The commit then failed with
+/// `MDB_BAD_DBI`. Or, once "xa" had taken the slot, it lost the put and
+/// leaked its page.
 #[test]
 fn child_abort_keeps_parent_handles_in_unsorted_main() {
     for format in [Format::V09, Format::V10] {
@@ -852,9 +853,9 @@ fn child_abort_keeps_parent_handles_in_unsorted_main() {
 /// commit writes back the records of those that the transaction changed.
 ///
 /// The abort of a nested transaction keeps such a handle, as C does: the
-/// parent has a live view of the database. An abort that looked it up in
-/// the empty main DB of the parent would close it, and the commit would
-/// then fail with `MDB_BAD_DBI`.
+/// parent has a live view of the database. The abort once looked it up in
+/// the empty main DB of the parent and closed it. The commit then failed
+/// with `MDB_BAD_DBI`.
 #[test]
 fn child_abort_keeps_handles_after_the_parent_emptied_the_main_db() {
     let dir = common::tempdir();
@@ -877,7 +878,8 @@ fn child_abort_keeps_handles_after_the_parent_emptied_the_main_db() {
 /// The record of a new database goes where C's `mdb_dbi_open` puts it. C
 /// puts it with the cursor that its search left on the leaf. The
 /// `mdb_cursor_set` of that search puts a name before the first key at
-/// index 0. A new search of a main DB out of order would put "xa" last.
+/// index 0. rlmdb once made a new search, which put "xa" last in a main
+/// DB out of order.
 #[test]
 fn new_database_record_goes_where_c_puts_it_in_unsorted_main() {
     for format in [Format::V09, Format::V10] {

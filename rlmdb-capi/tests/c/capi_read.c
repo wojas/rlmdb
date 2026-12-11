@@ -9,9 +9,9 @@
  * library with -DLMDB_RUST. The C library is the oracle: every
  * expectation below must hold for C LMDB 0.9.37.
  *
- * GAP() marks C behaviour that the Rust implementation does not have. In
- * the Rust build it reports the gap, and fails if the gap has closed, so
- * that the list stays accurate.
+ * GAP() marks C behaviour that the Rust implementation does not have
+ * yet. In the Rust build it reports the gap, and fails if the gap has
+ * closed, so that the list stays accurate.
  *
  * Two more macros mark where the two builds differ on purpose:
  *

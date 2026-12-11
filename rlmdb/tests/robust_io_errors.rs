@@ -397,10 +397,10 @@ fn copy_in_another_process(src: &Path, format: Format, dst: &Path) {
 /// The result is `MDB_FATAL_ERROR`, and the old txnid goes back into the
 /// page. So the file holds no commit newer than the published one.
 ///
-/// If the page were kept, a plain copy by another process would go wrong.
-/// It would pin the published snapshot, cut the data at the last page of
-/// that snapshot and keep the newer meta page, which names pages that the
-/// copy lacks.
+/// rlmdb once kept the page. A plain copy by another process then went
+/// wrong. It pinned the published snapshot, cut the data at the last page
+/// of that snapshot and kept the newer meta page, which named pages that
+/// the copy lacked.
 ///
 /// Without a lock file, the txnid that the handles of the file share stays
 /// where it was. Another handle goes on reading, copying and writing.

@@ -610,9 +610,9 @@ fn put_ls(env: &Environment, db: Dbi, pool: &[u8], nrec: usize) -> Result<()> {
 /// (`txnid > LS_SYNC_TXNID`).
 ///
 /// It is not inlined, like C's `ls_changed`, which clang keeps out of
-/// line. Inlined into the large `run`, the loop would keep its counter on
-/// the stack and reload it every iteration. The two sides would then
-/// compile the same loop differently.
+/// line. Inlined into the large `run`, the loop kept its counter on the
+/// stack and reloaded it every iteration. The two sides then compiled the
+/// same loop differently.
 #[inline(never)]
 fn ls_changed(txn: &RoTxn<'_>, db: Dbi) -> Result<(usize, usize)> {
     let (mut cnt, mut changed) = (0usize, 0usize);

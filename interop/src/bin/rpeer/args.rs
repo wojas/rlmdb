@@ -321,7 +321,7 @@ impl Opts {
         builder.max_dbs(self.maxdbs).flags(flags);
         // Plain compatibility mode: the matrix compares what the peers
         // write with C byte for byte. So every feature that is on by
-        // default is off here. No feature is on by default.
+        // default is off here. None is on by default so far.
         for f in rlmdb::features() {
             if f.default == rlmdb::FeatureDefault::On {
                 builder

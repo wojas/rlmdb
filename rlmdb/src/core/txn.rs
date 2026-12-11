@@ -709,9 +709,9 @@ const MAX_TORN_COPIES: u32 = 16;
 /// * If the txnid did not move, the error is reported: the page really is
 ///   bad.
 ///
-/// Validation checks the magic and the version. No writer, ours or C's,
-/// rewrites those, so a torn copy still passes it. The rule keeps a check
-/// of rewritten fields from failing on a race.
+/// So far validation checks the magic and the version. No writer, ours
+/// or C's, rewrites those, so a torn copy still passes it. The rule keeps
+/// a check of rewritten fields from failing on a race.
 #[derive(Debug, Default)]
 struct TornCopies(u32);
 
@@ -811,7 +811,7 @@ impl<'env> RoTxn<'env> {
                 // Take the snapshot that `mti_txnid` names, also while it
                 // is 0. C's read-only handles take the newest meta page
                 // instead while it is 0. That page can be the one of the
-                // first commit, which may be written but not published,
+                // first commit, which may be written but not yet published,
                 // or may have failed. Writers build on `mti_txnid`
                 // (`KNOWN_C_BUGS.md` row 45).
                 let txnid = lock.publish_current_txnid(*index);

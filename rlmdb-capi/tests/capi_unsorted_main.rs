@@ -29,12 +29,14 @@
 //!
 //! # What the environments guard
 //!
-//! * An abort that does not keep the handles of the databases of the
-//!   parent (`KNOWN_C_BUGS.md` row 19) makes the first fail to commit with
-//!   `MDB_BAD_DBI`. It makes the second lose the put of the parent and
-//!   leak its page.
-//! * If the record of a new database does not go where C's `mdb_dbi_open`
-//!   puts it, the third differs from the file of C.
+//! rlmdb once had two bugs that these environments show:
+//!
+//! * Its abort did not keep the handles of the databases of the parent
+//!   (`KNOWN_C_BUGS.md` row 19). The first environment then failed to
+//!   commit with `MDB_BAD_DBI`. The second lost the put of the parent and
+//!   leaked its page.
+//! * The record of a new database did not go where C's `mdb_dbi_open`
+//!   puts it. The third environment then differed from the file of C.
 
 mod common;
 

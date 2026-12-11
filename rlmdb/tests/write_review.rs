@@ -20,9 +20,9 @@ fn env(dir: &std::path::Path) -> Environment {
 /// key with duplicates. The sub-cursor is still initialised for the other
 /// key.
 ///
-/// The answer is that there is nothing to fetch. A failure with
-/// `MDB_CORRUPTED` would be wrong. C returns the duplicates of the other
-/// key (KNOWN_C_BUGS.md row 27).
+/// The answer is that there is nothing to fetch. rlmdb once failed with
+/// `MDB_CORRUPTED`. C returns the duplicates of the other key
+/// (KNOWN_C_BUGS.md row 27).
 #[test]
 fn get_multiple_on_a_single_item_after_a_key_with_duplicates() {
     let dir = common::tempdir();
@@ -100,8 +100,9 @@ fn get_multiple_on_a_single_item_after_a_key_with_duplicates() {
 /// past the end of its leaf page when the key would go after the last key
 /// of the page.
 ///
-/// `MDB_PREV_MULTIPLE` must not read the current key first there, which
-/// would fail with `MDB_CORRUPTED`. C's `mdb_cursor_get` does not read it.
+/// `MDB_PREV_MULTIPLE` once failed there with `MDB_CORRUPTED` in rlmdb,
+/// because it read the current key first. C's `mdb_cursor_get` does not
+/// read it.
 /// C finds the sub-cursor uninitialised, because `mdb_cursor_set` clears
 /// it, and returns `MDB_NOTFOUND`.
 ///
@@ -842,12 +843,11 @@ fn assert_refused(txn: &mut rlmdb::RwTxn<'_>, id: rlmdb::CursorId, what: &str) {
 
 /// A `CursorId` names its arena, which no other transaction shares.
 ///
-/// An id that named only a slot of the cursor arena of the transaction and
-/// the generation of the slot would not be enough, because every arena
-/// numbers both from 0. The first cursor of a write transaction of another
-/// environment would have the same id as the first one here, and
-/// `cursor_put` with it would write into the database of this
-/// environment. An external review found this.
+/// An id once named only a slot of the cursor arena of the transaction and
+/// the generation of the slot, and every arena numbers both from 0. The
+/// first cursor of a write transaction of another environment then had
+/// the same id as the first one here, and `cursor_put` with it wrote into
+/// the database of this environment. An external review found this.
 #[test]
 fn cursor_ids_of_another_environment_are_refused() {
     let (dir_a, dir_b) = (common::tempdir(), common::tempdir());
@@ -883,10 +883,9 @@ fn cursor_ids_of_another_environment_are_refused() {
 ///
 /// The environment keeps the cursor arena for the next write transaction.
 /// When the arena grew past 16 slots, it is replaced by a new one, whose
-/// generations start at 0 again. With ids that named a slot and a
-/// generation only, the first id of a transaction with 17 cursors would be
-/// the id of the first cursor of the next one. An external review found
-/// this.
+/// generations start at 0 again. When an id named a slot and a generation
+/// only, the first id of a transaction with 17 cursors was the id of the
+/// first cursor of the next one. An external review found this.
 ///
 /// The test also covers an id of a nested transaction that ended, used in
 /// its parent.

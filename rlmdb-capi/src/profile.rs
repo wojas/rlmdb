@@ -18,7 +18,7 @@
 //! series.
 //!
 //! New environments are LMDB 0.9 except in the 1.0 stub, because almost
-//! all programs are written for LMDB 0.9. This may change.
+//! all programs are written for LMDB 0.9 today. This may change.
 //!
 //! # How a library gets its profile
 //!

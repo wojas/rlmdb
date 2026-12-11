@@ -236,12 +236,12 @@ fn diff10_dupfixed() {
 /// The second item of a key turns its single item into a sub-DB at once,
 /// because the fake sub-page, with two items and room for two more, is
 /// larger than a page. C's unsigned offset arithmetic wraps there and
-/// still gives the root its `mp_upper`. rlmdb must write the same page
-/// and must not panic on the subtraction.
+/// still gives the root its `mp_upper`. rlmdb must write the same page.
+/// It once panicked on the subtraction.
 ///
 /// With 64 KiB pages and items over 16 KiB the fake sub-page is larger
 /// than 64 KiB. Its 16-bit `mp_upper` wraps too, and C's sum wraps back.
-/// A debug build of rlmdb must not panic there.
+/// A debug build of rlmdb once panicked there.
 #[test]
 fn diff10_dupfixed_items_over_a_quarter_page() {
     for (ps, size) in [
@@ -339,10 +339,10 @@ fn diff10_dupfixed_1byte_script() {
 ///
 /// C's `SIZELEFT` is 16-bit, so its free space stays exact (65,488 bytes).
 /// C keeps the 100 items of this script, the 1-byte values 0..99 in order,
-/// on that one page. rlmdb must do the same. If it took the free space for
-/// 0 once `mp_upper` is below `mp_lower`, it would split on every later
-/// put and run out of the 8-page map: `MDB_MAP_FULL` at the 37th put, and
-/// with more room other pages than C's.
+/// on that one page. rlmdb must do the same. It once took the free space
+/// for 0 when `mp_upper` was below `mp_lower`. It then split on every
+/// later put and ran out of the 8-page map, with `MDB_MAP_FULL` at the
+/// 37th put. With more room it wrote other pages than C.
 ///
 /// The longer [`differential::dupfixed_1byte_script_for`] with the same
 /// key then takes the page to all 256 values and deletes them again. That

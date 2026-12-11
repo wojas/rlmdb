@@ -206,7 +206,7 @@ open_env(const struct opts *o, unsigned int extra_flags)
 	{
 		/* Plain compatibility mode: the matrix compares what the peers
 		 * write with C byte for byte. So every feature that is on by
-		 * default is off here. No feature is on by default. */
+		 * default is off here. None is on by default so far. */
 		const char *const *name;
 		int state;
 		for (name = rlmdb_features(); *name; name++) {
