@@ -384,7 +384,7 @@ fn build_lmdb10(
     exported.push((name, exe));
     // The C peer on that library, for writes with MDB_WRITEMAP. The
     // upstream build fails an assertion when a commit has loose pages
-    // before any page came from the free DB. See KNOWN_C_BUGS.md row 83.
+    // before any page came from the free DB. See KNOWN_C_BUGS.md row 84.
     let name = "cpeer10_ndebug".to_string();
     let exe = link_with(bin_dir, &name, &peer_objs, &ndebug_lib_objs, dl_libs());
     exported.push((name, exe));

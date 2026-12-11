@@ -9266,7 +9266,7 @@ typedef struct mdb_copy {
 	MDB_env *mc_env;
 	MDB_txn *mc_txn;
 	pthread_mutex_t mc_mutex;
-	pthread_cond_t mc_cond;	/**< Condition variable for #mc_new */
+	pthread_cond_t mc_cond, mc_cond2;	/**< Condition variables for #mc_new, see #MC_PCOND() */
 	char *mc_wbuf[2];
 	char *mc_over[2];
 	size_t mc_wlen[2];
@@ -9292,9 +9292,11 @@ mdb_env_copythr(void *arg)
 #ifdef _WIN32
 	DWORD len;
 #define DO_WRITE(rc, fd, ptr, w2, len)	rc = WriteFile(fd, ptr, w2, &len, NULL)
+#define MC_PCOND(my)	(&(my)->mc_cond2)	/**< The provider's own event: an auto-reset event wakes one waiter */
 #else
 	int len;
 #define DO_WRITE(rc, fd, ptr, w2, len)	len = write(fd, ptr, w2); rc = (len >= 0)
+#define MC_PCOND(my)	(&(my)->mc_cond)	/**< The condition the provider waits on */
 #ifdef F_SETNOSIGPIPE
 	/* OS X delivers SIGPIPE to the whole process, not the thread that caused it.
 	 * Disable SIGPIPE using platform specific fcntl.
@@ -9310,7 +9312,6 @@ mdb_env_copythr(void *arg)
 		my->mc_error = rc;
 #endif
 #endif
-
 	pthread_mutex_lock(&my->mc_mutex);
 	for(;;) {
 		while (!my->mc_new)
@@ -9350,13 +9351,12 @@ again:
 		toggle ^= 1;
 		/* Return the empty buffer to provider */
 		my->mc_new--;
-		pthread_cond_signal(&my->mc_cond);
+		pthread_cond_signal(MC_PCOND(my));
 	}
 	pthread_mutex_unlock(&my->mc_mutex);
 	return (THREAD_RET)0;
 #undef DO_WRITE
 }
-
 	/** Give buffer and/or #MDB_EOF to writer thread, await unused buffer.
 	 *
 	 * @param[in] my control structure.
@@ -9369,7 +9369,7 @@ mdb_env_cthr_toggle(mdb_copy *my, int adjust)
 	my->mc_new += adjust;
 	pthread_cond_signal(&my->mc_cond);
 	while (my->mc_new & 2)		/* both buffers in use */
-		pthread_cond_wait(&my->mc_cond, &my->mc_mutex);
+		pthread_cond_wait(MC_PCOND(my), &my->mc_mutex);
 	pthread_mutex_unlock(&my->mc_mutex);
 
 	my->mc_toggle ^= (adjust & 1);
@@ -9552,7 +9552,7 @@ mdb_env_copyfd1(MDB_env *env, HANDLE fd)
 
 #ifdef _WIN32
 	if (!(my.mc_mutex = CreateMutex(NULL, FALSE, NULL)) ||
-		!(my.mc_cond = CreateEvent(NULL, FALSE, FALSE, NULL))) {
+		!(my.mc_cond = CreateEvent(NULL, FALSE, FALSE, NULL)) || !(my.mc_cond2 = CreateEvent(NULL, FALSE, FALSE, NULL))) {
 		rc = ErrCode();
 		goto done;
 	}
@@ -9658,7 +9658,7 @@ finish:
 done:
 #ifdef _WIN32
 	if (my.mc_wbuf[0]) _aligned_free(my.mc_wbuf[0]);
-	if (my.mc_cond)  CloseHandle(my.mc_cond);
+	if (my.mc_cond)  CloseHandle(my.mc_cond); if (my.mc_cond2) CloseHandle(my.mc_cond2);
 	if (my.mc_mutex) CloseHandle(my.mc_mutex);
 #else
 	free(my.mc_wbuf[0]);

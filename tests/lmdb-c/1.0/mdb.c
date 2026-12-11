@@ -11166,7 +11166,7 @@ typedef struct mdb_copy {
 	MDB_env *mc_env;
 	MDB_txn *mc_txn;
 	pthread_mutex_t mc_mutex;
-	pthread_cond_t mc_cond;	/**< Condition variable for #mc_new */
+	pthread_cond_t mc_cond, mc_cond2;	/**< Condition variables for #mc_new, see #MC_PCOND() */
 	char *mc_wbuf[2];
 	char *mc_over[2];
 	size_t mc_wlen[2];
@@ -11180,13 +11180,13 @@ typedef struct mdb_copy {
 	 */
 	volatile int mc_error;
 } mdb_copy;
-
 #ifdef _WIN32
 #define DO_WRITE(rc, fd, ptr, w2, len)	rc = WriteFile(fd, ptr, w2, &len, NULL)
+#define MC_PCOND(my)	(&(my)->mc_cond2)	/**< The provider's own event: an auto-reset event wakes one waiter */
 #else
 #define DO_WRITE(rc, fd, ptr, w2, len)	len = write(fd, ptr, w2); rc = (len >= 0)
+#define MC_PCOND(my)	(&(my)->mc_cond)	/**< The condition the provider waits on */
 #endif
-
 	/** Dedicated writer thread for compacting copy. */
 static THREAD_RET ESECT CALL_CONV
 mdb_env_copythr(void *arg)
@@ -11307,7 +11307,7 @@ skip:
 		toggle ^= 1;
 		/* Return the empty buffer to provider */
 		my->mc_new--;
-		pthread_cond_signal(&my->mc_cond);
+		pthread_cond_signal(MC_PCOND(my));
 	}
 	pthread_mutex_unlock(&my->mc_mutex);
 #if MDB_RPAGE_CACHE
@@ -11329,7 +11329,7 @@ mdb_env_cthr_toggle(mdb_copy *my, int adjust)
 	my->mc_new += adjust;
 	pthread_cond_signal(&my->mc_cond);
 	while (my->mc_new & 2)		/* both buffers in use */
-		pthread_cond_wait(&my->mc_cond, &my->mc_mutex);
+		pthread_cond_wait(MC_PCOND(my), &my->mc_mutex);
 	pthread_mutex_unlock(&my->mc_mutex);
 
 	my->mc_toggle ^= (adjust & 1);
@@ -11546,7 +11546,7 @@ mdb_env_copyfd1(MDB_env *env, HANDLE fd)
 
 #ifdef _WIN32
 	if (!(my.mc_mutex = CreateMutex(NULL, FALSE, NULL)) ||
-		!(my.mc_cond = CreateEvent(NULL, FALSE, FALSE, NULL))) {
+		!(my.mc_cond = CreateEvent(NULL, FALSE, FALSE, NULL)) || !(my.mc_cond2 = CreateEvent(NULL, FALSE, FALSE, NULL))) {
 		rc = ErrCode();
 		goto done;
 	}
@@ -11635,7 +11635,7 @@ finish:
 
 done:
 #ifdef _WIN32
-	if (my.mc_cond)  CloseHandle(my.mc_cond);
+	if (my.mc_cond)  CloseHandle(my.mc_cond); if (my.mc_cond2) CloseHandle(my.mc_cond2);
 	if (my.mc_mutex) CloseHandle(my.mc_mutex);
 #else
 	pthread_cond_destroy(&my.mc_cond);

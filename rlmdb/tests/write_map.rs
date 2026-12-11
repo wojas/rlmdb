@@ -257,7 +257,7 @@ fn write_map_v09() {
 /// synced.
 ///
 /// The `msync` of the meta page then starts on an OS page. C 1.0 fails
-/// there, see `KNOWN_C_BUGS.md` row 84.
+/// there, see `KNOWN_C_BUGS.md` row 85.
 #[test]
 fn write_map_v10() {
     both(Format::V10, None, EnvironmentFlags::NO_SYNC);

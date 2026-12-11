@@ -824,7 +824,7 @@ fn sync_meta_mapped(env: &Environment, toggle: usize, force_sync: bool) -> std::
     // `msync` does not flush the drive's cache on macOS, so C adds an
     // `F_FULLFSYNC` there. On Windows, `FlushViewOfFile` leaves the pages
     // in the cache of the file system. C 0.9 does not flush them there
-    // (`KNOWN_C_BUGS.md` row 85).
+    // (`KNOWN_C_BUGS.md` row 86).
     if cfg!(target_vendor = "apple") || (cfg!(windows) && !asynchronous) {
         os::fdatasync(env.data_file())?;
     }
