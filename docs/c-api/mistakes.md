@@ -58,6 +58,9 @@ anyway. With rlmdb's C API, the program gets an error or stops:
 - With `MDB_NOLOCK`, a thread begins a second write transaction while it
   has one open: `EDEADLK`. See
   [Write transactions and threads](#write-transactions-and-threads).
+- With `MDB_NOLOCK`, a thread calls `mdb_env_rollback` while it has a
+  write transaction open: `EDEADLK`. See
+  [Write transactions and threads](#write-transactions-and-threads).
 - A value of another size is added to a key of an `MDB_DUPFIXED`
   database: `MDB_BAD_VALSIZE`. See
   [Sizes of keys and values](#sizes-of-keys-and-values).
@@ -151,12 +154,27 @@ libraries.
 | A write transaction aborted on another thread | Aborts, but the writer lock stays held: the next writer waits forever | The process aborts with a message |
 | A second write transaction begun on a thread that has one open | Waits forever | `EDEADLK` |
 | The same with `MDB_NOLOCK` | Returns the open transaction again; its changes are lost | `EDEADLK` |
+| A rollback, plain copy or incremental dump on a thread that has a write transaction open | Waits forever | `EDEADLK` |
+| The same with `MDB_NOLOCK`, or on Windows | The rollback undoes the snapshot the open transaction is built on; copies and dumps work | `EDEADLK`; on Windows with a lock file, copies and dumps work |
 | A thread exits with its write transaction still open | On Linux: `MDB_PANIC` for the next writer of the process | Every later writer of the process waits forever |
 
 The first two rows hold on Linux, FreeBSD, illumos and Windows, for
 environments with a lock file. On macOS and Apple's other systems, on
 Android and the other BSDs, and with `MDB_NOLOCK`, a write transaction can be ended on another thread with both libraries.
 `lmdb.h` still forbids it.
+
+A plain copy is one without `MDB_CP_COMPACT`. An incremental dump is
+`mdb_env_incr_dump` or `mdb_env_incr_dumpfd`. A compacting copy takes no
+lock and works inside a write transaction with both libraries.
+
+`lmdb.h` does not forbid a plain copy or a dump inside a write
+transaction. With `MDB_NOLOCK`, C LMDB takes no lock for them and they
+work. rlmdb takes a lock of its own process there, and returns `EDEADLK`
+too. Use a compacting copy, or copy after the commit.
+
+On Windows, the writer lock of an environment with a lock file is a
+mutex that its owner thread can lock again. A plain copy or a dump
+inside a write transaction works there with both libraries.
 
 After the commit of the first row, the transaction is gone, as after
 every failed commit: its changes are discarded, and the handle and its

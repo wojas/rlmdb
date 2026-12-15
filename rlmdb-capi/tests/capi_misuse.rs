@@ -209,6 +209,9 @@ const CASES: &[Case] = cases! {
     cmp_aborts_txn_during_commit: Aborts(IN_USE_ABORT), c: C::None;
     cmp_stats_txn_during_commit: prints("cmp: mdb_stat: EINVAL; mdb_txn_commit: 0"), c: C::None;
     cmp_begins_child_during_commit: prints("cmp: mdb_txn_begin(child): EINVAL; mdb_txn_commit: 0"), c: C::None;
+    // The commit still holds the writer lock while it calls the function.
+    // C waits for ever, except on Windows, where its mutex is recursive.
+    cmp_begins_write_txn_during_commit: prints("cmp: mdb_txn_begin: EDEADLK; mdb_txn_commit: 0"), c: C::None;
     cmp_calls_mdb_cmp_during_dbi_open: Defect(DBI_OPEN), c: C::None;
     cmp_begins_txn_during_dbi_open: Defect(DBI_OPEN), c: C::None;
     cmp_reads_txn_during_dbi_create: Defect(DBI_OPEN), c: C::None;

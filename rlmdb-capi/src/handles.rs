@@ -74,20 +74,42 @@
 //! # Threads of write transactions
 //!
 //! Two thread mistakes make a writer wait for ever with C LMDB. Here they
-//! return an error instead. Both are checked only when a top-level write
-//! transaction begins or ends. The calls in between check nothing, and
-//! work from any thread, one call at a time.
+//! return an error instead. Both are checked when a top-level write
+//! transaction begins or ends, and the first also by the few calls that
+//! take the writer lock for a moment. The calls in between check nothing,
+//! and work from any thread, one call at a time.
 //!
-//! **A second write transaction on the same thread.** A thread has a write
-//! transaction open and calls `mdb_txn_begin` for another one, without a
-//! parent, in the same environment handle. It would wait for a lock that
-//! it holds itself. The call returns [`WRITE_TXN_OPEN_ON_THIS_THREAD`].
+//! **A call that waits for the writer lock, on the thread that holds it.**
+//! A thread has a write transaction open. In the same environment handle,
+//! it calls a function that waits for the writer lock. It would wait for
+//! a lock that it holds itself. These calls return
+//! [`WRITE_TXN_OPEN_ON_THIS_THREAD`] instead:
+//!
+//! * `mdb_txn_begin` for a write transaction without a parent.
+//! * `mdb_env_rollback`.
+//! * `mdb_env_copy`, `mdb_env_copyfd`, `mdb_env_copy2` and
+//!   `mdb_env_copyfd2` without `MDB_CP_COMPACT`. A plain copy holds the
+//!   lock while it reads the meta pages. A compacting copy takes no lock
+//!   and works.
+//! * `mdb_env_incr_dump` and `mdb_env_incr_dumpfd` of an LMDB 1.0
+//!   environment. They read the meta pages as a plain copy does.
+//!
+//! On Windows, the writer lock of an environment with a lock file is a
+//! mutex that its owner thread may lock again. A plain copy and a dump
+//! work there, in C and here, so they are not refused
+//! (`MDB_env::meta_read_would_deadlock`). Rollback is refused there
+//! too. It would wait for the in-process writer lock, which is not
+//! recursive.
+//!
 //! To know this, the environment handle records the thread of its open
-//! write transaction.
+//! write transaction (`MDB_env::writer_is_this_thread`).
+//!
+//! `mdb_env_incr_loadfd` needs no check. It returns `EBUSY` while the
+//! handle has a write transaction open, on any thread.
 //!
 //! One case is not caught. Two `MDB_NOLOCK` handles of one data file share
-//! a writer lock, so a write transaction in each of them on one thread
-//! still waits for ever.
+//! a writer lock. A write transaction in one of them and one of the calls
+//! above in the other, on one thread, still wait for ever.
 //!
 //! **A write transaction ended on another thread.** On some systems the
 //! writer lock belongs to the thread that locked it, and no other thread
@@ -123,7 +145,7 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use rlmdb::consts::DEFAULT_READERS;
+use rlmdb::consts::{DEFAULT_READERS, MDB_NOLOCK};
 use rlmdb::{CursorId, Dbi, Environment, FeatureRequests, Format, PreparedTxn, RwTxn, Transaction};
 
 use crate::erased::{
@@ -280,9 +302,27 @@ impl MDB_env {
     }
 
     /// Whether the calling thread has a top-level write transaction of
-    /// this handle open. A second one would wait for ever.
+    /// this handle open. That thread holds the writer lock. A call that
+    /// waits for the lock would wait for ever.
+    ///
+    /// The calls that check this are listed in "Threads of write
+    /// transactions" in the module documentation.
     pub(crate) fn writer_is_this_thread(&self) -> bool {
         self.writer_thread.load(Ordering::Relaxed) == this_thread()
+    }
+
+    /// Whether a plain copy or an incremental dump of `open` would wait
+    /// for ever on the calling thread. Both lock the writer lock while
+    /// they read the meta pages.
+    ///
+    /// That is the case when this thread holds the writer lock, with one
+    /// exception. On Windows, the writer lock of an environment with a
+    /// lock file is a named mutex. Its owner thread can lock it again, so
+    /// the copy works, as in C. Without a lock file, the copy waits for an
+    /// in-process lock instead, which is not recursive.
+    pub(crate) fn meta_read_would_deadlock(&self, open: &Environment) -> bool {
+        let recursive = cfg!(windows) && open.flags().bits() & MDB_NOLOCK == 0;
+        !recursive && self.writer_is_this_thread()
     }
 
     /// The handle behind a C pointer.
@@ -825,8 +865,6 @@ impl MDB_txn {
             }
         }
         txn.release_cursors(true);
-        // The commit releases the writer lock, also when it fails.
-        txn.forget_writer_thread();
         // Keep the state borrowed while the transaction commits, as every
         // other operation does. The commit calls the main database's
         // comparison function when it writes the records of named
@@ -846,6 +884,11 @@ impl MDB_txn {
             TxnState::Read(_) | TxnState::Reset(_) | TxnState::Finished => crate::SUCCESS,
         };
         drop(state);
+        // The commit has released the writer lock, also if it failed. The
+        // thread is forgotten only now. The commit may call a comparison
+        // function, and a call from there that waits for the lock must
+        // still see that this thread holds it.
+        txn.forget_writer_thread();
         // SAFETY: p came from Box::into_raw in mdb_txn_begin. No reference
         // derived from it outlives this call: the cursors are freed or
         // detached, the child has ended, the transaction has ended, and

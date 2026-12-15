@@ -427,7 +427,8 @@ a snapshot or a reader uses `txnid`. It returns `EACCES` for a read-only
 environment. These are differences, in
 [Two-phase commit and rollback](#two-phase-commit-and-rollback). It
 returns `EINVAL` for NULL or an environment that is not open, where C
-crashes.
+crashes. On a thread that has a write transaction of the handle open it
+returns `EDEADLK` (see [Thread rule](#thread-rule)).
 
 With `MDB_PREVSNAPSHOT`, before the first commit, `mdb_env_info` reports
 the previous snapshot. The txnid to roll back is that plus one. The
@@ -457,7 +458,9 @@ snapshot's.
 
 Both return `ENOTSUP` for a 0.9 environment, whose pages record no
 txnid, before any file is created. They return `EINVAL` for NULL or an
-environment that is not open, where C crashes. The differences from C
+environment that is not open, where C crashes. On a thread that has a
+write transaction of the handle open they return `EDEADLK`, also before
+any file is created (see [Thread rule](#thread-rule)). The differences from C
 1.0 are in [Incremental backups](#incremental-backups).
 
 #### `mdb_env_incr_loadfd`
@@ -932,8 +935,9 @@ other threads may use it one at a time (`mdb_put`, `mdb_get`, cursors),
 as in C.
 
 C waits for ever after two mistakes. rlmdb refuses them instead. The
-library looks at the thread only when a top-level write transaction
-begins and when it ends.
+library looks at the thread when a top-level write transaction begins
+and when it ends. It also looks in the few calls that take the writer
+lock for a moment, listed below.
 
 **A second write transaction on one thread.** `mdb_txn_begin` for
 writing, with no parent, returns `EDEADLK` on a thread that has a write
@@ -944,6 +948,35 @@ transaction of the same handle open.
 * Read-only and nested transactions begin as before.
 * Two `MDB_NOLOCK` handles of one file share the writer lock. A write
   transaction in each, on one thread, still waits for ever.
+
+**Other calls that wait for the writer lock, on the thread that holds
+it.** These calls also return `EDEADLK` on a thread that has a write
+transaction of the same handle open:
+
+* `mdb_env_rollback`.
+* `mdb_env_copy`, `mdb_env_copyfd`, `mdb_env_copy2` and `mdb_env_copyfd2`
+  without `MDB_CP_COMPACT`. A plain copy holds the writer lock while it
+  reads the meta pages.
+* `mdb_env_incr_dump` and `mdb_env_incr_dumpfd` of a 1.0 environment.
+  They read the meta pages as a plain copy does.
+
+They change nothing and create no file. A prepared transaction still
+holds the lock, so the calls are refused until it is committed or
+aborted. Other threads wait for the lock and then go on, as in C.
+
+* With a lock file, C waits for ever, except on Windows.
+* With `MDB_NOLOCK`, C takes no lock. It copies and dumps. Its rollback
+  undoes the snapshot that the open transaction is built on, and the
+  commit of that transaction then lands on top of the rolled-back state.
+* On Windows, the writer lock of an environment with a lock file is a
+  mutex that its owner thread can lock again. C's calls go on there, as
+  with `MDB_NOLOCK`. rlmdb's plain copy and dump work there too, and are
+  not refused. Its rollback is refused, because it also waits for an
+  in-process lock that the open transaction holds.
+* A compacting copy takes no lock, in C and in rlmdb. It works on that
+  thread.
+* `mdb_env_incr_loadfd` returns `EBUSY` while the handle has a write
+  transaction open, on any thread.
 
 **A write transaction ended on another thread.** Where the writer lock
 belongs to a thread (Linux, FreeBSD, illumos, Solaris, Windows) and the
@@ -1222,6 +1255,25 @@ A second write transaction, with no parent, on a thread that has one of
 the handle open returns `EDEADLK`. C waits for ever. With `MDB_NOLOCK`
 C starts over in the open transaction's handle and returns it again, so
 the first transaction's changes are lost. See [Thread rule](#thread-rule).
+
+<a id="diff-writer-lock-calls"></a>
+#### Rollback, plain copy and incremental dump inside a write transaction
+
+On a thread that has a write transaction of the handle open,
+`mdb_env_rollback`, the copy functions without `MDB_CP_COMPACT` and
+`mdb_env_incr_dump`/`mdb_env_incr_dumpfd` return `EDEADLK`. They change
+nothing and create no file.
+
+* With a lock file, C waits for ever for the writer lock.
+* With `MDB_NOLOCK`, C copies and dumps. `lmdb.h` allows that. rlmdb
+  takes an in-process writer lock there, which the open transaction
+  holds. C's rollback undoes the snapshot that the open transaction is
+  built on, which `lmdb.h` forbids.
+* On Windows, with a lock file, C's writer mutex lets its owner lock it
+  again. C behaves as with `MDB_NOLOCK`. rlmdb's plain copy and dump work
+  there as in C. Only its rollback returns `EDEADLK`.
+
+See [Thread rule](#thread-rule).
 
 <a id="diff-write-txn-other-thread"></a>
 #### A write transaction ended on another thread

@@ -49,6 +49,7 @@ use std::ptr;
 use rlmdb::consts::MDB_RDONLY;
 
 use crate::handles::{CursorAccess, MDB_cursor, MDB_env, MDB_txn};
+use crate::txn::WRITE_TXN_OPEN_ON_THIS_THREAD;
 use crate::types::*;
 use crate::SUCCESS;
 
@@ -213,6 +214,12 @@ pub unsafe extern "C" fn mdb_txn_prepare(txn: *mut MDB_txn) -> c_int {
 /// * `EACCES` for a read-only environment. C returns `EBADF`, and the
 ///   environment becomes unusable.
 /// * `EINVAL` for NULL or an environment that is not open. C would crash.
+/// * [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`) on a thread that has a
+///   write transaction of the same handle open. Nothing is rolled back.
+///   C waits for ever for the writer lock, which that thread holds. With
+///   `MDB_NOLOCK`, and on Windows, C goes on. It rolls back the snapshot
+///   that the open transaction is built on. The commit of that
+///   transaction then lands on top of the rolled-back state.
 ///
 /// # With `MDB_PREVSNAPSHOT`
 ///
@@ -233,10 +240,17 @@ pub unsafe extern "C" fn mdb_txn_prepare(txn: *mut MDB_txn) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_rollback(env: *mut MDB_env, txnid: usize) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
-    match unsafe { open_env(env) }.map(MDB_env::open_env) {
-        Ok(Some(e)) => crate::rc(e.rollback(txnid as u64)),
-        Ok(None) => EINVAL,
-        Err(code) => code,
+    let e = match unsafe { open_env(env) } {
+        Ok(e) => e,
+        Err(code) => return code,
+    };
+    if e.writer_is_this_thread() {
+        // The rollback waits for the writer lock, which this thread holds.
+        return WRITE_TXN_OPEN_ON_THIS_THREAD;
+    }
+    match e.open_env() {
+        Some(open) => crate::rc(open.rollback(txnid as u64)),
+        None => EINVAL,
     }
 }
 
@@ -363,6 +377,11 @@ impl Read for Handle {
 /// * The error of the first write, for a descriptor that cannot be one,
 ///   as in C. If there is nothing to write, there is no error. Such a
 ///   descriptor is -1, and on Windows NULL or `INVALID_HANDLE_VALUE`.
+/// * [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`) on a thread that has a
+///   write transaction of the same handle open. The dump holds the writer
+///   lock while it reads the meta pages, as a plain copy does. C waits for
+///   ever there. With `MDB_NOLOCK`, C takes no lock and dumps. On
+///   Windows, with a lock file, the dump works on that thread, as in C.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_incr_dumpfd(
     env: *mut MDB_env,
@@ -374,8 +393,9 @@ pub unsafe extern "C" fn mdb_env_incr_dumpfd(
         Ok(e) => e,
         Err(code) => return code,
     };
-    let Some(env) = e.open_env() else {
-        return EINVAL;
+    let env = match env_to_dump(e) {
+        Ok(env) => env,
+        Err(code) => return code,
     };
     // SAFETY: fd is the caller's open descriptor for this call (lmdb.h).
     let out = unsafe { Handle::of(fd) };
@@ -394,6 +414,9 @@ pub unsafe extern "C" fn mdb_env_incr_dumpfd(
 /// * `EINVAL` for a NULL `env` or `path`, or an environment that is not
 ///   open. C would crash.
 /// * `ENOTSUP` for an LMDB 0.9 environment, before any file is created.
+/// * [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`) on a thread that has a
+///   write transaction of the same handle open, before any file is
+///   created. See [`mdb_env_incr_dumpfd`].
 ///
 /// # A difference from C
 ///
@@ -412,13 +435,33 @@ pub unsafe extern "C" fn mdb_env_incr_dump(
         Ok(e) => e,
         Err(code) => return code,
     };
-    let Some(env) = e.open_env() else {
-        return EINVAL;
+    let env = match env_to_dump(e) {
+        Ok(env) => env,
+        Err(code) => return code,
     };
     // SAFETY: path is a NUL-terminated string (lmdb.h).
     let path = unsafe { std::ffi::CStr::from_ptr(path) };
     let path = crate::platform::path_from_c(path);
     crate::rc(env.incr_dump_to_path(path, txnid as u64))
+}
+
+/// Returns the open environment of `e` for an incremental dump, or an
+/// error code.
+///
+/// * `EINVAL` if the environment is not open.
+/// * [`WRITE_TXN_OPEN_ON_THIS_THREAD`] on a thread that has a write
+///   transaction of the handle open. The dump would wait for the writer
+///   lock, which that thread holds. See
+///   [`MDB_env::meta_read_would_deadlock`] for Windows.
+///
+/// An LMDB 0.9 environment is left to the dump, which returns `ENOTSUP`
+/// without taking the lock. So that code comes first.
+fn env_to_dump(e: &MDB_env) -> Result<&rlmdb::Environment, c_int> {
+    let env = e.open_env().ok_or(EINVAL)?;
+    if env.format() == rlmdb::Format::V10 && e.meta_read_would_deadlock(env) {
+        return Err(WRITE_TXN_OPEN_ON_THIS_THREAD);
+    }
+    Ok(env)
 }
 
 /// `mdb_env_incr_loadfd` (C 1.0, `mdb.c` line 11978): apply the

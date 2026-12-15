@@ -13,6 +13,17 @@
 //! * Once the first transaction has ended, the thread may begin another.
 //!   An `mdb_txn_prepare` with nothing to write also ends it.
 //!
+//! **Other calls that wait for the writer lock, on the same thread.** They
+//! also return `EDEADLK`, and C waits for ever:
+//!
+//! * `mdb_env_rollback`,
+//! * the copy functions without `MDB_CP_COMPACT`,
+//! * `mdb_env_incr_dump` and `mdb_env_incr_dumpfd`.
+//!
+//! A compacting copy takes no lock and works. On Windows, with a lock
+//! file, a plain copy and a dump work too, as in C. On another thread, the
+//! calls wait for the write transaction and then work.
+//!
 //! **A write transaction ended on another thread.** This is refused where
 //! the writer lock belongs to the thread that took it (`LOCK_OF_THREAD`),
 //! in an environment with a lock file.
@@ -34,7 +45,9 @@
 mod common;
 
 use std::ffi::{CStr, CString};
+use std::fs::File;
 use std::os::raw::{c_int, c_uint};
+use std::path::Path;
 use std::ptr;
 use std::time::Duration;
 
@@ -43,10 +56,12 @@ use rlmdb_capi::cursor::{mdb_cursor_open, mdb_get};
 use rlmdb_capi::env::*;
 use rlmdb_capi::format::rlmdb_env_set_format;
 use rlmdb_capi::txn::*;
-use rlmdb_capi::v10::mdb_txn_prepare;
+use rlmdb_capi::v10::{
+    mdb_env_incr_dump, mdb_env_incr_dumpfd, mdb_env_incr_loadfd, mdb_env_rollback, mdb_txn_prepare,
+};
 use rlmdb_capi::version::mdb_strerror;
 use rlmdb_capi::write::*;
-use rlmdb_capi::{MDB_env, MDB_txn, MDB_val, Profile};
+use rlmdb_capi::{mdb_filehandle_t, MDB_env, MDB_txn, MDB_val, Profile};
 
 use common::builder;
 
@@ -277,6 +292,142 @@ fn write_txn_on_another_thread_waits() {
         other.join().unwrap();
         assert_eq!(env.get(b"k").as_deref(), Some(&b"other"[..]));
     });
+}
+
+/// The calls that take the writer lock for a moment, on the thread of an
+/// open write transaction: rollback, plain copies and incremental dumps.
+#[test]
+fn writer_lock_calls_on_the_writer_thread_are_refused() {
+    for format in [9, 10] {
+        for flags in [0, MDB_NOLOCK] {
+            let env = Env::open("lockcalls", format, flags);
+            let out = builder().disk_scratch(&format!("lockcalls-{format}-{flags:x}"));
+            writer_lock_calls(&env, format == 10, flags & MDB_NOLOCK == 0, &out);
+        }
+    }
+}
+
+/// [`writer_lock_calls_on_the_writer_thread_are_refused`] for one
+/// environment. `out` is an empty directory for the copies and dumps.
+fn writer_lock_calls(env: &Env, v10: bool, lock_file: bool, out: &Path) {
+    let t1 = env.begin(0);
+    put(t1, b"k", b"1");
+    // SAFETY: live handle, not used afterwards.
+    assert_eq!(unsafe { mdb_txn_commit(t1) }, 0);
+
+    let t2 = env.begin(0);
+    put(t2, b"k", b"2");
+    // SAFETY: live handle.
+    let t2_id = unsafe { mdb_txn_id(t2) };
+    on_writer_thread(env, v10, lock_file, &out.join("open"), t2_id);
+    // A prepared transaction still holds the writer lock.
+    // SAFETY: live handle.
+    assert_eq!(unsafe { mdb_txn_prepare(t2) }, 0);
+    on_writer_thread(env, v10, lock_file, &out.join("prepared"), t2_id);
+
+    // Another thread waits for the lock, and then copies.
+    let e = Moved(env.env);
+    let target = c_path(&out.join("other-thread"));
+    std::fs::create_dir(out.join("other-thread")).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        // SAFETY: live environment, NUL-terminated path.
+        tx.send(unsafe { mdb_env_copy(e.ptr(), target.as_ptr()) })
+            .unwrap();
+    });
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    // SAFETY: live handle, not used afterwards.
+    assert_eq!(unsafe { mdb_txn_commit(t2) }, 0);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(0));
+    other.join().unwrap();
+    assert!(out.join("other-thread").join("data.mdb").exists());
+
+    // Once the transaction has ended, its thread may roll it back.
+    // SAFETY: live environment.
+    assert_eq!(unsafe { mdb_env_rollback(env.env, t2_id) }, 0);
+    assert_eq!(env.get(b"k").as_deref(), Some(&b"1"[..]));
+}
+
+/// Checks the calls on the thread that holds the writer lock, through the
+/// write transaction `txn_id`. They write into the new directory `dir`.
+///
+/// The rollback is always refused. A plain copy and a dump are refused
+/// too, and create nothing. The exception is Windows with a lock file.
+/// There the writer lock is a mutex that its owner may lock again, so
+/// they work, as in C.
+fn on_writer_thread(env: &Env, v10: bool, lock_file: bool, dir: &Path, txn_id: usize) {
+    const DEADLK: c_int = libc::EDEADLK;
+    let copy_rc = if cfg!(windows) && lock_file {
+        0
+    } else {
+        DEADLK
+    };
+    // An LMDB 0.9 environment has no incremental dump. ENOTSUP comes
+    // first, because such a dump takes no lock.
+    let dump_rc = if v10 { copy_rc } else { libc::ENOTSUP };
+    std::fs::create_dir_all(dir).unwrap();
+    let new_dir = |name: &str| {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        c_path(&dir.join(name))
+    };
+    let new_file = |name: &str| File::create(dir.join(name)).unwrap();
+    let (copy, copy2) = (new_dir("copy"), new_dir("copy2"));
+    let (copyfd, copyfd2, dumpfd) = (new_file("copyfd"), new_file("copyfd2"), new_file("dumpfd"));
+    let load = new_file("load");
+    let dump = c_path(&dir.join("dump"));
+    let e = env.env;
+    // SAFETY: live environment, NUL-terminated paths, open descriptors.
+    unsafe {
+        assert_eq!(mdb_env_rollback(e, txn_id), DEADLK);
+        assert_eq!(mdb_env_copy(e, copy.as_ptr()), copy_rc);
+        assert_eq!(mdb_env_copy2(e, copy2.as_ptr(), 0), copy_rc);
+        assert_eq!(mdb_env_copyfd(e, handle_of(&copyfd)), copy_rc);
+        assert_eq!(mdb_env_copyfd2(e, handle_of(&copyfd2), 0), copy_rc);
+        assert_eq!(mdb_env_incr_dump(e, dump.as_ptr(), 0), dump_rc);
+        assert_eq!(mdb_env_incr_dumpfd(e, handle_of(&dumpfd), 0), dump_rc);
+        if v10 {
+            // Unchanged: the load refuses any open write transaction.
+            assert_eq!(mdb_env_incr_loadfd(e, handle_of(&load)), libc::EBUSY);
+        }
+    }
+    let copied = copy_rc == 0;
+    assert_eq!(dir.join("copy").join("data.mdb").exists(), copied);
+    assert_eq!(dir.join("copy2").join("data.mdb").exists(), copied);
+    assert_eq!(copyfd.metadata().unwrap().len() > 0, copied);
+    assert_eq!(copyfd2.metadata().unwrap().len() > 0, copied);
+    let dumped = dump_rc == 0;
+    assert_eq!(dir.join("dump").exists(), dumped);
+    assert_eq!(dumpfd.metadata().unwrap().len() > 0, dumped);
+    // The newest commit is still there. The open transaction does not
+    // show in a read transaction.
+    assert_eq!(env.get(b"k").as_deref(), Some(&b"1"[..]));
+
+    // A compacting copy takes no lock, so it works on this thread.
+    let compact = new_dir("compact");
+    // SAFETY: live environment, NUL-terminated path.
+    let rc = unsafe { mdb_env_copy2(e, compact.as_ptr(), MDB_CP_COMPACT) };
+    assert_eq!(rc, 0);
+    assert!(dir.join("compact").join("data.mdb").exists());
+}
+
+/// `path` for a C call.
+fn c_path(path: &Path) -> CString {
+    CString::new(path.to_str().unwrap()).unwrap()
+}
+
+/// The `mdb_filehandle_t` of `file`: a descriptor, or on Windows a
+/// `HANDLE`.
+fn handle_of(file: &File) -> mdb_filehandle_t {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        file.as_raw_fd()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        file.as_raw_handle()
+    }
 }
 
 #[test]
