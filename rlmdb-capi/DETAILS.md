@@ -13,12 +13,14 @@ reference behind it. It says exactly what the libraries do:
   and [several handles of one environment](#several-handles-and-dlopen).
 
 The end of the file is for maintainers. It says how the tests check all
-of this against C: [Acceptance](#acceptance-upstream-programs-against-the-rust-library),
+of this against C:
+[Acceptance](#acceptance-upstream-programs-against-the-rust-library),
 [Tests](#tests) and [Design notes](#design-notes).
 
 The guides on the documentation site show the common steps with
-examples: [Use rlmdb in a C program](../docs/getting-started/c-program.md)
-and [Replace C LMDB in an existing program](../docs/getting-started/replace-c-lmdb.md).
+examples: [Use rlmdb in a C
+program](../docs/getting-started/c-program.md) and [Replace C LMDB in an
+existing program](../docs/getting-started/replace-c-lmdb.md).
 
 ## The three libraries
 
@@ -80,7 +82,8 @@ the details. There are no known gaps (see [Known gaps](#known-gaps)).
 
 Load only one of the three into a process. Each is a complete copy of
 the library with its own process-wide state, as two different C
-libraries would be (see [Several handles and `dlopen`](#several-handles-and-dlopen)).
+libraries would be (see [Several handles and
+`dlopen`](#several-handles-and-dlopen)).
 
 ## Building and linking
 
@@ -215,8 +218,8 @@ of this repository.
 ## Installing
 
 `scripts/install-libs.sh` builds the three libraries and installs them
-with the headers and a pkg-config file.
-[Install the C libraries](../docs/getting-started/index.md#install-the-c-libraries)
+with the headers and a pkg-config file. [Install the C
+libraries](../docs/getting-started/index.md#install-the-c-libraries)
 shows how to run it. Its exact behaviour:
 
 * `--from <dir>` takes the libraries built before instead of building
@@ -261,8 +264,9 @@ $LIBDIR/rlmdb/lmdb-1.0/liblmdb.a
 The two `lmdb-*` directories are deliberately not on the default library
 path. The stubs carry C LMDB's names. They must not replace a C
 `liblmdb` that the system has, unless a user or a distribution asks for
-that. [Replace C LMDB in an existing program](../docs/getting-started/replace-c-lmdb.md)
-shows the steps. These are the ways to do it:
+that. [Replace C LMDB in an existing
+program](../docs/getting-started/replace-c-lmdb.md) shows the steps.
+These are the ways to do it:
 
 * Linux and the BSDs:
   * `LD_LIBRARY_PATH=$LIBDIR/rlmdb/lmdb-0.9 program` runs a program
@@ -327,15 +331,16 @@ asserting.
 
 LMDB 1.0's `lmdb.h` declares 13 functions that 0.9's lacks.
 `include/lmdb.h` is a copy of `../tests/lmdb-c/1.0/lmdb.h`, LMDB 1.0.3.
-Every library exports these functions (module `v10`). Three rules hold
-for all of them:
+Every library exports these functions (module `v10`). These rules
+hold:
 
 * Where C 1.0 checks its arguments, the same checks come first, in C's
   order.
 * Where C 1.0 would crash, the result is `EINVAL`. That is a NULL handle
   or an environment that is not open.
-* The functions that rlmdb does not implement (`../DUAL_FORMAT.md` §7)
-  then return `ENOTSUP` and change nothing.
+* `mdb_env_set_encrypt` and `mdb_env_set_checksum` then return `ENOTSUP`
+  and change nothing. rlmdb does not implement encryption and checksums
+  (`../DUAL_FORMAT.md` §7).
 
 | Function | Status |
 |---|---|
@@ -646,8 +651,9 @@ library. **The variable is experimental.** It may be removed or
 restricted in a later release. It is read at every open of a handle that
 reads rlmdb's variables. All handles do, unless
 `rlmdb_env_read_environment` turned it off or `RLMDB_IGNORE_ENV` is set
-(see [Features and environment variables](#features-and-environment-variables)).
-Programs should use the functions.
+(see [Features and environment
+variables](#features-and-environment-variables)). Programs should use
+the functions.
 
 `rlmdb_env_set_pagesize` and LMDB 1.0's `mdb_env_set_pagesize` take a
 power of two from 256 to 65536, as in C 1.0. The size applies to a new
@@ -691,8 +697,8 @@ Not implemented:
   for both, and `mdb_env_set_flags` for `MDB_ENCRYPT`.
 * Encrypted or checksummed 1.0 files (`MDB_ENV_ENCRYPTION`,
   `MDB_BAD_CHECKSUM`).
-* 1.0's encryption, checksums and crypto modules. Their functions return
-  `ENOTSUP` (see [LMDB 1.0's functions](#lmdb-10s-functions)).
+* 1.0's encryption, checksums and crypto modules (see
+  [LMDB 1.0's functions](#lmdb-10s-functions)).
 * 1.0's read-only child transactions of a write transaction.
   `mdb_txn_begin` with a parent and `MDB_RDONLY` returns `MDB_BAD_TXN`,
   as in 0.9.
@@ -916,7 +922,7 @@ belongs to the thread that took it:
 
 | Platform | Writer lock | Owned by the locking thread |
 |---|---|---|
-| Linux, FreeBSD, illumos | Process-shared robust pthread mutex | Yes |
+| Linux, FreeBSD, illumos, Solaris | Process-shared robust pthread mutex | Yes |
 | Windows | Named mutex | Yes |
 | Apple's systems, the other BSDs | Semaphore | No |
 | Android | Plain mutex, which any thread may unlock | No |
@@ -940,7 +946,7 @@ transaction of the same handle open.
   transaction in each, on one thread, still waits for ever.
 
 **A write transaction ended on another thread.** Where the writer lock
-belongs to a thread (Linux, FreeBSD, illumos, Windows) and the
+belongs to a thread (Linux, FreeBSD, illumos, Solaris, Windows) and the
 environment has a lock file, only the thread that began a top-level
 write transaction can release its lock. C ends such a transaction on any
 thread, but the lock stays held, and the next writer of any process
@@ -1117,7 +1123,7 @@ written through it. Both are synced with `msync`, and with
 
 The differences:
 
-* C sets the data file to the map size with `ftruncate`, in
+* On Unix, C sets the data file to the map size with `ftruncate`, in
   `mdb_env_open` and `mdb_env_set_mapsize`. rlmdb extends the data file
   to the map size, but never shortens it
   ([row 57](../KNOWN_C_BUGS.md#row-57)).
@@ -1225,7 +1231,7 @@ than the one that began it, where the writer lock belongs to the thread
 and there is a lock file. C ends the transaction there, but the writer
 lock stays held, and the next writer of any process waits for ever.
 
-| Call on another thread | Linux, FreeBSD, illumos, Windows | Elsewhere, and with `MDB_NOLOCK` |
+| Call on another thread | Linux, FreeBSD, illumos, Solaris, Windows | Elsewhere, and with `MDB_NOLOCK` |
 |---|---|---|
 | `mdb_txn_commit` | `EPERM`, nothing committed | Commits, as in C |
 | `mdb_txn_prepare` | `EPERM`, the transaction stays open | Prepares, as in C |
@@ -1257,10 +1263,10 @@ With C:
 
 * <a id="diff-parent-blocked"></a>**A parent transaction while its
   nested child is active.** Every function on the parent returns
-  `MDB_BAD_TXN`. `mdb_txn_id` and `mdb_txn_env` work. In C most
-  functions return `MDB_BAD_TXN`, but some check the DBI first (`EINVAL`
-  for a bad one), and `mdb_dbi_flags`, `mdb_cmp` and `mdb_dcmp` still
-  work.
+  `MDB_BAD_TXN`. `mdb_txn_id`, `mdb_txn_env` and `mdb_txn_flags`
+  work. In C most functions return `MDB_BAD_TXN`, but some check the DBI
+  first (`EINVAL` for a bad one), and `mdb_dbi_flags`, `mdb_cmp` and
+  `mdb_dcmp` still work.
 * <a id="diff-parent-other-env"></a>**`mdb_txn_begin` with a parent of
   another environment** returns `EINVAL`. C begins a child that takes
   its records, pages and writer state from the parent, and its limits
@@ -1876,8 +1882,8 @@ how. What each one proves:
   through the API. With the flag the data file is as long as C's, and
   the compacting copies equal those written without it.
 * `tests/capi_v10.rs`: LMDB 1.0's 13 functions behave as in C 1.0. The
-  incremental dumps are C 1.0's bytes, and the unimplemented functions
-  return `ENOTSUP` after C 1.0's argument checks.
+  incremental dumps are C 1.0's bytes, and the encryption and
+  checksum setters return `ENOTSUP` after C 1.0's argument checks.
 * `tests/capi_2pc.rs`: two-phase commit behaves as in C 1.0, and leaves
   C 1.0's files byte for byte, the files between the phases included.
   rlmdb's own results are checked where C 1.0 crashes or breaks the

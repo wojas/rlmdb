@@ -657,7 +657,8 @@ The flag is honoured, as in C:
 * The meta page is written through the map.
 * Both are synced with `msync`.
 * The data file is extended to the map size, as C's `ftruncate` does. It is
-  never shortened ([row 57](KNOWN_C_BUGS.md#row-57)).
+  never shortened ([row 57](KNOWN_C_BUGS.md#row-57)). A 1.0 file on Windows
+  grows with the writes instead (see [Windows](#windows)).
 
 The pages written are C's with the flag. An LMDB 1.0 environment never spills.
 A 0.9 environment spills the pages that became dirty last.
@@ -890,9 +891,9 @@ rollback](rlmdb-capi/DETAILS.md#two-phase-commit-and-rollback) and
 [Incremental backups](rlmdb-capi/DETAILS.md#incremental-backups).
 
 Every C library exports all 13 functions that LMDB 1.0's `lmdb.h` adds. That
-is `librlmdb` and the two stubs. The functions of 1.0's encryption, checksum
-and crypto modules make C 1.0's argument checks and return `ENOTSUP`. rlmdb
-implements none of them.
+is `librlmdb` and the two stubs. rlmdb implements no encryption and no
+checksums. `mdb_env_set_encrypt` and `mdb_env_set_checksum` make C 1.0's
+argument checks and return `ENOTSUP`. Crypto modules are not supported.
 
 The LMDB 1.0 stub creates 1.0 environments unless asked otherwise. So a
 program built for C 1.0 gets what C 1.0 would give it.
@@ -905,9 +906,9 @@ Two behaviours to note:
 
 * Return codes stay 0.9's where 1.0 changed them. An example is `EACCES` for
   writes in a read-only transaction.
-* `mdb_drop` of the main DB does what C 1.0's does. It returns `MDB_DBIS_BUSY`
-  and frees the named databases. See `KNOWN_C_BUGS.md`, section [LMDB
-  1.0](KNOWN_C_BUGS.md#lmdb-10).
+* `mdb_drop` of the main DB does what C 1.0's does. It frees the named
+  databases, or returns `MDB_DBIS_BUSY` while one of them is open. See
+  `KNOWN_C_BUGS.md`, section [LMDB 1.0](KNOWN_C_BUGS.md#lmdb-10).
 
 ### The tools
 
@@ -1218,8 +1219,9 @@ meta page of a commit that split the pages it freed fails, the commit stands
   there with `include` alone.
 * `rlmdb-capi/tests/capi_v10.rs`, which runs `tests/c/capi_v10.c` against C
   1.0, the 1.0 stub and `librlmdb`: LMDB 1.0's `mdb_env_set_pagesize`,
-  `mdb_txn_flags` and `mdb_cursor_is_db` behave as C 1.0's. Its unimplemented
-  functions return `ENOTSUP` after C 1.0's argument checks and change nothing.
+  `mdb_txn_flags` and `mdb_cursor_is_db` behave as C 1.0's. Its encryption
+  and checksum setters return `ENOTSUP` after C 1.0's argument checks and
+  change nothing.
 * `rlmdb/tests/cursor_is_db.rs`: `RoCursor::is_db` and `RwCursor::is_db` say
   what C 1.0's `mdb_cursor_is_db` says, in both formats. The expectations are
   C 1.0's results from `capi_v10`.
@@ -1252,7 +1254,7 @@ meta page of a commit that split the pages it freed fails, the commit stands
 * `rlmdb/tests/format_v10.rs` `emptying_the_main_db_with_named_dbs` and
   `interop/tests/tools10.rs` `mdb_drop_matches_mdb_drop10`: `mdb_drop` of the
   main DB in a 1.0 environment behaves as C 1.0's. It deletes the named
-  databases and returns `MDB_DBIS_BUSY`.
+  databases, or returns `MDB_DBIS_BUSY` while one of them is open.
 * `interop/tests/write_differential10.rs`
   `diff10_dupfixed_items_over_a_quarter_page`: `MDB_DUPFIXED` items over a
   quarter page, on 1.0's small pages, are written as C 1.0 writes them.
