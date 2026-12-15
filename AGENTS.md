@@ -71,11 +71,14 @@ must respect. The details live in:
 ## 2. Do not port plain C bugs; track them
 
 Where C behaviour is clearly a bug, implement the correct behaviour
-and add a row to `KNOWN_C_BUGS.md` (where in C, what C does, what Rust
-does, interop impact). The constraint: the deviation must not change the
-files, the lock file, or what a C peer concludes about them. If it would,
-port the bug and note that too. Malformed input returns an error, never a
-panic, hang or out-of-bounds read.
+and add a row to `KNOWN_C_BUGS.md`. A row is a short line in the overview
+table and a section in the details (where in C, what C does, what rlmdb
+does, interop impact). The section follows the rules of section 7b.
+
+The constraint: the deviation must not change the files, the lock file,
+or what a C peer concludes about them. If it would, port the bug and note
+that too. Malformed input returns an error, never a panic, hang or
+out-of-bounds read.
 
 Cite a ledger row as `KNOWN_C_BUGS.md row nn`, or `row nn` where the file
 is clear from the context, never as `#nn`: GitHub links `#nn` to issue or
