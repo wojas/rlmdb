@@ -84,7 +84,7 @@ fi
 
 # System libraries that a program needs next to the static library. They
 # are the native-static-libs of rustc. rlmdb-capi/DETAILS.md has the
-# table.
+# list.
 case $triple in
   *-linux-gnu*) syslibs="-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc" ;;
   *-linux-android*) syslibs="-ldl -llog -lunwind -lm -lc" ;;
