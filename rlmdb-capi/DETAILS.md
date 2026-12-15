@@ -142,7 +142,8 @@ native-static-libs` prints them:
 
 The lines of the BSDs and illumos come from `--print native-static-libs`
 of their Rust targets. The interop tests link the C peer this way. That
-is tested on OpenBSD and FreeBSD (see `COMPATIBILITY.md`).
+is tested on OpenBSD and FreeBSD (see
+[The BSDs](../COMPATIBILITY.md#the-bsds) in `COMPATIBILITY.md`).
 
 For example, on Linux:
 
