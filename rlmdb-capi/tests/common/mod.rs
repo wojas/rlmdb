@@ -797,6 +797,11 @@ pub fn builder() -> &'static Builder {
         let stem = stem.split('-').next().unwrap_or("tests").to_owned();
         let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("capi");
         remove_old_runs(&base);
+        // The scratch directories of old runs, if they were under
+        // `$RLMDB_TEST_SCRATCH` (`Builder::scratch`).
+        if let Some(root) = scratch_root() {
+            remove_old_runs(&root);
+        }
         let nanos = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -812,8 +817,8 @@ pub fn builder() -> &'static Builder {
 }
 
 /// Removes run directories in `base` that were not modified for a day.
-/// Those are runs that ended long ago: a live run touches its directory
-/// when it builds.
+/// Those are runs that ended long ago. A live run touches its directory
+/// when it builds, or when it makes a scratch directory.
 fn remove_old_runs(base: &Path) {
     let Ok(entries) = fs::read_dir(base) else {
         return;
@@ -1183,11 +1188,9 @@ impl Builder {
     /// under `target/tmp`. It is not for the target of a copy: see
     /// [`disk_scratch`](Self::disk_scratch).
     pub fn scratch(&self, name: &str) -> PathBuf {
-        let root = match std::env::var_os("RLMDB_TEST_SCRATCH") {
-            Some(dir) if !dir.is_empty() => PathBuf::from(dir)
-                .join("capi")
-                .join(self.dir.file_name().unwrap()),
-            _ => self.dir.join("scratch"),
+        let root = match scratch_root() {
+            Some(root) => root.join(self.dir.file_name().unwrap()),
+            None => self.dir.join("scratch"),
         };
         fresh_dir(root.join(name))
     }
@@ -1203,6 +1206,17 @@ impl Builder {
     pub fn disk_scratch(&self, name: &str) -> PathBuf {
         fresh_dir(self.dir.join("disk").join(name))
     }
+}
+
+/// The directory `capi` under `$RLMDB_TEST_SCRATCH`, or `None` if that
+/// is not set.
+///
+/// It holds one directory per test process, as `target/tmp/capi` does.
+/// [`builder`] removes those of runs that ended more than a day ago.
+fn scratch_root() -> Option<PathBuf> {
+    std::env::var_os("RLMDB_TEST_SCRATCH")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(dir).join("capi"))
 }
 
 /// `dir`, emptied or created.

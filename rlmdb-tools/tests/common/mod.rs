@@ -657,15 +657,21 @@ pub fn c_ok(tool: &str, argv: &[Vec<u8>], cwd: &Path) -> Vec<u8> {
 /// memory, else under `target/tmp`. It is not for the targets of copies:
 /// see [`disk_tempdir`].
 pub fn tempdir() -> tempfile::TempDir {
-    let root = match std::env::var_os("RLMDB_TEST_SCRATCH") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
-    };
+    let root = scratch_root();
     fs::create_dir_all(&root).unwrap();
     tempfile::Builder::new()
         .prefix("rlmdb-tools-")
         .tempdir_in(root)
         .unwrap()
+}
+
+/// The directory for scratch data that needs no disk. It is
+/// `$RLMDB_TEST_SCRATCH` if set, else `target/tmp`.
+fn scratch_root() -> PathBuf {
+    match std::env::var_os("RLMDB_TEST_SCRATCH") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
+    }
 }
 
 /// A fresh temporary directory under `target/tmp`, on the disk, whatever
@@ -962,8 +968,8 @@ pub fn spec_dupmain() -> Vec<DbSpec> {
     vec![db]
 }
 
-/// The test environments, created once per test binary in a shared
-/// directory. Tests must not modify them: use [`env_copy`].
+/// The test environments, created once per test process. The tests of
+/// the process share them. Tests must not modify them: use [`env_copy`].
 pub struct Envs {
     pub root: PathBuf,
     /// Name -> environment directory (or file, for `nosubdir`).
@@ -976,16 +982,29 @@ pub const ENV_NAMES: &[&str] = &[
 ];
 
 /// The shared test environments (see [`Envs`]).
+///
+/// They are in a directory of their own for each test process, under
+/// [`scratch_root`]. Several test runs may share one target directory at
+/// the same time, for example `scripts/linux-test.sh` runs from different
+/// worktrees. With one directory per test binary, a starting run would
+/// delete the environments that another run is reading.
+///
+/// A static is never dropped, so the directory stays after the process
+/// ends. The next run removes directories that were not modified for a
+/// day.
 pub fn envs() -> &'static Envs {
     static ENVS: OnceLock<Envs> = OnceLock::new();
     ENVS.get_or_init(|| {
-        // One directory per test binary ("stat-<hash>" -> "stat").
+        // "stat-<hash>" -> "stat".
         let exe = std::env::current_exe().unwrap();
         let stem = exe.file_stem().unwrap().to_string_lossy().into_owned();
         let stem = stem.split('-').next().unwrap_or("tests").to_owned();
-        let root =
-            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("rlmdb-tools-envs-{stem}"));
-        let _ = fs::remove_dir_all(&root);
+        let base = scratch_root().join("rlmdb-tools-envs");
+        remove_old_runs(&base);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = base.join(format!("{stem}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let mut envs = BTreeMap::new();
         let mapsize = 32 << 20;
@@ -1026,6 +1045,27 @@ pub fn envs() -> &'static Envs {
         }
         Envs { root, envs }
     })
+}
+
+/// Removes the directories in `base` that were not modified for a day.
+/// Those are of runs that ended long ago. A run creates and fills its
+/// directory at its start, and its tests end well within a day.
+fn remove_old_runs(base: &Path) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    let day = std::time::Duration::from_secs(24 * 3600);
+    for e in entries.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > day);
+        if old {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// A private copy of test environment `name` in `dir`. It is for tests

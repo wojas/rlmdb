@@ -131,6 +131,7 @@ dependencies = [
  "lmdb09-stub",
  "lmdb10-stub",
  "rlmdb",
+ "tempfile",
  "windows-sys",
 ]
 
