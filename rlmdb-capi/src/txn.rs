@@ -38,13 +38,17 @@ use crate::SUCCESS;
 
 const EINVAL: c_int = libc::EINVAL;
 
-/// What `mdb_txn_begin` returns for a write transaction without a parent
-/// when the calling thread already has a write transaction open in the
-/// same environment handle: `EDEADLK`, "Resource deadlock avoided".
+/// What a call that waits for the writer lock returns on a thread that
+/// has a write transaction open in the same environment handle: `EDEADLK`,
+/// "Resource deadlock avoided".
 ///
 /// That thread holds the writer lock, so waiting for it would never end.
-/// C waits for ever. With `MDB_NOLOCK`, C returns the handle of the open
-/// transaction a second time.
+/// C waits for ever. The calls are listed in "Threads of write
+/// transactions" in the documentation of [`crate::handles`].
+///
+/// The first of them is `mdb_txn_begin` for a write transaction without a
+/// parent. With `MDB_NOLOCK`, C returns the handle of the open
+/// transaction a second time there.
 pub const WRITE_TXN_OPEN_ON_THIS_THREAD: c_int = libc::EDEADLK;
 
 /// What `mdb_txn_commit` and `mdb_txn_prepare` return for a top-level

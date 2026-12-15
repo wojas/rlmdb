@@ -57,6 +57,7 @@ use rlmdb::consts::{
 use rlmdb::{Dbi, MdbError, RwTxn, Transaction, WriteFlags};
 
 use crate::handles::{bad_txn, CursorAccess, MDB_cursor, MDB_env, MDB_txn};
+use crate::txn::WRITE_TXN_OPEN_ON_THIS_THREAD;
 use crate::types::*;
 use crate::SUCCESS;
 
@@ -652,17 +653,30 @@ pub unsafe extern "C" fn mdb_drop(txn: *mut MDB_txn, dbi: MDB_dbi, del: c_int) -
 /// copying.
 const MDB_CP_COMPACT: c_uint = 0x01;
 
-/// Returns the open environment behind `env`, or `EINVAL` if there is
-/// none. C would crash on NULL, and misbehave before `mdb_env_open`.
+/// Returns the open environment behind `env` for a copy, or an error
+/// code.
+///
+/// * `EINVAL` if there is no open environment. C would crash on NULL, and
+///   misbehave before `mdb_env_open`.
+/// * [`WRITE_TXN_OPEN_ON_THIS_THREAD`] for a plain copy on a thread that
+///   has a write transaction of the handle open. A plain copy waits for
+///   the writer lock, which that thread holds. A compacting copy takes no
+///   lock. See [`MDB_env::meta_read_would_deadlock`] for Windows.
 ///
 /// # Safety
 ///
 /// `env` is NULL or a live handle.
-unsafe fn open_env<'a>(env: *mut MDB_env) -> Result<&'a rlmdb::Environment, c_int> {
+unsafe fn env_to_copy<'a>(
+    env: *mut MDB_env,
+    flags: c_uint,
+) -> Result<&'a rlmdb::Environment, c_int> {
     // SAFETY: per this function's contract.
-    unsafe { MDB_env::from_ptr(env) }
-        .and_then(MDB_env::open_env)
-        .ok_or(EINVAL)
+    let handle = unsafe { MDB_env::from_ptr(env) }.ok_or(EINVAL)?;
+    let open = handle.open_env().ok_or(EINVAL)?;
+    if flags & MDB_CP_COMPACT == 0 && handle.meta_read_would_deadlock(open) {
+        return Err(WRITE_TXN_OPEN_ON_THIS_THREAD);
+    }
+    Ok(open)
 }
 
 /// `mdb_env_copy`: copy an environment to the specified path.
@@ -670,6 +684,9 @@ unsafe fn open_env<'a>(env: *mut MDB_env) -> Result<&'a rlmdb::Environment, c_in
 /// The path is a directory that exists, or the file name with
 /// `MDB_NOSUBDIR`. It must not hold a data file yet. The copy is a
 /// snapshot, and writers may continue. No lock file is created.
+///
+/// On the thread of a write transaction of the same handle, the copy
+/// returns `EDEADLK`. See [`mdb_env_copy2`].
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_copy(env: *mut MDB_env, path: *const c_char) -> c_int {
     // SAFETY: arguments as documented in lmdb.h.
@@ -679,6 +696,9 @@ pub unsafe extern "C" fn mdb_env_copy(env: *mut MDB_env, path: *const c_char) ->
 /// `mdb_env_copyfd`: copy an environment to the specified file
 /// descriptor. The copy is written from the current position of the
 /// descriptor. The descriptor is not closed and not synced.
+///
+/// On the thread of a write transaction of the same handle, the copy
+/// returns `EDEADLK`. See [`mdb_env_copy2`].
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_copyfd(env: *mut MDB_env, fd: mdb_filehandle_t) -> c_int {
     // SAFETY: arguments as documented in lmdb.h.
@@ -690,16 +710,32 @@ pub unsafe extern "C" fn mdb_env_copyfd(env: *mut MDB_env, fd: mdb_filehandle_t)
 ///
 /// `MDB_CP_COMPACT` omits free pages and renumbers the others. The free
 /// list of the copy is empty. Other flag bits are ignored, as in C.
+///
+/// # A write transaction on the calling thread
+///
+/// Without `MDB_CP_COMPACT`, the copy holds the writer lock while it reads
+/// the meta pages. On a thread that has a write transaction of the same
+/// handle open, it returns [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`)
+/// and creates no file. C waits for ever there. With `MDB_NOLOCK`, C
+/// takes no lock and copies.
+///
+/// On Windows, with a lock file, the copy works on that thread, as in C.
+/// The writer lock there is a mutex that its owner may lock again.
+///
+/// A compacting copy takes no lock and works on that thread too.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_copy2(
     env: *mut MDB_env,
     path: *const c_char,
     flags: c_uint,
 ) -> c_int {
+    if path.is_null() {
+        return EINVAL;
+    }
     // SAFETY: env is NULL or a live handle (lmdb.h).
-    let e = match unsafe { open_env(env) } {
-        Ok(e) if !path.is_null() => e,
-        _ => return EINVAL,
+    let e = match unsafe { env_to_copy(env, flags) } {
+        Ok(e) => e,
+        Err(code) => return code,
     };
     // SAFETY: path is a NUL-terminated string (lmdb.h).
     let path = unsafe { std::ffi::CStr::from_ptr(path) };
@@ -714,6 +750,10 @@ pub unsafe extern "C" fn mdb_env_copy2(
 /// gets. That is `EBADF`, and `ERROR_INVALID_HANDLE` on Windows. Such a
 /// descriptor is -1, and on Windows NULL or `INVALID_HANDLE_VALUE`.
 /// `EINVAL` is for the environment handle.
+///
+/// On the thread of a write transaction of the same handle, a copy without
+/// `MDB_CP_COMPACT` returns [`WRITE_TXN_OPEN_ON_THIS_THREAD`] (`EDEADLK`),
+/// before it looks at the descriptor. See [`mdb_env_copy2`].
 #[no_mangle]
 pub unsafe extern "C" fn mdb_env_copyfd2(
     env: *mut MDB_env,
@@ -721,7 +761,7 @@ pub unsafe extern "C" fn mdb_env_copyfd2(
     flags: c_uint,
 ) -> c_int {
     // SAFETY: env is NULL or a live handle (lmdb.h).
-    let e = match unsafe { open_env(env) } {
+    let e = match unsafe { env_to_copy(env, flags) } {
         Ok(e) => e,
         Err(code) => return code,
     };

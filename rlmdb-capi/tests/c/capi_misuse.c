@@ -953,7 +953,8 @@ static void write_txn_twice_on_one_thread_nolock(void) { write_txn_twice(MDB_NOL
 /* What the comparison function does once, on its next call. */
 static enum {
 	CMP_NOTHING, CMP_GET, CMP_ABORT, CMP_CURSOR_CLOSE, CMP_RESET_RENEW,
-	CMP_STAT, CMP_CHILD, CMP_MDB_CMP, CMP_BEGIN_READ, CMP_CURSOR_RENEW
+	CMP_STAT, CMP_CHILD, CMP_MDB_CMP, CMP_BEGIN_READ, CMP_BEGIN_WRITE,
+	CMP_CURSOR_RENEW
 } cmp_action;
 static MDB_cursor *g_cur;
 
@@ -1003,6 +1004,12 @@ static int reentering_cmp(const MDB_val *a, const MDB_val *b)
 	case CMP_BEGIN_READ: {
 		MDB_txn *t;
 		if (!rc_line("cmp: mdb_txn_begin(MDB_RDONLY)", mdb_txn_begin(g_env, NULL, MDB_RDONLY, &t)))
+			mdb_txn_abort(t);
+		break;
+	}
+	case CMP_BEGIN_WRITE: {
+		MDB_txn *t;
+		if (!rc_line("cmp: mdb_txn_begin", mdb_txn_begin(g_env, NULL, 0, &t)))
 			mdb_txn_abort(t);
 		break;
 	}
@@ -1092,6 +1099,7 @@ static void cmp_during_commit(int action)
 static void cmp_aborts_txn_during_commit(void) { cmp_during_commit(CMP_ABORT); }
 static void cmp_stats_txn_during_commit(void) { cmp_during_commit(CMP_STAT); }
 static void cmp_begins_child_during_commit(void) { cmp_during_commit(CMP_CHILD); }
+static void cmp_begins_write_txn_during_commit(void) { cmp_during_commit(CMP_BEGIN_WRITE); }
 
 /* mdb_dbi_open searches the main database for a named database, and
  * calls the main database's comparison function for it. That function
@@ -1545,6 +1553,7 @@ static const struct {
 	{"cmp_aborts_txn_during_commit", cmp_aborts_txn_during_commit},
 	{"cmp_stats_txn_during_commit", cmp_stats_txn_during_commit},
 	{"cmp_begins_child_during_commit", cmp_begins_child_during_commit},
+	{"cmp_begins_write_txn_during_commit", cmp_begins_write_txn_during_commit},
 	{"cmp_calls_mdb_cmp_during_dbi_open", cmp_calls_mdb_cmp_during_dbi_open},
 	{"cmp_begins_txn_during_dbi_open", cmp_begins_txn_during_dbi_open},
 	{"cmp_reads_txn_during_dbi_create", cmp_reads_txn_during_dbi_create},
