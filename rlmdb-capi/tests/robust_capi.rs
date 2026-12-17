@@ -544,7 +544,8 @@ fn robust_callback_freeing_its_handle_aborts() {
         assert!(
             child.stderr.contains(
                 "called on a handle that is in use (by another thread, \
-                 or by the operation whose callback made this call); aborting"
+                 or by the operation whose callback made this call) or already freed; \
+                 aborting"
             ),
             "{child}"
         );

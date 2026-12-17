@@ -112,6 +112,10 @@ if ((rc = mdb_txn_renew(txn)) ||
     goto fail;
 ```
 
+The cursor's database handle must still be open after the reset. With
+C LMDB that holds only for a handle opened in a transaction that
+committed (see [Database handles](#database-handles)).
+
 A cursor of a write transaction is freed when the transaction ends,
 with both libraries. Close it before the transaction ends, or leave it
 to the end.
@@ -133,7 +137,7 @@ When a thread ends a transaction or closes a cursor while another thread
 uses it, rlmdb's C API may abort the process with this message:
 
 ```text
-lmdb: mdb_txn_abort called on a handle that is in use (by another thread, or by the operation whose callback made this call); aborting
+lmdb: mdb_txn_abort called on a handle that is in use (by another thread, or by the operation whose callback made this call) or already freed; aborting
 ```
 
 The function named can also be `mdb_txn_commit` or `mdb_cursor_close`.
@@ -250,9 +254,25 @@ shows.
 | A closed handle used in a new transaction | `EINVAL` | `EINVAL` |
 | A handle closed while a transaction that uses it is open | The transaction still reads the database | `MDB_BAD_DBI` in that transaction |
 | The closed handle's number given to another database by `mdb_dbi_open` | Older transactions read the old database under that number | `MDB_BAD_DBI` in older transactions |
+| A handle used after the transaction that first opened it was aborted, or reset with `mdb_txn_reset` | `EINVAL`: the handle was closed | Works |
 
-In the last row, new transactions see the new database under the
+In the third row, new transactions see the new database under the
 number, with both libraries.
+
+The last row is about the first handle of a database. `lmdb.h` says
+that this handle is private to its transaction until the transaction
+commits, and that an abort closes it. C LMDB applies this to read
+transactions too, and closes the handle also at `mdb_txn_reset`. rlmdb
+keeps the handle open in all these cases. To work with both libraries,
+open the handles in a transaction that you commit. A read transaction
+can be committed for this:
+
+```c
+if ((rc = mdb_txn_begin(env, NULL, MDB_RDONLY, &txn)) ||
+    (rc = mdb_dbi_open(txn, "users", 0, &dbi)) ||
+    (rc = mdb_txn_commit(txn)))      /* keeps dbi open, with both libraries */
+    goto fail;
+```
 
 ## Sizes of keys and values
 
@@ -302,7 +322,11 @@ Avoid them with both libraries:
 - A handle used after it ended: a transaction after `mdb_txn_commit` or
   `mdb_txn_abort`, a cursor of a write transaction after its
   transaction ended, a handle closed twice, any call on a closed
-  environment.
+  environment. With rlmdb such a call may crash, go unnoticed, or end
+  in the message of
+  [Read transactions and threads](#read-transactions-and-threads). The
+  message then comes from freed memory that looked like a handle in
+  use. It is not a reliable check.
 - `mdb_env_close` while transactions or cursors of the environment are
   still open.
 - Two threads in one transaction or its cursors at the same moment,

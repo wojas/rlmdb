@@ -31,11 +31,15 @@
 //!   has its sequence number bumped. Transactions that cached it then get
 //!   `MDB_BAD_DBI` (`TXN_DBI_CHANGED`).
 //!
-//! There is one documented deviation from C. A handle opened inside a
-//! read transaction is published to the environment immediately. It
-//! stays valid after the transaction ends, whether it commits or aborts.
-//! C discards handles opened by an aborted read transaction. Keeping them
-//! is strictly more permissive and cannot affect other processes.
+//! There is one documented deviation from C. A handle of an existing
+//! database is published to the environment as soon as a transaction
+//! opens it. It stays valid after the transaction ends, however it ends.
+//! In C the first handle of a database belongs to the transaction that
+//! opened it until that transaction commits. C closes it when the
+//! transaction aborts, and when a read transaction is reset. Keeping it
+//! is more permissive and cannot affect other processes. A C program that
+//! relies on it fails with C LMDB, so `rlmdb-capi/DETAILS.md` lists it
+//! (`diff-dbi-published`).
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -374,11 +374,19 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 ///   a comparison function, called back into the library.
 ///
 /// See "Re-entrancy" in the module documentation.
+///
+/// A handle that was already freed can also lead here. Examples are a
+/// cursor closed twice, or a cursor of a write transaction closed after
+/// the transaction ended. The check that calls this function then reads
+/// freed memory, and that memory may happen to look like a handle in use.
+/// This is chance, not a check. The same mistake may as well crash the
+/// process or go unnoticed. The message names this cause too, because
+/// it is the common one in programs without callbacks or threads.
 #[cold]
 fn abort_in_use(what: &str) -> ! {
     eprintln!(
         "lmdb: {what} called on a handle that is in use (by another thread, \
-         or by the operation whose callback made this call); aborting"
+         or by the operation whose callback made this call) or already freed; aborting"
     );
     std::process::abort()
 }
