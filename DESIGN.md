@@ -477,12 +477,11 @@ Keep files under ~1500 lines; split further rather than growing a file.
 **Deferred (see "Status"): this subsection is the intended design; the
 typed layer does not exist yet and the crate root re-exports `core::*`.**
 
-The public API **mirrors the `heed` crate, version 0.23.1** (Meilisearch's
-LMDB wrapper, the actively maintained Rust binding). Code written against
-`heed` should compile against this crate with at most an import change. The
-sources are in `~/.cargo/registry/src/*/heed-0.23.1/src/`,
-`heed-traits-0.20.0/src/lib.rs` and `heed-types-0.21.0/src/`; read them and
-copy names, signatures, generics, lifetimes and doc comments.
+The public API **mirrors the [`heed`](https://docs.rs/heed/0.23.1) crate,
+version 0.23.1**. Code written against `heed` should compile against this
+crate with at most an import change. The names, signatures, generics and
+lifetimes match those of `heed`, `heed-traits` 0.20.0 and `heed-types`
+0.21.0. The code and the doc comments are our own.
 
 The crate has two layers:
 
