@@ -78,3 +78,5 @@ flowchart LR
   Solaris, are likely to work but are not tested yet.
 - **Status.** rlmdb has no release yet. You build it from the
   [repository](https://github.com/wojas/rlmdb).
+- **Independent project.** rlmdb is not affiliated with or endorsed by the
+  OpenLDAP Project, Symas or the authors of LMDB.

@@ -120,10 +120,23 @@ The tests build C LMDB 0.9.37 and 1.0 from `tests/lmdb-c/` and check Rust agains
 * [`docs/split-freelist.md`](docs/split-freelist.md): the opt-in feature `split-freelist` ([details](docs/split-freelist-details.md))
 * [`bench/RESULTS.md`](bench/RESULTS.md): benchmarks against C
 
+## Acknowledgements
+
+LMDB was written by Howard Chu of Symas Corp. The interface of the Rust
+library is based on two Rust wrappers of C LMDB:
+[heed](https://github.com/meilisearch/heed) and
+[lmdb](https://crates.io/crates/lmdb).
+
 ## License
 
-Copyright 2026 rlmdbs contibutors. This is a derivative work of the LMDB C
-library, copyright 2011-2021 Howard Chu, Symas Corp. Both are distributed
-under the [OpenLDAP Public License, Version 2.8](LICENSE); see
+rlmdb is a derivative work of the LMDB C library, copyright 2011-2021 Howard
+Chu, Symas Corp. Both are distributed under the
+[OpenLDAP Public License, Version 2.8](LICENSE); see
 [COPYRIGHT](COPYRIGHT) for the notices. The `Cargo.toml` files declare the
 same license (`OLDAP-2.8`).
+
+rlmdb is an independent project. It is not affiliated with or endorsed by
+the OpenLDAP Project, Symas or the authors of LMDB. Please report problems
+with rlmdb here, not to them.
+
+rlmdb is developed with the help of AI tools.
