@@ -1327,11 +1327,20 @@ With C:
 ### Database handles and sort order
 
 * <a id="diff-dbi-published"></a>**Handles of existing databases opened
-  in a transaction** are published at once and kept after commit or
-  abort. In C such a handle is visible to other transactions only after
-  that transaction commits, and closed if it aborts. That holds for read
-  and write transactions. Handles of databases *created* by a write
-  transaction follow C: published at commit, closed on abort.
+  in a transaction** are published at once. They stay open when the
+  transaction ends, however it ends. In C the first handle of a database
+  is private to the transaction that opened it until that transaction
+  commits. C closes the handle when the transaction aborts, and when a
+  read transaction is reset with `mdb_txn_reset`. Using the handle then
+  returns `EINVAL`, and so does `mdb_cursor_renew` of a cursor on it.
+  That holds for read and write transactions.
+
+  A program that is to work with both libraries opens its handles in a
+  transaction that it commits. A read transaction may be committed for
+  this.
+
+  Handles of databases *created* by a write transaction follow C. They
+  are published at commit and closed on abort.
 * <a id="diff-dbi-closed"></a>**A handle closed while a transaction uses
   it** gives `MDB_BAD_DBI` in that transaction. It does so also when
   another database has got the number of the handle since. In C the
@@ -1433,8 +1442,8 @@ message for these calls:
 * `mdb_cursor_close` of the cursor.
 
 The message is `lmdb: <function> called on a handle that is in use (by
-another thread, or by the operation whose callback made this call);
-aborting`.
+another thread, or by the operation whose callback made this call) or
+already freed; aborting`.
 
 `mdb_txn_reset` there does nothing, and `mdb_txn_renew` returns
 `EINVAL`. This is a safety net, not a promise for every call (see
@@ -1693,6 +1702,12 @@ on the documentation site shows the common mistakes side by side with C.
   * using or closing a cursor of a write transaction after the
     transaction ended, since it is freed with it,
   * using a transaction after `mdb_txn_commit` or `mdb_txn_abort`.
+
+  Such a call may crash the process or go unnoticed. It may also abort
+  the process with the message `lmdb: <function> called on a handle that
+  is in use (…) or already freed; aborting`. That message is chance
+  here, not a check: the library read freed memory that happened to
+  look like a handle in use.
 * **Handles inherited through `fork()`.** `lmdb.h` says: "Use an
   MDB_env* in the process which opened it, not after fork()".
   * A child may close an inherited environment with `mdb_env_close`. As
@@ -1715,7 +1730,8 @@ on the documentation site shows the common mistakes side by side with C.
 
   Ending a transaction or closing a cursor while another thread uses it
   may abort the process with the message `lmdb: <function> called on a
-  handle that is in use (by another thread, …); aborting`.
+  handle that is in use (by another thread, …) or already freed;
+  aborting`.
 
   One call at a time, a read transaction may move between threads (see
   [Read transactions and threads](#diff-read-txn-threads)).

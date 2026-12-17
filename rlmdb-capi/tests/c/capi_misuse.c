@@ -577,6 +577,51 @@ static void dbi_number_reused(void)
 	followup(env, 0);
 }
 
+/* The first handle of "named2" is opened in a transaction that then ends
+ * in one of four ways. The handle is used in a read transaction after
+ * that.
+ *
+ * lmdb.h says that the handle is private to the transaction until it
+ * commits, and that an abort closes it. C also closes it at mdb_txn_reset.
+ * rlmdb keeps it open in all four ways.
+ *
+ * The environment is opened again before each way. "named2" then has no
+ * handle yet, so each way opens the first one. */
+static void dbi_first_open_txn_ends(void)
+{
+	static const char *ways[] = {
+		"read txn reset and renewed",
+		"read txn aborted",
+		"write txn aborted",
+		"read txn committed",
+	};
+	MDB_dbi dbi;
+	MDB_env *env = named_setup(&dbi);
+	unsigned i;
+	for (i = 0; i < sizeof ways / sizeof ways[0]; i++) {
+		MDB_txn *txn;
+		char what[64];
+		mdb_env_close(env);
+		env = open_env(0, 8);
+		MUST(mdb_txn_begin(env, NULL, i == 2 ? 0 : MDB_RDONLY, &txn));
+		MUST(mdb_dbi_open(txn, "named2", 0, &dbi));
+		if (i == 0) {
+			mdb_txn_reset(txn);
+			MUST(mdb_txn_renew(txn));
+		} else {
+			if (i == 3)
+				MUST(mdb_txn_commit(txn));
+			else
+				mdb_txn_abort(txn);
+			MUST(mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
+		}
+		snprintf(what, sizeof what, "%s: mdb_get", ways[i]);
+		get_named(what, txn, dbi);
+		mdb_txn_abort(txn);
+	}
+	followup(env, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Keys and items of the wrong size                                    */
 /* ------------------------------------------------------------------ */
@@ -1534,6 +1579,7 @@ static const struct {
 	{"dbi_closed_then_new_txn", dbi_closed_then_new_txn},
 	{"dbi_closed_under_txn", dbi_closed_under_txn},
 	{"dbi_number_reused", dbi_number_reused},
+	{"dbi_first_open_txn_ends", dbi_first_open_txn_ends},
 	{"intkey_bad_size", intkey_bad_size},
 	{"read_txn_across_threads", read_txn_across_threads},
 	{"write_txn_used_on_other_thread", write_txn_used_on_other_thread},

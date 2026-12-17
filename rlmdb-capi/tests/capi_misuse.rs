@@ -109,9 +109,9 @@ const fn prints(lines: &'static str) -> Rlmdb {
 }
 
 const IN_USE_ABORT: &str = "lmdb: mdb_txn_abort called on a handle that is in use (by another \
-                            thread, or by the operation whose callback made this call); aborting";
+                            thread, or by the operation whose callback made this call) or already freed; aborting";
 const IN_USE_CLOSE: &str = "lmdb: mdb_cursor_close called on a handle that is in use (by another \
-                            thread, or by the operation whose callback made this call); aborting";
+                            thread, or by the operation whose callback made this call) or already freed; aborting";
 /// Whether the writer lock of an environment with a lock file belongs to
 /// the thread that took it. Only that thread can then end its write
 /// transaction.
@@ -172,6 +172,10 @@ const CASES: &[Case] = cases! {
     dbi_closed_then_new_txn: prints("mdb_get(closed handle): EINVAL"), c: C::Same;
     dbi_closed_under_txn: prints("mdb_get before the close: 0 named1-val; mdb_get after the close: MDB_BAD_DBI"), c: C::Prints("mdb_get before the close: 0 named1-val; mdb_get after the close: 0 named1-val");
     dbi_number_reused: prints("old txn: mdb_get before the close: 0 named1-val; named2 has the old number: 1; old txn: mdb_get(old number): MDB_BAD_DBI; new txn: mdb_get(old number): 0 named2-val"), c: C::Prints("old txn: mdb_get before the close: 0 named1-val; named2 has the old number: 1; old txn: mdb_get(old number): 0 named1-val; new txn: mdb_get(old number): 0 named2-val");
+    // rlmdb keeps the first handle of a database open however its
+    // transaction ends. C closes it at an abort and at mdb_txn_reset
+    // (DETAILS.md, diff-dbi-published).
+    dbi_first_open_txn_ends: prints("read txn reset and renewed: mdb_get: 0 named2-val; read txn aborted: mdb_get: 0 named2-val; write txn aborted: mdb_get: 0 named2-val; read txn committed: mdb_get: 0 named2-val"), c: C::Prints("read txn reset and renewed: mdb_get: EINVAL; read txn aborted: mdb_get: EINVAL; write txn aborted: mdb_get: EINVAL; read txn committed: mdb_get: 0 named2-val");
     // Keys and items of the wrong size. C reads a byte outside the 3- and
     // 5-byte keys, which rlmdb takes from the page or as zero
     // (KNOWN_C_BUGS.md row 7). put_get in capi_misuse.c says why the
